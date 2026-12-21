@@ -287,3 +287,12 @@ fn s2_stall_stop_asserts_the_brake() {
     assert!(s.b.fan.borrow().brake_asserted(), "S2: brake not asserted after stall");
     teardown(&s);
 }
+
+#[test]
+fn s7_unknown_parameters_never_run() {
+    let Some(mut s) = prepare("PEMU_APP3H_PARAMS_UNKNOWN_ELF") else { return };
+    s.run_ms(10_000);
+    assert_eq!(s.episodes(), 0);
+    assert_eq!(s.clock(), 0);
+    assert!(s.log_contains("motor: hz=0 inhibit=8 stall=0"), "log: {:?}", s.log());
+}
