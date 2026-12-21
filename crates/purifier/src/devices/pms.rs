@@ -92,7 +92,9 @@ impl Pms {
         f[0] = self.header;
         f[1] = 0x4D;
         f[3] = 0x1C;
-        for (i, v) in [self.pm1, self.pm25, self.pm10, self.pm1, self.pm25, self.pm10].iter().enumerate() {
+        // Data words 1-3 (standard particle, CF=1): PM1.0, PM2.5, PM10;
+        // the other ten words stay zero, as in the Renode model.
+        for (i, v) in [self.pm1, self.pm25, self.pm10].iter().enumerate() {
             f[4 + 2 * i] = (v >> 8) as u8;
             f[5 + 2 * i] = *v as u8;
         }
@@ -207,7 +209,7 @@ impl Device for Pms {
             }
         } else {
             let low_for = self.set_low_since_ps.take().map_or(0, |s| t - s);
-            if self.header == 0x43 && low_for >= 1000 * PS_PER_MS {
+            if low_for >= 1000 * PS_PER_MS {
                 self.stopped_by_request = false;
             }
             if !self.awake {
