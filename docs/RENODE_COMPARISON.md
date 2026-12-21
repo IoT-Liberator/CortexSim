@@ -19,6 +19,11 @@ evidence in the firmware repository supports, or that there is none.
 | climate.robot | tests/climate.rs | 5 | 5 |
 | nv.robot | tests/nv.rs | 6 | 6 (3 with longer waits) |
 | pm.robot | tests/pm.rs | 11 (+1 new) | 12 (5 with longer first waits) |
+| display.robot | tests/display.rs | 7 | 7 (frames pixel-exact against the goldens) |
+| touch.robot, button.robot | tests/keys.rs | 3 + 6 (+1 new) | 10 (compare-0 scenario inverted, see below) |
+| buzzer.robot | tests/buzzer.rs | 5 | 5 (2 with longer waits) |
+| input.robot | tests/input.rs | 9 | 9 |
+| (none) | tests/leds.rs | 2 new | 2 |
 
 ## Disagreements
 
@@ -87,3 +92,44 @@ Not an emulator difference, a tool note: defmt 1.x encodes the length of
 `str`, `[u8]` and `[T]` as a 4-byte usize, and a `[T]` carries its element
 format once. The decoder in `crates/purifier/src/defmt.rs` follows that;
 the suites' log checks (`nv:`, `pm:`, `motor:`) run on it.
+
+### Blocking SPI to the panel delays the beep task (buzzer)
+
+`buzzer.robot`'s update-hold scenario expects the tone gone 10 ms after
+`down update_fw`. The key press that started the chirp also redraws the
+panel: a 6 KiB frame sent by `oled::Bus::send` with blocking SPI at 7 MHz
+(SPI2 BR = fPCLK/4, PCLK1 28 MHz, from the registers), about 10 ms of
+thread mode in which the beep task cannot run. The tone stops 14.4 ms after
+the line here; the port waits 20 ms. The same panel frame, plus the
+debounce (30 ms at a 10 ms poll), puts a press's chirp at 43 ms instead of
+Renode's < 40 ms. Renode's SPI takes no time. Evidence: none on hardware;
+the bus time follows from the register settings and RM0402 §28.
+During the first ~2 s the EEPROM read-out (above) adds ~18 ms more, so the
+scenario starts after it.
+
+### A timer compare value of 0 (button)
+
+`button.robot`'s last scenario documents a Renode 1.16.1 defect: CCR = 0
+never matches, so embassy's time driver stalls unless a repair model
+rewrites it. Here TIM2 follows RM0402 §17.3.7 (the compare matches when
+the counter wraps to 0): the same stimulus shows the timers going on and
+the press arriving (`thread_mode_timers_survive_a_compare_value_of_zero`).
+Evidence: the reference manual; no hardware run of the scenario.
+
+### The update hand-over resets the chip
+
+`down update_fw` ends in `update_entry::enter`: the sector-2 flag
+protocol, then SYSRESETREQ. The emulator now resets the chip
+(`Mcu::system_reset`): every peripheral at its reset value (DBGMCU and
+the backup domain kept, RCC_CSR gets SFTRSTF|PINRSTF), SRAM and flash
+kept, and the core halted, which is how Renode 1.16.1 leaves it and how
+the stock loader looks from outside while it waits for an update
+(`Options::after_reset`, or `AfterReset::Boot` to start the application
+again). The update-hold scenario checks the flag byte, VTOR and TIM5 ARR
+after the reset as `update.robot` does.
+
+Writing the flag found an emulator bug: FLASH_CR kept its reset LOCK bit
+in the stored value, so the firmware's read-modify-write after unlocking
+locked the interface again and the flag write was reported as an
+unmodelled flash store. Fixed, with a unit test.
+

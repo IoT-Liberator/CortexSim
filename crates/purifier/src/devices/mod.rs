@@ -10,17 +10,21 @@
 use pemu_core::f4::{PinEvent, WaveEvent};
 use pemu_core::system::System;
 
-pub mod basic;
 pub mod ee24;
 pub mod pms;
+pub mod pwm_out;
 pub mod sht3x;
+pub mod ssd1327;
 pub mod fan;
 pub mod switch;
+pub mod touch;
 
-pub use basic::*;
 pub use ee24::Ee24;
 pub use pms::Pms;
+pub use pwm_out::PwmOut;
 pub use sht3x::Sht3x;
+pub use ssd1327::Ssd1327;
+pub use touch::Touch;
 
 /// What a device can do to the chip.
 pub struct Io<'a> {
