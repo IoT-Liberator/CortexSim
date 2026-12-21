@@ -1,0 +1,15 @@
+[package]
+name = "pemu-diffuzz"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+publish = false
+description = "Differential fuzzing of pemu-core's FPv4-SP and DSP instructions against Unicorn"
+
+[workspace]
+
+[dependencies]
+pemu-core = { path = "../../crates/core" }
+
+[profile.release]
+debug = 1
