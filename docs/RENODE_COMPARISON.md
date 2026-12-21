@@ -27,6 +27,7 @@ evidence in the firmware repository supports, or that there is none.
 | (none; Renode has no reader) | tests/rfid.rs | 8 new | 8 |
 | nv.robot (extension) | tests/nv.rs | +1 new (tag fitted) | 1 |
 | (none; stock image) | tests/stock_v17.rs | 3 new | 3 |
+| (none; Renode erases at once) | tests/flash.rs | 3 new | 3 |
 
 ## Disagreements
 
@@ -177,4 +178,20 @@ Two observations, no hardware evidence either way:
   logs that enabling the reader's interrupt failed. Whether the stock
   reader path needs a line this board does not model (an IRQ pin) is
   open.
+
+### Flash erase time and interrupted erases (no Renode counterpart)
+
+Renode erases a sector at once. Here the busy time follows the sector
+size and CR.PSIZE (datasheet typical values: 16 KiB x8 400 ms, x16
+300 ms, x32 250 ms; 64 and 128 KiB likewise). The firmware erases the
+update flag sector with PSIZE x8, so the hand-over's erase takes 400 ms,
+not 250 ms as before; `update_hold_silences_the_panel` still passes.
+
+A reset during an erase leaves the sector as `Mcu::torn_erase` says:
+erased in address order in proportion to the elapsed time (default),
+fully erased, or untouched. Silicon leaves it undefined; these are
+choices for fault-injection tests, not measurements. `tests/flash.rs`
+resets the board through NRST 100 ms into the hand-over erase: a quarter
+of the sector is erased, the flag byte is never programmed and the core
+waits.
 

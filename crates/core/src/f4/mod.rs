@@ -376,7 +376,8 @@ pub struct F4Hub {
     pub flash_programmed: std::cell::Cell<u64>,
     /// Sector erases started by the flash model, applied by the runner to
     /// guest memory: (address, length).
-    pub flash_erase_req: RefCell<Vec<(u32, u32)>>,
+    /// Sector erases started: (address, length, start cycle, end cycle).
+    pub flash_erase_req: RefCell<Vec<(u32, u32, u64, u64)>>,
     /// Timer channel pins of the chip.
     pub timer_pins: std::cell::Cell<&'static [crate::chip::TimPin]>,
     /// Current output of each timer channel (index timer, channel).

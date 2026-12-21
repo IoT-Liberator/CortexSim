@@ -56,6 +56,34 @@ pub struct Mcu {
     pub halted: bool,
     /// System resets so far.
     pub resets: u32,
+    /// What a reset during a sector erase leaves in the sector.
+    pub torn_erase: TornErase,
+    /// Sector erases a reset interrupted so far.
+    pub torn_erases: u32,
+    erasing: Option<Erasing>,
+}
+
+/// The state of a sector whose erase a reset interrupts. On silicon it is
+/// undefined (neither erased nor intact); these are deterministic choices
+/// for fault-injection tests.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum TornErase {
+    /// Erased in address order in proportion to the elapsed erase time;
+    /// the rest keeps its old content.
+    #[default]
+    Progress,
+    /// Fully erased, as if the erase had finished.
+    Erased,
+    /// Old content kept, as if the erase had not started.
+    Untouched,
+}
+
+/// The sector erase in progress: its old content and timing.
+struct Erasing {
+    addr: u32,
+    old: Vec<u8>,
+    start: u64,
+    end: u64,
 }
 
 impl Mcu {
@@ -78,7 +106,7 @@ impl Mcu {
         cpu.fpu = chip.core == CoreKind::M4F;
         cpu.dsp = chip.core == CoreKind::M4F;
         cpu.v6m = chip.core == CoreKind::M0;
-        Mcu { chip, sys, mem, cpu, stats: Stats::default(), stop_on_strict: true, profile: None, strict_seen: 0, halted: false, resets: 0 }
+        Mcu { chip, sys, mem, cpu, stats: Stats::default(), stop_on_strict: true, profile: None, strict_seen: 0, halted: false, resets: 0, torn_erase: TornErase::default(), torn_erases: 0, erasing: None }
     }
 
     /// Load a memory image (an ELF PT_LOAD segment at its load address).
@@ -163,6 +191,8 @@ impl Mcu {
     /// `flags` are the RCC_CSR flags of the cause.
     pub fn system_reset(&mut self, flags: u32, boot: Option<u32>) {
         let sys = self.sys.clone();
+        self.apply_flash_erases();
+        self.interrupt_erase(sys.instruction_count());
         sys.p.f4_system_reset(&sys, flags);
         self.apply_flash_erases();
         self.cpu.reset(&sys, 0, 0);
@@ -203,10 +233,33 @@ impl Mcu {
     }
 
     fn apply_flash_erases(&mut self) {
-        let reqs: Vec<(u32, u32)> = self.sys.p.f4.flash_erase_req.borrow_mut().drain(..).collect();
-        for (a, l) in reqs {
+        let reqs: Vec<(u32, u32, u64, u64)> = self.sys.p.f4.flash_erase_req.borrow_mut().drain(..).collect();
+        for (a, l, start, end) in reqs {
+            let o = (a - self.mem.flash_base) as usize;
+            let old = self.mem.flash[o..o + l as usize].to_vec();
+            self.erasing = Some(Erasing { addr: a, old, start, end });
             self.mem.flash_erase(a, l);
         }
+    }
+
+    /// A reset during a sector erase: leave the sector as `torn_erase`
+    /// says.
+    fn interrupt_erase(&mut self, now: u64) {
+        let Some(e) = self.erasing.take() else { return };
+        if now >= e.end {
+            return;
+        }
+        let keep_from = match self.torn_erase {
+            TornErase::Erased => return,
+            TornErase::Untouched => 0,
+            TornErase::Progress => {
+                let done = (now - e.start) as u128 * e.old.len() as u128 / (e.end - e.start) as u128;
+                done as usize
+            }
+        };
+        let o = (e.addr - self.mem.flash_base) as usize;
+        self.mem.flash[o + keep_from..o + e.old.len()].copy_from_slice(&e.old[keep_from..]);
+        self.torn_erases += 1;
     }
 
     /// Run until cycle `until`, a stop condition, or `host` returns false.
@@ -438,4 +491,66 @@ mod tests {
         w(&m, rtc + 0x50, 1);
         assert_eq!(r(&m, rtc + 0x50), 0xBEEF);
     }
+
+    /// Unlock the flash interface and start erasing sector 2 (0x08008000,
+    /// 16 KiB) with parallelism `psize`; the sector holds 0x00 first.
+    fn start_sector2_erase(m: &mut Mcu, psize: u32) {
+        m.load(&[0u8; 0x4000], 0x0800_8000);
+        w(m, 0x4002_3C04, 0x4567_0123);
+        w(m, 0x4002_3C04, 0xCDEF_89AB);
+        let cr = (psize << 8) | (2 << 3) | 2;
+        w(m, FLASH_CR, cr);
+        w(m, FLASH_CR, cr | (1 << 16));
+    }
+    const FLASH_SR_BSY: u32 = 1 << 16;
+    const MS: u64 = 16_000; // cycles at 16 MHz
+
+    #[test]
+    fn the_sector_erase_time_follows_the_parallelism() {
+        for (psize, ms) in [(0, 400), (1, 300), (2, 250)] {
+            let mut m = spinning();
+            start_sector2_erase(&mut m, psize);
+            run_for(&mut m, (ms - 1) * MS);
+            assert_ne!(r(&m, 0x4002_3C0C) & FLASH_SR_BSY, 0, "x{} busy before {ms} ms", 8 << psize);
+            run_for(&mut m, 2 * MS);
+            assert_eq!(r(&m, 0x4002_3C0C) & FLASH_SR_BSY, 0, "x{} done after {ms} ms", 8 << psize);
+            assert_eq!(m.mem.read32(0x0800_8000), 0xFFFF_FFFF);
+        }
+        assert_eq!(crate::f4::flash::erase_us(5, 0), 2_000_000);
+        assert_eq!(crate::f4::flash::erase_us(4, 1), 700_000);
+    }
+
+    #[test]
+    fn a_reset_during_an_erase_leaves_the_sector_torn() {
+        let sector = |m: &Mcu| -> (usize, usize) {
+            let erased = (0..0x4000u32).filter(|i| m.mem.read8(0x0800_8000 + i) == 0xFF).count();
+            (erased, 0x4000 - erased)
+        };
+        // x32: 250 ms; reset after 100 ms (40 %).
+        let mut m = spinning();
+        start_sector2_erase(&mut m, 2);
+        run_for(&mut m, 100 * MS);
+        m.system_reset(crate::f4::rcc::CSR_SFTRSTF, Some(0x0800_0000));
+        let (erased, kept) = sector(&m);
+        assert!((erased as i64 - 0x4000 * 4 / 10).abs() < 64, "erased {erased}, kept {kept}");
+        assert_eq!(m.mem.read8(0x0800_8000), 0xFF, "erased from the start");
+        assert_eq!(m.mem.read8(0x0800_BFFF), 0x00, "old content at the end");
+        assert_eq!(m.torn_erases, 1);
+
+        let mut m = spinning();
+        m.torn_erase = TornErase::Untouched;
+        start_sector2_erase(&mut m, 2);
+        run_for(&mut m, 100 * MS);
+        m.system_reset(crate::f4::rcc::CSR_SFTRSTF, Some(0x0800_0000));
+        assert_eq!(sector(&m), (0, 0x4000));
+
+        // A reset after the erase finished changes nothing.
+        let mut m = spinning();
+        start_sector2_erase(&mut m, 2);
+        run_for(&mut m, 260 * MS);
+        m.system_reset(crate::f4::rcc::CSR_SFTRSTF, Some(0x0800_0000));
+        assert_eq!(sector(&m), (0x4000, 0));
+        assert_eq!(m.torn_erases, 0);
+    }
 }
+

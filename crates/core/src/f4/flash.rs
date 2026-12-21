@@ -12,15 +12,22 @@ const KEY2: u32 = 0xCDEF_89AB;
 const OPTKEY1: u32 = 0x0819_2A3B;
 const OPTKEY2: u32 = 0x4C5D_6E7F;
 
-/// Busy time per programmed access (RM0402 DS: 16 us typical per word).
+/// Busy time per programmed access (STM32F412 datasheet: 16 us typical).
 const PROGRAM_US: u64 = 16;
-/// Sector erase times (typical, x32 parallelism): 16 KiB 250 ms,
-/// 64 KiB 550 ms, 128 KiB 1 s.
-fn erase_us(sector: u32) -> u64 {
+/// Typical sector erase times by size and parallelism (STM32F412
+/// datasheet, flash characteristics): 16 KiB 400/300/250 ms, 64 KiB
+/// 1200/700/550 ms, 128 KiB 2000/1300/1000 ms for x8/x16/x32 (x64, which
+/// needs VPP, is taken as x32). `psize` is CR.PSIZE.
+pub fn erase_us(sector: u32, psize: u32) -> u64 {
+    let ms = |x8: u64, x16: u64, x32: u64| match psize {
+        0 => x8,
+        1 => x16,
+        _ => x32,
+    } * 1000;
     match sector {
-        0..=3 => 250_000,
-        4 => 550_000,
-        _ => 1_000_000,
+        0..=3 => ms(400, 300, 250),
+        4 => ms(1200, 700, 550),
+        _ => ms(2000, 1300, 1000),
     }
 }
 
@@ -183,9 +190,10 @@ impl Peripheral for Flash {
                         let snb = (self.cr >> 3) & 0xF;
                         match sector_range(snb) {
                             Some((addr, len)) => {
-                                sys.p.f4.flash_erase_req.borrow_mut().push((addr, len));
-                                let cyc = erase_us(snb) * sys.p.f4.clocks.borrow().current().hclk as u64 / 1_000_000;
+                                let psize = (self.cr >> 8) & 3;
+                                let cyc = erase_us(snb, psize) * sys.p.f4.clocks.borrow().current().hclk as u64 / 1_000_000;
                                 self.busy_until = now + cyc;
+                                sys.p.f4.flash_erase_req.borrow_mut().push((addr, len, now, now + cyc));
                                 sys.request_resched();
                             }
                             None => self.sr |= 1 << 7, // PGSERR
@@ -213,8 +221,8 @@ impl Peripheral for Flash {
 
     fn reset_model(&mut self, sys: &System) {
         // ACR, CR (locked) and SR back to reset values; an operation in
-        // progress ends (its effect on the array is the driver's: an
-        // erase is applied when it starts).
+        // progress ends (what an interrupted erase leaves in the array is
+        // `Mcu::torn_erase`).
         let optcr = self.optcr | 1;
         *self = Flash::new();
         self.optcr = optcr;
