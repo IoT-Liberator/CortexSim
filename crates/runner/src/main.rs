@@ -1,6 +1,7 @@
 //! pemu-run: boot app-3h on the AC-M6-B01 board model and report.
 //!
-//! pemu-run <elf> [--ms N] [--eeprom FILE] [--no-stop-on-strict] [--log-usart2 FILE]
+//! pemu-run <elf> [--ms N] [--eeprom FILE] [--no-stop-on-strict] [--no-host]
+//!          [--log-usart2 FILE] [--watch HEXADDR]
 
 use pemu_core::cpu::Memory;
 use pemu_core::mcu::Stop;
@@ -27,6 +28,8 @@ fn main() {
                 opts.eeprom = Some(std::fs::read(&args[i]).expect("eeprom image"));
             }
             "--no-stop-on-strict" => stop_on_strict = false,
+            // Benchmark aid: no MIIO host (nobody answers on USART1).
+            "--no-host" => opts.host_step_ms = 0,
             "--watch" => {
                 i += 1;
                 watch.push(u32::from_str_radix(args[i].trim_start_matches("0x"), 16).expect("hex address"));
