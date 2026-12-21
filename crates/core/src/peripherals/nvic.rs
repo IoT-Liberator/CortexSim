@@ -50,6 +50,9 @@ pub struct Nvic {
     /// Last IRQ popped by get_next_pending_intr (for same-batch fairness)
     last_popped: Option<i32>,
     pub(crate) shared: Rc<IrqShared>,
+    /// Architectural order only: always the highest-priority pending
+    /// exception, no same-batch fairness rotation (chip-described buses).
+    pub strict_order: bool,
 }
 
 impl Default for Nvic {
@@ -68,6 +71,7 @@ impl Default for Nvic {
             active_prio_stack: Vec::new(),
             last_popped: None,
             shared: Rc::default(),
+            strict_order: false,
         }
     }
 }
@@ -256,7 +260,7 @@ impl Nvic {
         // draining a software TX ring), yield to another pending IRQ so one
         // hot interrupt cannot consume every slot of the batch and starve
         // lower-priority IRQs (EXTI13 never fired during a long print).
-        if self.last_popped == Some(irq) {
+        if !self.strict_order && self.last_popped == Some(irq) {
             if let Some(other) = self.find_highest_pending_excluding(primask, basepri, Some(irq)) {
                 irq = other;
             }

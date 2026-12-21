@@ -6,6 +6,8 @@
 
 use std::rc::Rc;
 
+pub mod chip;
+pub mod f4;
 pub mod system;
 pub mod bus;
 mod interrupts;

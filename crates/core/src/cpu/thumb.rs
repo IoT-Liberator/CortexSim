@@ -83,7 +83,8 @@ fn branch(
     op2: u16,
     l: u8,
 ) -> u32 {
-    if (t & 0x0FFFFFF0) == 0x0FFFFFF0 {
+    // EXC_RETURN: a load of 0xFxxxxxxx into the PC in handler mode.
+    if c.ipsr != 0 && (t >> 28) == 0xF {
         return c.exception_return(sys, mem, t, pc) as u32;
     }
     if t & 1 == 0 {
@@ -2298,6 +2299,30 @@ pub fn exec16(
             // on a later iteration, lazy dispatch via rustcpu_dispatch.
             // A pending interrupt with PRIMASK clear means no sleep (the
             // exception is taken on the next run-loop iteration).
+            if sys.p.chip.is_some() && (op == 0xBF30 || op == 0xBF20 || op == 0xBF40) {
+                // ARMv7-M B1.5.18-19. SEV sets the event register. WFE
+                // consumes a set event register and continues; otherwise it
+                // sleeps like WFI. Both wake on a pending exception that
+                // would preempt with PRIMASK ignored (any exception entry
+                // and return also set the event register).
+                adv(cpu, pc, 2);
+                if op == 0xBF40 {
+                    cpu.event = true;
+                    return 1;
+                }
+                if op == 0xBF20 && cpu.event {
+                    cpu.event = false;
+                    return 1;
+                }
+                let wake = sys.p.nvic.borrow().has_pending_masked(0, cpu.regs.basepri);
+                if !wake {
+                    cpu.sleeping = true;
+                    sys.cpu_sleeping.set(true);
+                } else if op == 0xBF20 {
+                    cpu.event = false;
+                }
+                return 1;
+            }
             if op == 0xBF30 || op == 0xBF20 {
                 adv(cpu, pc, 2);
                 if !(sys.p.nvic.borrow().has_pending() && cpu.regs.primask == 0) {
@@ -4240,6 +4265,12 @@ pub fn exec32(
             return 1;
         }
         return fault(cpu, pc, op1, op2, 4);
+    } else if (o1 & 0xF000) == 0xE000 || (o1 & 0xFF00) == 0xFE00 {
+        // Coprocessor space: FPv4-SP (cp10/cp11) on a Cortex-M4F.
+        if !cpu.fpu {
+            return fault(cpu, pc, op1, op2, 4);
+        }
+        super::fpu::exec_fp(cpu, sys, mem, op1, op2, pc) as u32
     } else {
         fault(cpu, pc, op1, op2, 4)
     }
