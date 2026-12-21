@@ -15,6 +15,10 @@ pub struct Scb {
     bfar: u32,       // 0x38
     afsr: u32,       // 0x3C
     cpacr: u32,      // 0x88
+    /// CPUID value (Cortex-M3 r1p0 unless a chip description sets it).
+    cpuid: u32,
+    /// Implemented VTOR bits.
+    vtor_mask: u32,
 }
 
 impl Default for Scb {
@@ -23,6 +27,8 @@ impl Default for Scb {
             vtor: 0x0800_0000,
             aircr: 0xFA05_0000,
             shcsr: 0x0000_0000,
+            cpuid: 0x411F_C230,
+            vtor_mask: 0xFFFF_FC00,
             ..unsafe { std::mem::zeroed() }
         }
     }
@@ -34,6 +40,13 @@ impl Scb {
     }
 
     pub fn vtor(&self) -> u32 { self.vtor }
+
+    /// SCB of a described chip: its CPUID, CCR reset value, and VTOR
+    /// TBLOFF bits [29:7] (ARMv7-M B3.2.5; the table must still be aligned
+    /// to its size, which firmware guarantees).
+    pub fn for_chip(cpuid: u32, ccr: u32) -> Self {
+        Self { cpuid, ccr, vtor_mask: 0x3FFF_FF80, ..Self::default() }
+    }
 
     // SHPR1 begins at exception 4. NVIC owns the priorities, including
     // reserved lanes and the unimplemented low bits of each byte.
@@ -120,14 +133,7 @@ impl Peripheral for Scb {
 
     fn read(&mut self, _sys: &System, offset: u32) -> u32 {
         match offset {
-            0x00 => {
-                // CPUID - r1p0 of Cortex-M3
-                let implementer = 0x41; // ARM
-                let variant = 1;
-                let part = 0xC23; // Cortex-M3
-                let revision = 0;
-                (implementer << 24) | (variant << 20) | (part << 4) | revision
-            }
+            0x00 => self.cpuid,
             0x04 => {
                 use crate::peripherals::nvic::irq;
                 let nvic = _sys.p.nvic.borrow();
@@ -174,14 +180,17 @@ impl Peripheral for Scb {
             // slice (see swd.rs) — routed here so both maps answer without
             // touching any bus window (STIR/ACTRL/IDCODE precedent).
             0xF0 | 0xF4 | 0xF8 | 0xFC => super::swd::scb_debug_read(_sys, offset).unwrap_or(0),
-            _ => 0,
+            _ => {
+                _sys.strict_unmodelled(0xE000_ED00 + offset, false);
+                0
+            }
         }
     }
 
     fn write(&mut self, sys: &System, offset: u32, value: u32) {
         match offset {
             0x04 => self.write_icsr(value, sys),
-            0x08 => self.vtor = value & 0xFFFF_FC00,
+            0x08 => self.vtor = value & self.vtor_mask,
             0x0C => self.write_aircr(sys, value),
             0x10 => self.scr = value & 0x1E,
             0x14 => self.ccr = value & 0xFFFF,
@@ -240,7 +249,7 @@ impl Peripheral for Scb {
             0xF0 | 0xF4 | 0xF8 | 0xFC => {
                 super::swd::scb_debug_write(sys, offset, value);
             }
-            _ => {}
+            _ => sys.strict_unmodelled(0xE000_ED00 + offset, true),
         }
     }
 }

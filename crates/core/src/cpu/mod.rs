@@ -7,6 +7,7 @@
 pub mod regs;
 pub mod mem;
 pub(crate) mod thumb;
+pub(crate) mod fpu;
 // NOTE: the vendored F407 `tests` module is deleted (it needed F407 SVD,
 // firmware images and harness shims that don't exist in this tree). Its
 // portable core — the SVC roundtrip + ISA snippet probes — lives in
@@ -45,6 +46,14 @@ pub struct CpuFault {
     pub len: u8,
 }
 
+/// One entered exception: its number and the size of the frame it pushed
+/// (0x20 basic, 0x68 with the FP extension state).
+#[derive(Clone, Copy, Debug)]
+pub struct ExcEntry {
+    pub irq: i32,
+    pub fp_size: u32,
+}
+
 pub struct Cpu {
     pub regs: Regs,
     pub fault: Option<CpuFault>,
@@ -57,8 +66,9 @@ pub struct Cpu {
     pub it_idx: u8,
     /// Exception number currently executing (0 = thread mode). Mirrors IPSR.
     pub ipsr: u32,
-    /// IRQ numbers of entered exceptions (for NVIC active-bit hygiene).
-    exc_stack: Vec<i32>,
+    /// Entered exceptions, innermost last (NVIC active-bit hygiene and the
+    /// FP frame size of each).
+    pub(crate) exc_stack: Vec<ExcEntry>,
     /// LDREX reservation address (word-aligned), None when clear. Single
     /// global monitor is exact on a single core; cleared on CLREX and on
     /// exception entry/return (firmware retry loops then behave like HW).
@@ -82,6 +92,16 @@ pub struct Cpu {
     /// (nz/add_flags/sub_flags) and T1 carry lines consult it, CMP/CMN/TST
     /// arms and all T2 arms ignore it.
     pub it_suppress: bool,
+    /// FPv4-SP present (Cortex-M4F). Without it the coprocessor space is
+    /// undefined (fault).
+    pub fpu: bool,
+    /// Double-precision datapath (never on the chips modelled here).
+    pub fp_dp: bool,
+    /// ARMv6-M (Cortex-M0): ARMv7-M-only encodings fault.
+    pub v6m: bool,
+    /// WFE event register (set by SEV, by any exception entry/return and
+    /// by an interrupt becoming pending; consumed by WFE).
+    pub event: bool,
 }
 
 /// Effective privilege for MPU checks: handlers always run privileged;
@@ -113,6 +133,10 @@ impl Cpu {
             dsp: true,
             it_suppress: false,
             exclusive: None,
+            fpu: false,
+            fp_dp: false,
+            v6m: false,
+            event: false,
         }
     }
     pub fn reset(&mut self, sys: &WasmSystem, sp: u32, pc: u32) {
@@ -197,103 +221,110 @@ impl Cpu {
         }
     }
 
-    /// Take an exception: stack the context, load the handler from the
-    /// vector table (via VTOR), set EXC_RETURN. Works for system exceptions
-    /// (negative irq) and external IRQs, thread mode and nested (a higher-
-    /// priority exception preempting a running handler stacks on MSP and
-    /// returns with EXC_RETURN_HANDLER), including FreeRTOS SVC/PendSV/
-    /// SysTick handlers.
+    /// Take an exception (ARMv7-M ExceptionEntry: PushStack + ExceptionTaken).
+    ///
+    /// Stacks the basic frame (R0-R3, R12, LR, PC, xPSR) on the current
+    /// stack, 8-byte aligned when CCR.STKALIGN is set (xPSR bit 9 records
+    /// the padding). With the FP extension and CONTROL.FPCA set the frame
+    /// grows to the extended one (S0-S15, FPSCR): stored now when
+    /// FPCCR.LSPEN is clear, else reserved and filled lazily (FPCCR.LSPACT,
+    /// FPCAR) by the first FP instruction of the handler. Then loads the
+    /// handler from the vector table (VTOR), enters handler mode on MSP and
+    /// sets EXC_RETURN in LR. Nesting works the same way from handler mode.
     pub fn take_exception(&mut self, sys: &WasmSystem, mem: &mut FlatMemory, irq: i32) {
         let vector = (16 + irq) as u32;
-        // Capture the interrupted context before clearing ITSTATE for the
-        // handler. PendSV may select a different task's frame on return.
         let xpsr = self.live_xpsr() | 0x0100_0000;
         self.restore_it(0);
-        // Exception entry wakes the core (WFI sleeps until an interrupt is
-        // delivered; without this a sleeping core never resumes, since the
-        // driver pumps take_exception for every dispatch).
-        // STOP exit (was in deep sleep): the system clock falls back to
-        // HSI until firmware re-selects (SWS=00, SW kept).
         if self.sleeping && sys.p.in_deep_sleep() {
             sys.p.rcc_wake_from_stop(sys);
         }
         self.sleeping = false;
         sys.cpu_sleeping.set(false);
-        self.exc_stack.push(irq);
-        // Bank the thread stack, then run the handler on MSP. The frame
-        // goes onto the CURRENT stack (PSP if thread+PSP, else MSP) — this
-        // is what makes FreeRTOS task stacks work.
+        // Exception entry sets the event register (WFE wakes on it).
+        self.event = true;
         let was_psp = self.ipsr == 0 && self.regs.control & 2 != 0;
         if was_psp {
             self.regs.psp = self.regs.r[13];
         } else if self.ipsr == 0 {
             self.regs.msp = self.regs.r[13];
         }
-        let mut sp = self.regs.r[13];
-        // Push xPSR (T-bit set), PC, LR, R12, R3-R0.
-        sp = sp.wrapping_sub(4);
-        mem.write32(sp, xpsr);
-        sp = sp.wrapping_sub(4);
-        mem.write32(sp, self.regs.r[15]);
-        sp = sp.wrapping_sub(4);
-        mem.write32(sp, self.regs.r[14]);
-        sp = sp.wrapping_sub(4);
-        mem.write32(sp, self.regs.r[12]);
-        sp = sp.wrapping_sub(4);
-        mem.write32(sp, self.regs.r[3]);
-        sp = sp.wrapping_sub(4);
-        mem.write32(sp, self.regs.r[2]);
-        sp = sp.wrapping_sub(4);
-        mem.write32(sp, self.regs.r[1]);
-        sp = sp.wrapping_sub(4);
-        mem.write32(sp, self.regs.r[0]);
-        // Handler mode always runs on MSP.
-        self.regs.r[13] = self.regs.msp;
-        // LR selects the return stack: handler returns use EXC_RETURN_HANDLER
-        // (0xFFFFFFF1); thread returns select the bank we came from.
-        // (The stale `^ BUG` comment above was the pre-nesting confusion.)
-        self.regs.r[14] = if self.ipsr != 0 {
-            EXC_RETURN_HANDLER
-        } else if was_psp {
-            EXC_RETURN_PSP
-        } else {
-            EXC_RETURN_MSP
-        };
-        // A thread using PSP stacks its frame on PSP, but the handler
-        // runs on the independent MSP. Otherwise the handler's PUSH
-        // overwrites PendSV's just-saved callee registers on the task stack.
-        if was_psp {
-            self.regs.psp = sp;
-        } else {
-            self.regs.msp = sp;
+        let fp_frame = self.fpu && self.regs.control & 4 != 0;
+        let framesize: u32 = if fp_frame { 0x68 } else { 0x20 };
+        let stkalign = self.v6m || sys.p.read(sys, 0xE000ED14, 4) & (1 << 9) != 0;
+        let old_sp = self.regs.r[13];
+        let force_align = stkalign;
+        let sp_mask = if force_align { !4u32 } else { !0u32 };
+        let frameptralign = (old_sp & 4 != 0) && force_align;
+        let frameptr = old_sp.wrapping_sub(framesize) & sp_mask;
+        let stacked_xpsr = (xpsr & !(1 << 9)) | if frameptralign { 1 << 9 } else { 0 };
+        mem.write32(frameptr, self.regs.r[0]);
+        mem.write32(frameptr.wrapping_add(4), self.regs.r[1]);
+        mem.write32(frameptr.wrapping_add(8), self.regs.r[2]);
+        mem.write32(frameptr.wrapping_add(12), self.regs.r[3]);
+        mem.write32(frameptr.wrapping_add(16), self.regs.r[12]);
+        mem.write32(frameptr.wrapping_add(20), self.regs.r[14]);
+        mem.write32(frameptr.wrapping_add(24), self.regs.r[15] & !1);
+        mem.write32(frameptr.wrapping_add(28), stacked_xpsr);
+        if fp_frame {
+            let fpccr = sys.p.read(sys, 0xE000EF34, 4);
+            if fpccr & (1 << 30) == 0 {
+                // LSPEN clear: state is stacked at entry.
+                for i in 0..16 {
+                    mem.write32(frameptr.wrapping_add(0x20 + 4 * i as u32), self.regs.s[i]);
+                }
+                mem.write32(frameptr.wrapping_add(0x60), self.regs.fpscr);
+            } else {
+                // Lazy: reserve the space, remember where it is.
+                let user = !current_privileged(self);
+                let thread = self.ipsr == 0;
+                let v = (fpccr & !0x0000_000B)
+                    | 1
+                    | if user { 1 << 1 } else { 0 }
+                    | if thread { 1 << 3 } else { 0 };
+                sys.p.write(sys, 0xE000EF38, 4, frameptr.wrapping_add(0x20) & !7);
+                sys.p.write(sys, 0xE000EF34, 4, v);
+            }
         }
+        let exc_return_basic: u32 = if self.ipsr != 0 {
+            0xFFFF_FFF1
+        } else if was_psp {
+            0xFFFF_FFFD
+        } else {
+            0xFFFF_FFF9
+        };
+        let exc_return = if fp_frame { exc_return_basic & !0x10 } else { exc_return_basic };
+        if was_psp {
+            self.regs.psp = frameptr;
+        } else {
+            self.regs.msp = frameptr;
+        }
+        self.exc_stack.push(ExcEntry { irq, fp_size: framesize });
+        self.regs.r[14] = exc_return;
         self.regs.r[13] = self.regs.msp;
         self.ipsr = vector;
-        // VC_HARDERR (DEMCR bit 10): a debug probe halts the core on
-        // HardFault entry instead of running the handler. Take first (the
-        // dispatch already happened), then halt so the run loop stops.
+        // ExceptionTaken: the handler starts with no FP context.
+        self.regs.control &= !4;
         if irq == crate::peripherals::nvic::irq::HARD_FAULT && sys.swd.vc_harderr() {
             sys.swd.halt_from_model();
         }
-        // LDREX reservation dies on exception entry (firmware retry loops
-        // then behave like silicon instead of succeeding spuriously).
         self.exclusive = None;
-        // Entering handler mode is always privileged (MPU).
-        // NVIC active-priority accounting: whoever pops a pending IRQ pushes
-        // here. `get_next_pending_intr()` pops + pushes for dispatched IRQs;
-        // synchronous takes (SVC) push explicitly at their call sites via
-        // `push_active()` — every take is balanced by exactly one pop in
-        // `exception_return`, including nested entries.
-        // Load handler PC through VTOR (model SCB, default 0x08000000).
+        sync_privilege(self, sys);
         let vtor = sys.p.read(sys, 0xE000ED08, 4);
-        let handler = mem.read32(vtor.wrapping_add(vector * 4));
+        let handler = mem.read32((vtor & !0x7F).wrapping_add(vector * 4));
         self.regs.r[15] = handler | 1;
     }
 
-    /// Perform an exception return for an EXC_RETURN value in `exc`.
-    /// 0xFFFFFFF9/0xFFFFFFFD return to thread (MSP/PSP bank); 0xFFFFFFF1
-    /// returns to the preempted handler (nested case). Returns false (with
-    /// fault recorded) for anything else.
+    /// Synchronous exception (fault, NOCP UsageFault, SVC): account it as
+    /// active in the NVIC like a dispatched one, then take it.
+    pub fn raise_sync(&mut self, sys: &WasmSystem, mem: &mut FlatMemory, irq: i32) {
+        sys.p.nvic.borrow_mut().push_active(irq);
+        self.take_exception(sys, mem, irq);
+    }
+
+    /// Exception return for EXC_RETURN `exc` (ARMv7-M ExceptionReturn +
+    /// PopStack). Valid values: F1/F9/FD (basic frame) and E1/E9/ED
+    /// (extended FP frame, FP extension only). Anything else is recorded
+    /// as a fault (on silicon an INVPC UsageFault).
     pub fn exception_return(
         &mut self,
         sys: &WasmSystem,
@@ -301,97 +332,95 @@ impl Cpu {
         exc: u32,
         pc: u32,
     ) -> bool {
-        let to_handler = exc == EXC_RETURN_HANDLER;
-        if !to_handler && exc != EXC_RETURN_MSP && exc != EXC_RETURN_PSP {
+        let base = exc | 0x10;
+        let extended = exc & 0x10 == 0;
+        let ok_base = base == EXC_RETURN_HANDLER || base == EXC_RETURN_MSP || base == EXC_RETURN_PSP;
+        if !ok_base || (extended && !self.fpu) || self.exc_stack.is_empty() {
             self.fault = Some(CpuFault { pc, op1: 0x4770, op2: 0, len: 2 });
             return false;
         }
-        // Unstack from the bank selected by EXC_RETURN. Nested (F1) and
-        // thread-MSP (F9) returns MUST use live r13: in handler mode r13 IS
-        // the stack and the bank still points at an already-consumed inner
-        // frame (unstacking the bank dereferenced handler-pushed registers
-        // as a frame and derailed the PC into unmapped space). Only PSP
-        // (FD) returns use the bank, which task switches retarget mid-
-        // handler. Afterwards the banks are re-synced to the unstacked SP.
-        let mut sp = if exc == EXC_RETURN_PSP {
-            self.regs.psp
+        let to_handler = base == EXC_RETURN_HANDLER;
+        let to_psp = base == EXC_RETURN_PSP;
+        let frameptr = if to_psp {
+            if self.ipsr != 0 { self.regs.psp } else { self.regs.r[13] }
         } else {
             self.regs.r[13]
         };
-        // In handler mode r13 == MSP; if returning to MSP it must match.
-        // (If a buggy handler moved MSP, trust the bank per ARM.)
-        let r0 = mem.read32(sp);
-        let r1 = mem.read32(sp.wrapping_add(4));
-        let r2 = mem.read32(sp.wrapping_add(8));
-        let r3 = mem.read32(sp.wrapping_add(12));
-        let r12 = mem.read32(sp.wrapping_add(16));
-        let lr = mem.read32(sp.wrapping_add(20));
-        let retpc = mem.read32(sp.wrapping_add(24));
-        let xpsr = mem.read32(sp.wrapping_add(28));
-        sp = sp.wrapping_add(32);
+        let r0 = mem.read32(frameptr);
+        let r1 = mem.read32(frameptr.wrapping_add(4));
+        let r2 = mem.read32(frameptr.wrapping_add(8));
+        let r3 = mem.read32(frameptr.wrapping_add(12));
+        let r12 = mem.read32(frameptr.wrapping_add(16));
+        let lr = mem.read32(frameptr.wrapping_add(20));
+        let retpc = mem.read32(frameptr.wrapping_add(24));
+        let xpsr = mem.read32(frameptr.wrapping_add(28));
+        let mut framesize = 0x20u32;
+        if extended {
+            framesize = 0x68;
+            let fpccr = sys.p.read(sys, 0xE000EF34, 4);
+            if fpccr & 1 != 0 {
+                // LSPACT: the state was never stacked and is still live.
+                sys.p.write(sys, 0xE000EF34, 4, fpccr & !1);
+            } else {
+                for i in 0..16 {
+                    self.regs.s[i] = mem.read32(frameptr.wrapping_add(0x20 + 4 * i as u32));
+                }
+                self.regs.fpscr = mem.read32(frameptr.wrapping_add(0x60));
+            }
+        }
+        let stkalign = self.v6m || sys.p.read(sys, 0xE000ED14, 4) & (1 << 9) != 0;
+        let mut new_sp = frameptr.wrapping_add(framesize);
+        if stkalign && xpsr & (1 << 9) != 0 {
+            new_sp |= 4;
+        }
         self.regs.r[0] = r0;
         self.regs.r[1] = r1;
         self.regs.r[2] = r2;
         self.regs.r[3] = r3;
         self.regs.r[12] = r12;
         self.regs.r[14] = lr;
-        // Restore flags and ITSTATE from the selected frame. T stays set;
-        // the active exception stack supplies IPSR below.
-        self.regs.xpsr = (xpsr & 0xF8000000) | 0x01000000;
+        self.regs.xpsr = (xpsr & 0xF80F_0000) | 0x0100_0000;
         self.restore_it(xpsr);
-        if exc == EXC_RETURN_PSP {
-            self.regs.msp = self.regs.r[13];
-            self.regs.psp = sp;
+        if to_psp {
+            self.regs.psp = new_sp;
+            self.regs.r[13] = new_sp;
+            self.regs.control |= 2;
         } else {
-            self.regs.msp = sp;
-        }
-        self.regs.r[13] = sp;
-        // Exception return selects the thread stack AND updates CONTROL.SPSEL
-        // to match (hardware keeps them coherent; without this every
-        // CONTROL-gated bank decision after the first return is wrong and
-        // PendSV saves to a stale PSP — the FreeRTOS wedge). Bit0
-        // (privilege) is preserved. Handler-to-handler returns leave CONTROL
-        // alone (SPSEL is meaningless in handler mode).
-        if !to_handler {
-            if exc == EXC_RETURN_PSP {
-                self.regs.control |= 2;
-            } else {
+            self.regs.msp = new_sp;
+            self.regs.r[13] = new_sp;
+            if !to_handler {
                 self.regs.control &= !2;
             }
         }
-        let irq = self.exc_stack.pop();
-        // Resume the preempted context: outer handler's vector when nested,
-        // thread mode (0) otherwise. (Always-zero here was the nested-return
-        // bug: the core "returned" into thread mode mid-nest.)
+        if self.fpu {
+            if extended {
+                self.regs.control |= 4;
+            } else {
+                self.regs.control &= !4;
+            }
+        }
+        let entry = self.exc_stack.pop();
         self.ipsr = match self.exc_stack.last() {
-            Some(&outer) => (16 + outer) as u32,
+            Some(outer) => (16 + outer.irq) as u32,
             None => 0,
         };
+        if to_handler != (self.ipsr != 0) {
+            // EXC_RETURN disagrees with the nesting state: on silicon an
+            // INVPC UsageFault; here a loud stop.
+            self.fault = Some(CpuFault { pc, op1: 0x4770, op2: 0, len: 2 });
+            return false;
+        }
         sync_privilege(self, sys);
         self.exclusive = None;
-        // Clear this entry's IABR active bit (set on dispatch); the old
-        // pop-only return leaked it, leaving phantom-active IRQs.
-        if let Some(q) = irq {
-            sys.p.nvic.borrow_mut().clear_active_bit(q);
+        self.event = true;
+        if let Some(e) = entry {
+            sys.p.nvic.borrow_mut().clear_active_bit(e.irq);
         }
-        // Balance the active-priority push for this entry: get_next's push
-        // for dispatched IRQs, the caller's push_active for synchronous
-        // takes (SVC). A standalone SVC on an empty stack is a safe no-op.
         sys.p.nvic.borrow_mut().clear_current_interrupt();
-        // SysTick debt: re-pend exactly ONE unconsumed 1ms tick per return
-        // so the dispatch loop delivers it next iteration. Draining the
-        // whole debt here coalesces into the single pending bit and loses
-        // ticks (millis() ran ~14x slow at 1M batches).
-        if irq == Some(crate::peripherals::nvic::irq::SYSTICK) {
+        if entry.map(|e| e.irq) == Some(crate::peripherals::nvic::irq::SYSTICK) {
             sys.p.nvic.borrow_mut().systick_take();
         }
-        // Chained PendSV/SVC tail? No tail-chaining in v1; the run loop
-        // delivers the next pending exception on the next iteration.
         self.regs.r[15] = retpc | 1;
-        // NOTE: no even-retpc fault here. FreeRTOS's M4 port deliberately
-        // stores the task entry with bit0 CLEAR (`bic r1, #1` in
-        // pxPortInitialiseStack) and relies on exception return forcing
-        // Thumb state, so force |1 like hardware does for the PC load.
         true
     }
 
@@ -432,6 +461,10 @@ impl Cpu {
             // address-phase writes, transaction-rate).
             if sys.take_i2c_start_break() {
                 sys.note_i2c_start_break_hit();
+                break;
+            }
+            // A model rescheduled its next event (chip-described buses).
+            if sys.strict.resched.get() {
                 break;
             }
             let pc = self.regs.r[15] & !1;

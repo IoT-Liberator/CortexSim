@@ -356,9 +356,76 @@ pub struct WasmSystem {
     /// Guest memory, lent for the duration of a host call that may reach the
     /// bootloader responder (see `with_guest_memory`).
     guest_mem: Cell<*mut crate::cpu::mem::FlatMemory>,
+    /// Strict-access bookkeeping (see [`StrictState`]).
+    pub strict: StrictState,
+    /// The chip this system was built from, when built from a description.
+    pub chip: Option<&'static crate::chip::ChipDesc>,
+}
+
+/// One access the models could not serve faithfully: an address no model
+/// covers, or a register a model does not implement.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StrictError {
+    pub addr: u32,
+    pub write: bool,
+    /// Instruction count when it happened.
+    pub at: u64,
+    pub kind: StrictKind,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StrictKind {
+    /// No model and no memory covers the address.
+    Unmapped,
+    /// A model covers the address but does not implement that register.
+    Unmodelled,
+}
+
+/// Strict mode: every unmapped or unmodelled access is recorded instead of
+/// silently reading 0 or dropping the write. The run loop stops on the
+/// first record when `stop` is set.
+pub struct StrictState {
+    pub on: Cell<bool>,
+    pub errors: RefCell<Vec<StrictError>>,
+    /// FPEXC.EN (bit 30): FP enabled; reset set.
+    pub fpexc_en: Cell<bool>,
+    /// A model changed its scheduling: the runner must end the slice and
+    /// recompute the next event.
+    pub resched: Cell<bool>,
+}
+
+impl Default for StrictState {
+    fn default() -> Self {
+        Self { on: Cell::new(false), errors: RefCell::new(Vec::new()), fpexc_en: Cell::new(true), resched: Cell::new(false) }
+    }
 }
 
 impl WasmSystem {
+    /// Record a strict-mode violation (no-op when strict mode is off).
+    pub fn strict_record(&self, addr: u32, write: bool, kind: StrictKind) {
+        if self.strict.on.get() {
+            let at = self.effective_instruction_count();
+            let mut e = self.strict.errors.borrow_mut();
+            if e.len() < 4096 {
+                e.push(StrictError { addr, write, at, kind });
+            }
+        }
+    }
+    /// A model covers `addr` but does not implement the register.
+    pub fn strict_unmodelled(&self, addr: u32, write: bool) {
+        self.strict_record(addr, write, StrictKind::Unmodelled);
+    }
+    /// Ask the runner to end the slice and recompute the next event.
+    pub fn request_resched(&self) {
+        self.strict.resched.set(true);
+    }
+    pub fn take_resched(&self) -> bool {
+        self.strict.resched.replace(false)
+    }
+    pub fn strict_errors(&self) -> usize {
+        self.strict.errors.borrow().len()
+    }
+
     pub fn new() -> Self {
         Self::build(Kept::default(), None)
     }
@@ -379,6 +446,15 @@ impl WasmSystem {
         Self::register_touchscreen_gpios(&p, &kept.ext);
         let imu = p.gpio.borrow().imu.clone();
         let irq = p.nvic.borrow().shared.clone();
+        Self::build_with(kept, p, irq, imu)
+    }
+
+    fn build_with(
+        kept: Kept,
+        p: Rc<Peripherals>,
+        irq: Rc<crate::peripherals::nvic::IrqShared>,
+        imu: Weak<RefCell<crate::peripherals::bosch::Bosch>>,
+    ) -> Self {
         irq.primask.set(kept.intr_primask);
         irq.basepri.set(kept.intr_basepri);
         let sys = WasmSystem {
@@ -421,8 +497,25 @@ impl WasmSystem {
             spi_flash_cs_changes: Cell::new(kept.spi_flash_cs_changes),
             mem_ranges: Cell::new(None),
             guest_mem: Cell::new(std::ptr::null_mut()),
+            strict: StrictState::default(),
+            chip: None,
         };
         sys.sync_mpu_gate();
+        sys
+    }
+
+    /// A system built from a chip description: its memory map, interrupt
+    /// count, core peripherals and the models of its family. Strict mode on.
+    pub fn new_chip(chip: &'static crate::chip::ChipDesc) -> Self {
+        let kept = Kept::default();
+        let gpio = GpioPorts::default();
+        let p = Rc::new(Peripherals::from_chip(chip, gpio, &kept.ext));
+        let irq = p.nvic.borrow().shared.clone();
+        let imu = p.gpio.borrow().imu.clone();
+        let mut sys = Self::build_with(kept, p, irq, imu);
+        sys.chip = Some(chip);
+        sys.dbg_idcode.set(chip.idcode);
+        sys.strict.on.set(true);
         sys
     }
 
@@ -466,7 +559,7 @@ impl WasmSystem {
         self.progress.set(v);
     }
 
-    pub(crate) fn advance_instruction_count(&self, n: u64) {
+    pub fn advance_instruction_count(&self, n: u64) {
         self.count.set(self.count.get().wrapping_add(n));
     }
 

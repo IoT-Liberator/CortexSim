@@ -30,6 +30,8 @@ pub mod sdio;
 pub mod dwt;
 pub mod itm;
 pub mod swd;
+pub mod fpu_regs;
+pub mod chip_bus;
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -205,6 +207,16 @@ pub trait Peripheral {
     /// Raise a fault (kind: 0=fetch, 1=read, 2=write, 3=undef instruction), setting
     /// SCB fault status registers and pending the fault exception with escalation.
     fn raise_fault(&mut self, _sys: &System, _kind: u32, _addr: u32) {}
+    /// Event-driven models (chip-described peripherals): the cycle of the
+    /// next state change that must be serviced, if any. Pure.
+    fn next_event(&self, _sys: &System) -> Option<u64> { None }
+    /// Bring the model to cycle `now` (called at or after `next_event`).
+    fn service(&mut self, _sys: &System, _now: u64) {}
+    /// Peripheral reset through the RCC reset registers.
+    fn reset_model(&mut self, _sys: &System) {}
+    /// A CPU store programmed flash (FLASH model only).
+    fn flash_program(&mut self, _sys: &System, _size: u32) {}
+    fn any_mut(&mut self) -> Option<&mut dyn std::any::Any> { None }
 }
 
 pub struct PeripheralSlot<T> {
@@ -227,6 +239,13 @@ pub struct Peripherals {
     /// Handled here (like STIR) so both maps route it without touching
     /// any bus window.
     actrl: core::cell::Cell<u32>,
+    /// Shared state of the chip-described STM32F4-family models (pins,
+    /// clock tree, host-facing queues). Unused by the F1 maps.
+    pub f4: crate::f4::F4Hub,
+    /// The chip this bus was built from (None: the legacy F1 maps).
+    pub chip: Option<&'static crate::chip::ChipDesc>,
+    /// FPEXC.EN as the ported FP decoder sees it (always set on ARMv7-M).
+    pub fpexc: core::cell::Cell<bool>,
 }
 
 fn extract_svd_max_offset(p: &PeripheralInfo) -> u32 {
@@ -332,6 +351,9 @@ impl Peripherals {
             gpio: RefCell::new(gpio),
             rcc_enrs,
             actrl: core::cell::Cell::new(0),
+            f4: crate::f4::F4Hub::new(&[]),
+            chip: None,
+            fpexc: core::cell::Cell::new(true),
         };
 
         let svd_map: HashMap<&str, &PeripheralInfo> = device.peripherals.iter()
@@ -443,6 +465,9 @@ impl Peripherals {
             gpio: RefCell::new(gpio),
             rcc_enrs,
             actrl: core::cell::Cell::new(0),
+            f4: crate::f4::F4Hub::new(&[]),
+            chip: None,
+            fpexc: core::cell::Cell::new(true),
         };
 
         let mut regs: Vec<(u32, &str)> = vec![
@@ -731,7 +756,10 @@ impl Peripherals {
             };
             let value = match self.bus.borrow().get(addr) {
                 Some(p) => p.peripheral.borrow_mut().read_sized(sys, addr - p.start, size),
-                None => 0,
+                None => {
+                    sys.strict_record(addr, false, crate::system::StrictKind::Unmapped);
+                    0
+                }
             };
             return if is_reg && byte_offset != 0 {
                 (value >> (8 * byte_offset as u32)) & Self::width_mask(size)
@@ -753,7 +781,7 @@ impl Peripherals {
         if addr == Self::DBG_IDCODE_ADDR {
             return sys.dbg_idcode.get();
         }
-        if (Self::UID_ADDR..Self::UID_ADDR + 12).contains(&addr) && addr % 4 == 0 {
+        if self.chip.is_none() && (Self::UID_ADDR..Self::UID_ADDR + 12).contains(&addr) && addr % 4 == 0 {
             return Self::UID_WORDS[((addr - Self::UID_ADDR) / 4) as usize];
         }
         // NVIC priority registers are byte-addressable, bypass alignment
@@ -768,7 +796,10 @@ impl Peripherals {
             self.nvic.borrow_mut().read(sys, addr - Self::NVIC_REGS_BASE)
         } else if let Some(p) = self.bus.borrow().get(addr) {
             p.peripheral.borrow_mut().read_sized(sys, addr - p.start, size)
-        } else { 0 };
+        } else {
+            sys.strict_record(addr, false, crate::system::StrictKind::Unmapped);
+            0
+        };
         // Registers are read as a whole word; a sub-word access wants the byte
         // lane it addressed, so shift it DOWN into bits [0, 8*size) — the JS
         // memory hook (and the bit-band path above) take the low bytes of the
@@ -804,7 +835,7 @@ impl Peripherals {
             if size == 4 && (addr & 3) == 0 && Self::is_register(addr) {
                 if let Some(p) = self.bus.borrow().get(addr) {
                     if p.plain_write {
-                        if addr >= 0x4002_1000 && addr < 0x4002_2000 {
+                        if self.chip.is_none() && addr >= 0x4002_1000 && addr < 0x4002_2000 {
                             self.update_rcc_enrs(addr - 0x4002_1000, value);
                         }
                         p.peripheral.borrow_mut().write(sys, addr - p.start, value);
@@ -824,11 +855,13 @@ impl Peripherals {
                 value = (v & !lane) | ((value << shift) & lane);
             }
             // Always allow writes to RCC (0x40021000-0x40021FFF)
-            if addr >= 0x4002_1000 && addr < 0x4002_2000 {
+            if self.chip.is_none() && addr >= 0x4002_1000 && addr < 0x4002_2000 {
                 self.update_rcc_enrs(addr - 0x4002_1000, value);
             }
             if let Some(p) = self.bus.borrow().get(addr) {
                 p.peripheral.borrow_mut().write_sized(sys, addr - p.start, size, value);
+            } else {
+                sys.strict_record(addr, true, crate::system::StrictKind::Unmapped);
             }
             return;
         }
@@ -870,7 +903,7 @@ impl Peripherals {
             value = (v & !lane) | ((value << shift) & lane);
         }
         // Always allow writes to RCC (0x40021000-0x40021FFF)
-        if addr >= 0x4002_1000 && addr < 0x4002_2000 {
+        if self.chip.is_none() && addr >= 0x4002_1000 && addr < 0x4002_2000 {
             self.update_rcc_enrs(addr - 0x4002_1000, value);
         }
         if addr == Self::STIR_ADDR {
@@ -883,6 +916,8 @@ impl Peripherals {
             self.nvic.borrow_mut().write(sys, addr - Self::NVIC_REGS_BASE, value);
         } else if let Some(p) = self.bus.borrow().get(addr) {
             p.peripheral.borrow_mut().write_sized(sys, addr - p.start, size, value);
+        } else {
+            sys.strict_record(addr, true, crate::system::StrictKind::Unmapped);
         }
     }
 

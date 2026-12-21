@@ -248,7 +248,7 @@ impl Memory for FlatMemory {
             return self.read16_slow(addr);
         }
         // Unmapped: legacy lands bad on the LAST byte touched (addr+1).
-        self.bad.set(Some(addr.wrapping_add(1)));
+        self.mark_bad(addr.wrapping_add(1), false);
         0
     }
     fn read16_raw(&self, addr: u32) -> u16 {
@@ -324,7 +324,7 @@ impl Memory for FlatMemory {
             return self.read32_slow(addr);
         }
         // Unmapped: legacy lands bad on the LAST byte touched (addr+3).
-        self.bad.set(Some(addr.wrapping_add(3)));
+        self.mark_bad(addr.wrapping_add(3), false);
         0
     }
     fn write8(&mut self, addr: u32, v: u8) {
@@ -374,13 +374,9 @@ impl Memory for FlatMemory {
             }
             return self.write16_slow(addr, v);
         } else if self.in_flash(addr) {
-            // Flash protection: guest stores are ignored (see struct docs).
-            // Contained or not, nothing lands — but an unmapped TAIL byte
-            // must still record bad like the legacy path, so only take the
-            // fast lane when the whole halfword is in flash.
             let o = (addr - self.flash_base) as usize;
             if o + 1 < self.flash.len() {
-                return;
+                return self.flash_store(addr, 2, v as u32);
             }
             return self.write16_slow(addr, v);
         } else if let Some(idx) = self.extra_idx(addr) {
@@ -394,7 +390,7 @@ impl Memory for FlatMemory {
             return self.write16_slow(addr, v);
         }
         // Unmapped: legacy lands bad on the LAST byte touched (addr+1).
-        self.bad.set(Some(addr.wrapping_add(1)));
+        self.mark_bad(addr.wrapping_add(1), true);
     }
     fn write32(&mut self, addr: u32, v: u32) {
         if (0x2200_0000..0x2400_0000).contains(&addr) {
@@ -423,11 +419,9 @@ impl Memory for FlatMemory {
             }
             return self.write32_slow(addr, v);
         } else if self.in_flash(addr) {
-            // Flash protection: guest stores are ignored. Fast lane only
-            // when the whole word is in flash (see write16 note).
             let o = (addr - self.flash_base) as usize;
             if o + 3 < self.flash.len() {
-                return;
+                return self.flash_store(addr, 4, v);
             }
             return self.write32_slow(addr, v);
         } else if let Some(idx) = self.extra_idx(addr) {
@@ -443,7 +437,7 @@ impl Memory for FlatMemory {
             return self.write32_slow(addr, v);
         }
         // Unmapped: legacy lands bad on the LAST byte touched (addr+3).
-        self.bad.set(Some(addr.wrapping_add(3)));
+        self.mark_bad(addr.wrapping_add(3), true);
     }
 }
 
@@ -550,7 +544,7 @@ impl FlatMemory {
             let r = &self.extra[idx];
             unsafe { *r.data.get_unchecked((addr - r.base) as usize) }
         } else {
-            self.bad.set(Some(addr));
+            self.mark_bad(addr, false);
             0
         }
     }
@@ -558,14 +552,55 @@ impl FlatMemory {
     #[inline(always)]
     fn write8_raw_unchecked(&mut self, addr: u32, v: u8) {
         if self.in_flash(addr) {
-            // flash protection: guest stores are ignored (see struct docs)
+            self.flash_store(addr, 1, v as u32);
         } else if self.in_ram(addr) {
             unsafe { *self.ram.get_unchecked_mut((addr - self.ram_base) as usize) = v; }
         } else if let Some(idx) = self.extra_idx(addr) {
             let r = &mut self.extra[idx];
             unsafe { *r.data.get_unchecked_mut((addr - r.base) as usize) = v; }
         } else {
-            self.bad.set(Some(addr));
+            self.mark_bad(addr, true);
+        }
+    }
+
+    /// Record an access outside every region (strict mode reports it).
+    #[cold]
+    #[inline(never)]
+    fn mark_bad(&self, addr: u32, write: bool) {
+        self.bad.set(Some(addr));
+        self.sys.strict_record(addr, write, crate::system::StrictKind::Unmapped);
+    }
+
+    /// A CPU store into flash. With programming enabled (FLASH_CR.PG on the
+    /// STM32F4) it programs: bits can only go from 1 to 0, like silicon.
+    /// Otherwise silicon raises a programming-sequence error and changes
+    /// nothing; strict mode reports it.
+    #[cold]
+    #[inline(never)]
+    fn flash_store(&mut self, addr: u32, size: u32, v: u32) {
+        if self.sys.p.f4.flash_pg.get() {
+            for k in 0..size {
+                let o = (addr + k - self.flash_base) as usize;
+                if o < self.flash.len() {
+                    self.flash[o] &= (v >> (8 * k)) as u8;
+                }
+            }
+            self.sys.p.f4.flash_programmed.set(self.sys.p.f4.flash_programmed.get() + 1);
+            self.sys.p.f4_flash_program_started(&self.sys, size);
+        } else {
+            self.sys.strict_record(addr, true, crate::system::StrictKind::Unmodelled);
+        }
+    }
+
+    /// Erase `len` bytes of flash at `addr` to 0xFF (applied by the driver
+    /// when the flash model starts an erase).
+    pub fn flash_erase(&mut self, addr: u32, len: u32) {
+        for k in 0..len {
+            if let Some(o) = (addr + k).checked_sub(self.flash_base) {
+                if (o as usize) < self.flash.len() {
+                    self.flash[o as usize] = 0xFF;
+                }
+            }
         }
     }
 
