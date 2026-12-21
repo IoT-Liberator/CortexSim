@@ -15,6 +15,7 @@ fn main() {
     let mut opts = Options::default();
     let mut stop_on_strict = true;
     let mut log2 = None;
+    let mut defmt = false;
     let mut watch: Vec<u32> = Vec::new();
     let mut i = 1;
     while i < args.len() {
@@ -30,6 +31,7 @@ fn main() {
             "--no-stop-on-strict" => stop_on_strict = false,
             // Benchmark aid: no MIIO host (nobody answers on USART1).
             "--no-host" => opts.host_step_ms = 0,
+            "--defmt" => defmt = true,
             "--bench-fan" => opts.fan = pemu_purifier::devices::fan::FanParams::bench_3h(),
             "--watch" => {
                 i += 1;
@@ -133,6 +135,13 @@ fn main() {
         println!("profile: {} instructions", total);
         for (name, n) in v.iter().take(30) {
             println!("  {:>11} {:5.1}%  {}", n, *n as f64 * 100.0 / total as f64, name);
+        }
+    }
+    if defmt {
+        let t = pemu_purifier::defmt::Table::from_elf(&bytes).expect("defmt table");
+        let data: Vec<u8> = b.serial[2].iter().map(|x| x.1).collect();
+        for l in t.decode_stream(&data) {
+            println!("defmt: {l}");
         }
     }
     if let Some(p) = log2 {
