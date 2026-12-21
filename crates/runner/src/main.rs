@@ -65,6 +65,9 @@ fn main() {
         }
         return;
     }
+    if std::env::var("PEMU_PROFILE").is_ok() {
+        b.mcu.profile = Some(Default::default());
+    }
     let t0 = Instant::now();
     let end_ms = ms;
     let mut stop = b.run_ms(ms);
@@ -114,6 +117,22 @@ fn main() {
     println!("miio lines: {}  polls answered: {}", b.host.lines.len(), b.host.polls);
     for (t, l) in b.host.lines.iter().take(12) {
         println!("  {t:>6} ms  {l}");
+    }
+    if let Some(p) = b.mcu.profile.take() {
+        // Instructions per function (symbol of the chunk's first PC).
+        let mut by: std::collections::HashMap<String, u64> = Default::default();
+        let total: u64 = p.values().sum();
+        for (pc, n) in p {
+            let d = b.describe(pc);
+            let name = d.split('<').nth(1).map(|x| x.split('+').next().unwrap_or(x).to_string()).unwrap_or(d);
+            *by.entry(name).or_default() += n;
+        }
+        let mut v: Vec<_> = by.into_iter().collect();
+        v.sort_by(|a, b| b.1.cmp(&a.1));
+        println!("profile: {} instructions", total);
+        for (name, n) in v.iter().take(30) {
+            println!("  {:>11} {:5.1}%  {}", n, *n as f64 * 100.0 / total as f64, name);
+        }
     }
     if let Some(p) = log2 {
         let data: Vec<u8> = b.serial[2].iter().map(|x| x.1).collect();
