@@ -1,0 +1,18 @@
+purifier-emu
+
+crates/core is the Cortex-M interpreter and STM32 peripheral crate of
+RobotSim (IoT Liberator S50 Simulator, crates/stm32), which is derived from
+danish9661/STM32F1-emulator (commit 1ac029b7) and used under the MIT
+License; see crates/core/LICENSE. RobotSim's own changes to it (instance
+state instead of globals, native driver) are by IoT Liberator.
+
+Parts of the Cortex-M4F floating-point and DSP implementation in
+crates/core/src/cpu are ported from danish9661/STM32-emulator
+(stm32-periph-wasm, commit df1dcbf), by the same author, also under the MIT
+License (Copyright (c) 2026 Danish).
+
+crates/machine and the STM32F4 peripheral models under crates/core/src/f4
+are new code of this repository.
+
+This repository contains no vendor firmware, no dump and no identifier of a
+device. Firmware images are supplied by the user from their own builds.
