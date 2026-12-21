@@ -3026,9 +3026,11 @@ pub fn exec32(
             return 1;
         }
         if o1 == 0xF3BF && (o2 & 0xFF00) == 0x8F00 {
-            // DMB/DSB/ISB/CLREX. CLREX (o2==0x8F5F) drops the LDREX
-            // reservation; the barriers are NOPs for the emulator.
-            if o2 == 0x8F5F {
+            // DMB/DSB/ISB/CLREX. CLREX (o2 == 0x8F2F, op 0010) drops the
+            // LDREX reservation; the barriers are NOPs for the emulator.
+            // (0x8F5F is DMB SY: treating it as CLREX made every
+            // LDREX; DMB; STREX sequence fail forever.)
+            if o2 & 0xFFF0 == 0x8F20 {
                 cpu.exclusive = None;
             }
             adv(cpu, pc, 4);
@@ -3582,6 +3584,12 @@ pub fn exec32(
         return 1;
         // ---- FA: shifted-reg, extend, CLZ/RBIT/REV ----
     } else if o1 & 0xFF00 == 0xFA00 {
+        if cpu.dsp {
+            if super::dsp::fa(cpu, op1, op2, pc).is_some() {
+                adv(cpu, pc, 4);
+                return 1;
+            }
+        }
         let op = (o1 >> 4) & 0xF;
         let rn = (o1 & 0xF) as usize;
         let rd = ((o2 >> 8) & 0xF) as usize;
@@ -3782,6 +3790,12 @@ pub fn exec32(
         }
         // ---- FB: multiply / divide ----
     } else if o1 & 0xFF00 == 0xFB00 {
+        if cpu.dsp {
+            if super::dsp::fb(cpu, op1, op2, pc).is_some() {
+                adv(cpu, pc, 4);
+                return 1;
+            }
+        }
         let op = (o1 >> 4) & 0xF;
         let rn = (o1 & 0xF) as usize;
         let ra = ((o2 >> 12) & 0xF) as usize;
@@ -4023,6 +4037,12 @@ pub fn exec32(
         }
         // ---- EA/EB: shifted-register data processing ----
     } else if o1 & 0xFF00 == 0xEA00 || o1 & 0xFF00 == 0xEB00 {
+        if cpu.dsp {
+            if super::dsp::pkh(cpu, op1, op2, pc).is_some() {
+                adv(cpu, pc, 4);
+                return 1;
+            }
+        }
         // hw2[15] is reserved 0 here (the shift amount is imm3:imm2 =
         // o2[14:12]:o2[7:6]); o2[15]==1 is UNPREDICTABLE — the oracle
         // faults INSN_INVALID while we executed garbage-agreeing values
@@ -4151,9 +4171,13 @@ pub fn exec32(
         // The oracle faults these unconditionally (byte-exclusive not
         // implemented there), so differential pairs resample; our pair
         // logic is probe-tested (ldrex_strex_forms).
-        if (o1 & 0x0FF0) == 0x08C0 && (o2 & 0x00EF) == 0x004F {
+        // Encoding (ARMv7-M A7.7.168/169): o2 = Rt:1111:010:H:Rd, the
+        // status register in o2[3:0]. (The vendored shape tested
+        // o2[7:0]==0x4F with Rd in o2[11:8], so real STREXB/H fell
+        // through to STRD and corrupted the base register.)
+        if (o1 & 0x0FF0) == 0x08C0 && (o2 & 0x0FE0) == 0x0F40 {
             let rt = ((o2 >> 12) & 0xF) as usize;
-            let rdv = ((o2 >> 8) & 0xF) as usize;
+            let rdv = (o2 & 0xF) as usize;
             let addr = rr(cpu, rn, pc);
             if cpu.exclusive == Some(addr) {
                 if (o2 >> 4) & 1 == 1 {

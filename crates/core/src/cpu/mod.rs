@@ -8,6 +8,7 @@ pub mod regs;
 pub mod mem;
 pub(crate) mod thumb;
 pub(crate) mod fpu;
+pub(crate) mod dsp;
 // NOTE: the vendored F407 `tests` module is deleted (it needed F407 SVD,
 // firmware images and harness shims that don't exist in this tree). Its
 // portable core — the SVC roundtrip + ISA snippet probes — lives in
@@ -102,6 +103,9 @@ pub struct Cpu {
     /// WFE event register (set by SEV, by any exception entry/return and
     /// by an interrupt becoming pending; consumed by WFE).
     pub event: bool,
+    /// Debug: when Some, every exception entry (irq, return pc, sp) and
+    /// return (-1000 - irq, pc, sp) is appended (bounded by the caller).
+    pub exc_log: Option<Vec<(i32, u32, u32)>>,
 }
 
 /// Effective privilege for MPU checks: handlers always run privileged;
@@ -137,6 +141,7 @@ impl Cpu {
             fp_dp: false,
             v6m: false,
             event: false,
+            exc_log: None,
         }
     }
     pub fn reset(&mut self, sys: &WasmSystem, sp: u32, pc: u32) {
@@ -233,6 +238,9 @@ impl Cpu {
     /// sets EXC_RETURN in LR. Nesting works the same way from handler mode.
     pub fn take_exception(&mut self, sys: &WasmSystem, mem: &mut FlatMemory, irq: i32) {
         let vector = (16 + irq) as u32;
+        if let Some(l) = self.exc_log.as_mut() {
+            l.push((irq, self.regs.r[15], self.regs.r[13]));
+        }
         let xpsr = self.live_xpsr() | 0x0100_0000;
         self.restore_it(0);
         if self.sleeping && sys.p.in_deep_sleep() {
@@ -421,6 +429,9 @@ impl Cpu {
             sys.p.nvic.borrow_mut().systick_take();
         }
         self.regs.r[15] = retpc | 1;
+        if let Some(l) = self.exc_log.as_mut() {
+            l.push((-1000 - entry.map_or(0, |e| e.irq), self.regs.r[15], self.regs.r[13]));
+        }
         true
     }
 

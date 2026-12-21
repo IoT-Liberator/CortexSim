@@ -1,10 +1,10 @@
 [package]
-name = "purifier-emu"
+name = "pemu-purifier"
 version = "0.1.0"
 edition = "2021"
 license = "Apache-2.0"
 publish = false
-description = "Multi-MCU purifier emulator: chip + board models, scheduler, host harness"
+description = "Purifier boards for pemu-core: device models, board wiring, MIIO host"
 
 [dependencies]
 pemu-core = { path = "../core" }

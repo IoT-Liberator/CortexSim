@@ -326,7 +326,7 @@ pub struct WasmSystem {
     /// Interrupt masks copied from the CPU on each batch, and the
     /// pending hint, shared with the interrupt controller.
     pub irq: Rc<crate::peripherals::nvic::IrqShared>,
-    watchdog_reset: Cell<bool>,
+    pub(crate) watchdog_reset: Cell<bool>,
     /// One pending watchdog expiry snapshot, consumed by the bench before reset.
     iwdg_snapshot: RefCell<Option<String>>,
     iwdg_records: Cell<u8>,
@@ -409,6 +409,9 @@ impl WasmSystem {
             if e.len() < 4096 {
                 e.push(StrictError { addr, write, at, kind });
             }
+            // End the slice after this instruction so the runner sees the
+            // error with the CPU right behind the access.
+            self.strict.resched.set(true);
         }
     }
     /// A model covers `addr` but does not implement the register.

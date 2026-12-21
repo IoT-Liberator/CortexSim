@@ -98,6 +98,15 @@ impl Scb {
 }
 
 impl Peripheral for Scb {
+    fn peek(&self, offset: u32) -> Option<u32> {
+        match offset {
+            0x08 => Some(self.vtor),
+            0x14 => Some(self.ccr),
+            0x88 => Some(self.cpacr),
+            _ => None,
+        }
+    }
+
     /// STOP/STANDBY: SCR SLEEPDEEP (bit 2) selects deep sleep on WFI/WFE.
     fn in_deep_sleep(&self) -> bool {
         self.scr & (1 << 2) != 0
@@ -209,7 +218,9 @@ impl Peripheral for Scb {
             0x34 => self.mmfar = value,
             0x38 => self.bfar = value,
             0x3C => self.afsr = value,
-            0x88 => self.cpacr = value & 0x0F00_0000,
+            // CP10 (bits 21:20) and CP11 (bits 23:22); the vendored mask
+            // kept bits 27:24, so enabling the FPU never took effect.
+            0x88 => self.cpacr = value & 0x00F0_0000,
             // MPU register file (state lives on WasmSystem; RNR-selected
             // plus A1-A3 aliases, VALID latches RNR first per ARM ordering).
             0x94 => {
