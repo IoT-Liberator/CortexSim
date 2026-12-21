@@ -1,4 +1,8 @@
-purifier-emu
+CortexSim (purifier-emu)
+
+The whole repository is licensed under the MIT License, the licence of
+upstream danish9661/STM32F1-emulator; LICENSE (root) is upstream's text
+with its copyright line unchanged.
 
 crates/core is the Cortex-M interpreter and STM32 peripheral crate of
 RobotSim (IoT Liberator S50 Simulator, crates/stm32), which is derived from
