@@ -342,6 +342,8 @@ pub struct F4Hub {
     /// Bit n: USARTn transmits in zero time (a simulator-only log
     /// channel, as Renode's UARTs behave); otherwise at the BRR rate.
     pub uart_instant_tx: std::cell::Cell<u8>,
+    /// RCC_CSR reset flags a system reset in progress adds.
+    pub reset_flags: std::cell::Cell<u32>,
     pub i2c_devs: RefCell<[Vec<(u8, I2cRef)>; 4]>,
     pub spi_devs: RefCell<[Option<SpiRef>; 6]>,
     /// AIRCR SYSRESETREQ or IWDG expiry: the board must reset the chip.
@@ -393,6 +395,7 @@ impl F4Hub {
             uart_tx: RefCell::new(Default::default()),
             uart_rx: RefCell::new(Default::default()),
             uart_instant_tx: std::cell::Cell::new(0),
+            reset_flags: std::cell::Cell::new(0),
             i2c_devs: RefCell::new(Default::default()),
             spi_devs: RefCell::new(Default::default()),
             reset_request: std::cell::Cell::new(None),

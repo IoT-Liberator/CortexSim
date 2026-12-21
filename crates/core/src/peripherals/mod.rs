@@ -214,6 +214,12 @@ pub trait Peripheral {
     fn service(&mut self, _sys: &System, _now: u64) {}
     /// Peripheral reset through the RCC reset registers.
     fn reset_model(&mut self, _sys: &System) {}
+    /// A system reset (SYSRESETREQ, a watchdog, NRST): the register
+    /// state a reset of the chip leaves. Most models are reset like their
+    /// RCC reset; those in another reset domain override this.
+    fn system_reset(&mut self, sys: &System) {
+        self.reset_model(sys)
+    }
     /// A CPU store programmed flash (FLASH model only).
     fn flash_program(&mut self, _sys: &System, _size: u32) {}
     fn any_mut(&mut self) -> Option<&mut dyn std::any::Any> { None }

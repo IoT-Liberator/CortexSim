@@ -290,7 +290,25 @@ impl Default for Rcc {
 
 const BASE: u32 = 0x4002_3800;
 
+/// RCC_CSR flags of the resets a board can cause (RM0402 §6.3.21).
+pub const CSR_PINRSTF: u32 = 1 << 26;
+pub const CSR_SFTRSTF: u32 = 1 << 28;
+pub const CSR_IWDGRSTF: u32 = 1 << 29;
+
 impl Peripheral for Rcc {
+    /// A system reset: clocks back to the HSI, every gate and reset bit at
+    /// its reset value. The backup domain (BDCR) and the reset flags (CSR
+    /// bits 24..31, cleared by RMVF or a power-on reset) are kept; the
+    /// flags of this reset's cause are added.
+    fn system_reset(&mut self, sys: &System) {
+        let flags = self.csr_flags | sys.p.f4.reset_flags.take();
+        let bdcr = self.bdcr;
+        *self = Rcc::new();
+        self.csr_flags = flags;
+        self.bdcr = bdcr;
+        self.publish(sys, F4Hub::now(sys));
+    }
+
     fn peek(&self, offset: u32) -> Option<u32> {
         match offset {
             0x04 => Some(self.pllcfgr),

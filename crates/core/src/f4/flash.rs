@@ -55,7 +55,8 @@ impl Flash {
             optkey_state: 0,
             locked: true,
             optlocked: true,
-            cr: 0x8000_0000,
+            // LOCK (bit 31) is kept in `locked`; CR reads OR it in.
+            cr: 0,
             sr: 0,
             optcr: 0x0FFF_AAED,
             busy_until: 0,
@@ -208,6 +209,16 @@ impl Peripheral for Flash {
 
     fn next_event(&self, _sys: &System) -> Option<u64> {
         if self.busy_until != 0 { Some(self.busy_until) } else { None }
+    }
+
+    fn reset_model(&mut self, sys: &System) {
+        // ACR, CR (locked) and SR back to reset values; an operation in
+        // progress ends (its effect on the array is the driver's: an
+        // erase is applied when it starts).
+        let optcr = self.optcr | 1;
+        *self = Flash::new();
+        self.optcr = optcr;
+        sys.p.f4.flash_pg.set(false);
     }
 
     fn service(&mut self, sys: &System, now: u64) {
