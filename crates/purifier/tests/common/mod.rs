@@ -42,6 +42,11 @@ pub fn prepare_link(var: &str) -> Option<Sim> {
 pub fn prepare_with(var: &str, f: impl FnOnce(&mut Options)) -> Option<Sim> {
     let elf = image(var)?;
     let mut o = Options::default();
+    // PEMU_FAN=bench: the 3H bench profile (FG = clock, inertia) instead
+    // of the Renode placeholders.
+    if std::env::var("PEMU_FAN").as_deref() == Ok("bench") {
+        o.fan = pemu_purifier::devices::fan::FanParams::bench_3h();
+    }
     f(&mut o);
     let b = Board::new(&elf, o).expect("board");
     Some(Sim { b, elf })
