@@ -63,6 +63,7 @@ impl Mcu {
         let sys = Rc::new(System::new_chip(chip));
         let mut mem = FlatMemory::new(sys.clone(), chip.flash_size as usize, chip.ram_size as usize);
         mem.flash_base = chip.flash_base;
+        mem.boot_alias = chip.flash_base == 0x0800_0000;
         mem.ram_base = chip.ram_base;
         // Erased flash reads 0xFF.
         mem.flash.iter_mut().for_each(|b| *b = 0xFF);
@@ -178,6 +179,29 @@ impl Mcu {
         self.resets += 1;
     }
 
+    /// Move the DMA items whose requests are up (see `f4::dma`), at most
+    /// a bounded number per slice boundary.
+    fn apply_dma(&mut self) {
+        let sys = self.sys.clone();
+        for _ in 0..1024 {
+            let Some((name, b)) = sys.p.f4_dma_next(&sys) else { return };
+            let is_bus = |a: u32| (0x4000_0000..0x6000_0000).contains(&a);
+            let v = if b.src_periph || is_bus(b.src) {
+                sys.p.read(&sys, b.src, b.src_size as u8)
+            } else {
+                (0..b.src_size).fold(0u32, |v, i| v | (self.mem.read8_raw(b.src.wrapping_add(i)) as u32) << (8 * i))
+            };
+            if b.dst_periph || is_bus(b.dst) {
+                sys.p.write(&sys, b.dst, b.dst_size as u8, v);
+            } else {
+                for i in 0..b.dst_size {
+                    self.mem.write8_raw(b.dst.wrapping_add(i), (v >> (8 * i)) as u8);
+                }
+            }
+            sys.p.f4_dma_done(&sys, name, b.stream);
+        }
+    }
+
     fn apply_flash_erases(&mut self) {
         let reqs: Vec<(u32, u32)> = self.sys.p.f4.flash_erase_req.borrow_mut().drain(..).collect();
         for (a, l) in reqs {
@@ -198,6 +222,9 @@ impl Mcu {
             let now = sys.instruction_count();
             sys.p.service_due(&sys, now);
             self.apply_flash_erases();
+            if sys.p.f4.dma_requests.get() != 0 {
+                self.apply_dma();
+            }
             let host_next = match host(&sys, now) {
                 Ok(t) => t,
                 Err(()) => return Stop::Host,
@@ -296,5 +323,119 @@ mod tests {
         assert_eq!(m.mem.read8(0x2000_0000), 0x5A, "SRAM kept");
         assert!(m.halted);
         assert_eq!(m.resets, 1);
+    }
+
+    /// A core spinning in place (`b .`) from a minimal vector table.
+    fn spinning() -> Mcu {
+        let mut m = Mcu::new(&STM32F412RE);
+        let mut img = Vec::new();
+        img.extend(0x2000_1000u32.to_le_bytes());
+        img.extend(0x0800_0009u32.to_le_bytes());
+        img.extend([0xFE, 0xE7]);
+        m.load(&img, 0x0800_0000);
+        m.start_at_vector_table(0x0800_0000);
+        m
+    }
+
+    fn run_for(m: &mut Mcu, cycles: u64) {
+        let until = m.now() + cycles;
+        assert_eq!(m.run_until(until, &mut |_, _| Ok(None)), Stop::Reached);
+    }
+
+    #[test]
+    fn reads_at_address_zero_see_the_flash() {
+        let mut m = spinning();
+        assert_eq!(m.mem.read32(0), 0x2000_1000, "initial SP through the boot alias");
+        assert_eq!(m.mem.read16(8), 0xE7FE);
+        assert_eq!(m.mem.read8(4), 0x09);
+        assert_eq!(m.mem.bad.get(), None);
+        run_for(&mut m, 100);
+    }
+
+    #[test]
+    fn dma_moves_usart_receive_bytes_into_a_circular_buffer() {
+        let mut m = spinning();
+        // Clocks of DMA2 and USART6; USART6 at 115200 Bd from 16 MHz.
+        w(&m, 0x4002_3830, 1 << 22);
+        w(&m, 0x4002_3844, 1 << 5);
+        let u = 0x4001_1400;
+        w(&m, u + 0x08, 139);
+        w(&m, u + 0x14, 1 << 6); // DMAR
+        w(&m, u + 0x0C, (1 << 13) | (1 << 2)); // UE, RE
+        // DMA2 stream 1, channel 5, peripheral to memory, MINC, CIRC,
+        // half and full transfer interrupts, 4 items.
+        let s1 = 0x4002_6400 + 0x10 + 0x18;
+        w(&m, s1 + 0x04, 4);
+        w(&m, s1 + 0x08, u + 0x04);
+        w(&m, s1 + 0x0C, 0x2000_0100);
+        w(&m, s1, (5 << 25) | (1 << 10) | (1 << 8) | (1 << 4) | (1 << 3) | 1);
+        for b in [0x11u8, 0x22, 0x33, 0x44, 0x55, 0x66] {
+            m.sys.p.f4.uart_rx.borrow_mut()[6].push_back(b);
+        }
+        m.sys.p.rx_byte(&m.sys, u, 0);
+        // Six frames of 10 bits at 115200 Bd: about 8.4k cycles at 16 MHz.
+        run_for(&mut m, 12_000);
+        let ram: Vec<u8> = (0..4).map(|i| m.mem.read8(0x2000_0100 + i)).collect();
+        assert_eq!(ram, [0x55, 0x66, 0x33, 0x44], "wrapped after four items");
+        assert_eq!(r(&m, s1 + 0x04), 2, "NDTR reloaded and two items in");
+        assert_eq!(r(&m, s1) & 1, 1, "still enabled (circular)");
+        // LISR stream 1: HTIF (bit 10) and TCIF (bit 11).
+        assert_eq!(r(&m, 0x4002_6400) & (3 << 10), 3 << 10);
+        w(&m, 0x4002_6408, 3 << 10);
+        assert_eq!(r(&m, 0x4002_6400) & (3 << 10), 0, "cleared by LIFCR");
+        assert_eq!(m.sys.strict_errors(), 0);
+    }
+
+    #[test]
+    fn dma_memory_to_memory_copies_at_once_and_stops() {
+        let mut m = spinning();
+        w(&m, 0x4002_3830, 1 << 22);
+        for (i, b) in [1u8, 2, 3, 4, 5, 6, 7, 8].iter().enumerate() {
+            m.mem.write8(0x2000_0200 + i as u32, *b);
+        }
+        let s0 = 0x4002_6400 + 0x10;
+        w(&m, s0 + 0x04, 2);
+        w(&m, s0 + 0x08, 0x2000_0200);
+        w(&m, s0 + 0x0C, 0x2000_0300);
+        // Memory to memory, word sizes, both increments.
+        w(&m, s0, (2 << 6) | (1 << 9) | (1 << 10) | (2 << 11) | (2 << 13) | 1);
+        run_for(&mut m, 10);
+        assert_eq!(m.mem.read32(0x2000_0300), 0x0403_0201);
+        assert_eq!(m.mem.read32(0x2000_0304), 0x0807_0605);
+        assert_eq!(r(&m, s0) & 1, 0, "disabled at the end");
+        assert_eq!(r(&m, 0x4002_6400) & (1 << 5), 1 << 5, "TCIF0");
+    }
+
+    #[test]
+    fn the_rtc_counts_on_the_lsi_and_survives_a_system_reset() {
+        let mut m = spinning();
+        // PWR clock, DBP, LSI on, RTCSEL = LSI, RTCEN.
+        w(&m, 0x4002_3840, 1 << 28);
+        w(&m, 0x4000_7000, 1 << 8);
+        w(&m, 0x4002_3874, 1);
+        w(&m, 0x4002_3870, (2 << 8) | (1 << 15));
+        // Unlock, init mode, prescalers for 32 kHz (125 x 256), 12:34:56
+        // on 2024-12-31 (a Tuesday).
+        let rtc = 0x4000_2800;
+        w(&m, rtc + 0x24, 0xCA);
+        w(&m, rtc + 0x24, 0x53);
+        w(&m, rtc + 0x0C, 1 << 7);
+        run_for(&mut m, 2000); // INITF after two RTCCLK periods
+        assert_ne!(r(&m, rtc + 0x0C) & (1 << 6), 0, "INITF");
+        w(&m, rtc + 0x10, (124 << 16) | 255);
+        w(&m, rtc + 0x00, 0x0012_3456);
+        w(&m, rtc + 0x04, 0x0024_5231);
+        w(&m, rtc + 0x0C, 0);
+        w(&m, rtc + 0x24, 0xFF);
+        // Three seconds at 16 MHz.
+        run_for(&mut m, 48_000_000);
+        assert_eq!(r(&m, rtc), 0x0012_3459);
+        w(&m, rtc + 0x50, 0xBEEF);
+        m.system_reset(crate::f4::rcc::CSR_SFTRSTF, Some(0x0800_0000));
+        assert_eq!(r(&m, rtc + 0x50), 0xBEEF, "backup register kept");
+        assert_eq!(r(&m, rtc + 0x04), 0x0024_5231, "date kept");
+        // Write-protected again (DBP cleared by the reset).
+        w(&m, rtc + 0x50, 1);
+        assert_eq!(r(&m, rtc + 0x50), 0xBEEF);
     }
 }

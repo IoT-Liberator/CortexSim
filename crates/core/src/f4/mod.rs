@@ -13,7 +13,9 @@
 pub mod rcc;
 pub mod flash;
 pub mod gpio;
+pub mod dma;
 pub mod exti;
+pub mod rtc;
 pub mod usart;
 pub mod i2c;
 pub mod spi;
@@ -342,6 +344,19 @@ pub struct F4Hub {
     /// Bit n: USARTn transmits in zero time (a simulator-only log
     /// channel, as Renode's UARTs behave); otherwise at the BRR rate.
     pub uart_instant_tx: std::cell::Cell<u8>,
+    /// RTCCLK in Hz as RCC selects it (0: no clock or RTCEN clear).
+    pub rtc_hz: std::cell::Cell<u32>,
+    /// LSE crystal on the board (Hz; 0: none, LSERDY never sets).
+    pub lse_hz: std::cell::Cell<u32>,
+    /// Backup domain resets (RCC_BDCR.BDRST) so far; the RTC resets
+    /// itself when it sees a new one.
+    pub backup_resets: std::cell::Cell<u32>,
+    /// PWR_CR.DBP: backup-domain registers (RTC, BKP, RCC_BDCR) writable.
+    pub backup_writable: std::cell::Cell<bool>,
+    /// TIMx_CR2.MMS of each timer (by timer number).
+    pub tim_mms: std::cell::Cell<[u8; 16]>,
+    /// DMA request lines asserted now (bit per [`dma::Request`]).
+    pub dma_requests: std::cell::Cell<u32>,
     /// RCC_CSR reset flags a system reset in progress adds.
     pub reset_flags: std::cell::Cell<u32>,
     pub i2c_devs: RefCell<[Vec<(u8, I2cRef)>; 4]>,
@@ -385,6 +400,13 @@ impl F4Hub {
                 exti_irq[l] = exti_irqs[6];
             }
         }
+        // Internal lines 16 (PVD), 17 (RTC alarm), 18 (OTG wake-up),
+        // 21 (tamper/time stamp), 22 (RTC wake-up), when listed.
+        if exti_irqs.len() >= 12 {
+            for (l, &irq) in [16, 17, 18, 21, 22].iter().zip(&exti_irqs[7..12]) {
+                exti_irq[*l] = irq;
+            }
+        }
         Self {
             clocks: RefCell::new(ClockTree::new(Clocks::HSI_16MHZ)),
             ports: RefCell::new([PortState::default(); PORTS]),
@@ -396,6 +418,12 @@ impl F4Hub {
             uart_rx: RefCell::new(Default::default()),
             uart_instant_tx: std::cell::Cell::new(0),
             reset_flags: std::cell::Cell::new(0),
+            rtc_hz: std::cell::Cell::new(0),
+            lse_hz: std::cell::Cell::new(0),
+            backup_writable: std::cell::Cell::new(false),
+            backup_resets: std::cell::Cell::new(0),
+            dma_requests: std::cell::Cell::new(0),
+            tim_mms: std::cell::Cell::new([0; 16]),
             i2c_devs: RefCell::new(Default::default()),
             spi_devs: RefCell::new(Default::default()),
             reset_request: std::cell::Cell::new(None),
@@ -502,6 +530,22 @@ impl F4Hub {
             e.pr |= bit;
             if e.imr & bit != 0 {
                 let irq = self.exti_irq[pin as usize];
+                if irq != 0xFFFF {
+                    sys.p.nvic.borrow_mut().set_intr_pending(irq as i32);
+                }
+            }
+        }
+    }
+
+    /// A rising edge on an internal EXTI line (RTC alarm 17, tamper and
+    /// time stamp 21, wake-up 22).
+    pub fn exti_internal_edge(&self, sys: &System, line: u8) {
+        let bit = 1u32 << line;
+        let mut e = self.exti.borrow_mut();
+        if e.rtsr & bit != 0 {
+            e.pr |= bit;
+            if e.imr & bit != 0 {
+                let irq = self.exti_irq[line as usize];
                 if irq != 0xFFFF {
                     sys.p.nvic.borrow_mut().set_intr_pending(irq as i32);
                 }

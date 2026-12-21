@@ -138,8 +138,10 @@ impl Peripheral for Spi {
                     // Slave mode.
                     sys.strict_unmodelled(self.base + offset, true);
                 }
-                if v & (1 << 13) != 0 || (v & (1 << 15) != 0 && v & (1 << 14) == 0) || (v & (1 << 10) != 0) {
-                    // CRC, bidirectional receive, receive-only.
+                let spe = v & (1 << 6) != 0;
+                if v & (1 << 13) != 0 || (spe && v & (1 << 15) != 0 && v & (1 << 14) == 0) || (spe && v & (1 << 10) != 0) {
+                    // CRC, bidirectional receive, receive-only (the
+                    // direction counts once the SPI is enabled).
                     sys.strict_unmodelled(self.base + offset, true);
                 }
                 if v & (1 << 6) == 0 {

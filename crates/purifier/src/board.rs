@@ -103,6 +103,9 @@ pub struct Board {
     /// Buzzer (PC8) and the three LED lines (PA6, PA7, PB0), observed.
     pub buzzer: Rc<RefCell<PwmOut>>,
     pub leds: [Rc<RefCell<PwmOut>>; 3],
+    /// Where the core starts at power-on and after a reset with
+    /// [`AfterReset::Boot`].
+    pub boot_vtor: u32,
     /// System resets: (virtual ns, cause).
     pub reset_log: Vec<(u64, &'static str)>,
     pub door: Rc<RefCell<Switch>>,
@@ -128,8 +131,26 @@ fn wave_words(e: &pemu_core::f4::WaveEvent) -> [u64; 5] {
 }
 
 impl Board {
+    /// The application image (an ELF of the slot), started from its
+    /// vector table as the stock loader hands over.
     pub fn new(elf_bytes: &[u8], opts: Options) -> Result<Board, String> {
-        let elf = Elf::parse(elf_bytes)?;
+        Self::build(Elf::parse(elf_bytes)?, SLOT_VTOR, opts)
+    }
+
+    /// A whole flash image (loader and application, as read from a
+    /// unit), started from reset at 0x0800_0000. No symbols.
+    pub fn from_flash_image(flash: &[u8], opts: Options) -> Result<Board, String> {
+        if flash.len() > STM32F412RE.flash_size as usize {
+            return Err(format!("flash image of {} bytes is larger than the chip's flash", flash.len()));
+        }
+        let elf = Elf { entry: 0, segments: vec![crate::elf::Segment { paddr: 0x0800_0000, data: flash.to_vec() }], symbols: Vec::new() };
+        let mut b = Self::build(elf, 0x0800_0000, opts)?;
+        // A full image restarts through its own loader.
+        b.opts.after_reset = AfterReset::Boot;
+        Ok(b)
+    }
+
+    fn build(elf: Elf, boot_vtor: u32, opts: Options) -> Result<Board, String> {
         let mut mcu = Mcu::new(&STM32F412RE);
         for s in &elf.segments {
             mcu.load(&s.data, s.paddr);
@@ -187,7 +208,7 @@ impl Board {
         for l in &leds {
             devices.push(l.clone());
         }
-        mcu.start_at_vector_table(SLOT_VTOR);
+        mcu.start_at_vector_table(boot_vtor);
         Ok(Board {
             mcu,
             elf,
@@ -201,6 +222,7 @@ impl Board {
             pms,
             buzzer,
             reset_log: Vec::new(),
+            boot_vtor,
             leds,
             door,
             button,
@@ -374,7 +396,7 @@ impl Board {
                     use pemu_core::f4::rcc::{CSR_IWDGRSTF, CSR_PINRSTF, CSR_SFTRSTF};
                     // An internal reset also drives NRST low (PINRSTF).
                     let cause = if why == "IWDG" { CSR_IWDGRSTF } else { CSR_SFTRSTF };
-                    let boot = (self.opts.after_reset == AfterReset::Boot).then_some(SLOT_VTOR);
+                    let boot = (self.opts.after_reset == AfterReset::Boot).then_some(self.boot_vtor);
                     self.mcu.system_reset(cause | CSR_PINRSTF, boot);
                     self.reset_log.push((self.mcu.ns(), why));
                     continue;

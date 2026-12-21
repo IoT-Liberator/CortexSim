@@ -52,7 +52,19 @@ pub fn prepare_with(var: &str, f: impl FnOnce(&mut Options)) -> Option<Sim> {
     Some(Sim { b, elf })
 }
 
+/// A full flash image (loader and application) from `var`, booting
+/// through its own loader, with the MIIO host answering.
+pub fn prepare_flash(var: &str) -> Option<Sim> {
+    let flash = image(var)?;
+    let b = Board::from_flash_image(&flash, Options::default()).expect("board");
+    Some(Sim { b, elf: Vec::new() })
+}
+
 impl Sim {
+    /// The raw text written to USART2 so far (stock images log in ASCII).
+    pub fn text_log(&self) -> String {
+        self.b.serial[2].iter().map(|x| x.1 as char).collect()
+    }
     /// Run `ms` of virtual time; the run must not stop early or touch
     /// anything unmapped/unmodelled.
     pub fn run_ms(&mut self, ms: u64) {

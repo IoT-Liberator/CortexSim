@@ -283,6 +283,8 @@ pub struct Clrc663 {
     pub transceives: u64,
     pub resets: u64,
     pub field_on_count: u64,
+    /// Register accesses (ps, write, register, value) when set to Some.
+    pub reg_log: Option<Vec<(u64, bool, u8, u8)>>,
 }
 
 impl Clrc663 {
@@ -301,6 +303,7 @@ impl Clrc663 {
             transceives: 0,
             resets: 0,
             field_on_count: 0,
+            reg_log: None,
         };
         c.reset_regs();
         c
@@ -450,6 +453,9 @@ impl I2cDevice for Clrc663 {
             self.pointer_set = true;
         } else {
             let now = Self::now(sys);
+            if let Some(l) = self.reg_log.as_mut() {
+                l.push((now, true, self.pointer, byte));
+            }
             self.write_reg(now, self.pointer, byte);
             // Register auto-increment, except the FIFO (datasheet).
             if self.pointer != 0x05 {
@@ -461,6 +467,9 @@ impl I2cDevice for Clrc663 {
     fn read(&mut self, sys: &System) -> u8 {
         let now = Self::now(sys);
         let v = self.read_reg(now, self.pointer);
+        if let Some(l) = self.reg_log.as_mut() {
+            l.push((now, false, self.pointer, v));
+        }
         if self.pointer != 0x05 {
             self.pointer = (self.pointer + 1) & 0x7F;
         }
