@@ -7,7 +7,6 @@ pub struct Scb {
     aircr: u32,      // 0x0C
     scr: u32,        // 0x10
     ccr: u32,        // 0x14
-    shpr: [u32; 3],  // 0x18-0x20 system handler priorities (SHPR1-SHPR3)
     shcsr: u32,      // 0x24
     cfsr: u32,       // 0x28
     hfsr: u32,       // 0x2C
@@ -36,35 +35,31 @@ impl Scb {
 
     pub fn vtor(&self) -> u32 { self.vtor }
 
-    fn write_shpr(&mut self, sys: &System, offset: u32, value: u32) {
-        let mut nvic = sys.p.nvic.borrow_mut();
-        match offset {
-            0x18 => { // SHPR1: MemManage(4), BusFault(5), UsageFault(6)
-                nvic.set_sys_handler_prio(4, (value & 0xFF) as u8);
-                nvic.set_sys_handler_prio(5, ((value >> 8) & 0xFF) as u8);
-                nvic.set_sys_handler_prio(6, ((value >> 16) & 0xFF) as u8);
-            }
-            0x1C => { // SHPR2: SVCall(11)
-                nvic.set_sys_handler_prio(11, (value & 0xFF) as u8);
-            }
-            0x20 => { // SHPR3: PendSV(14), SysTick(15)
-                nvic.set_sys_handler_prio(14, (value & 0xFF) as u8);
-                nvic.set_sys_handler_prio(15, ((value >> 8) & 0xFF) as u8);
-            }
-            _ => {}
-        }
-        self.shpr[(offset - 0x18) as usize / 4] = value;
+    // SHPR1 begins at exception 4. NVIC owns the priorities, including
+    // reserved lanes and the unimplemented low bits of each byte.
+    fn read_shpr(sys: &System, offset: u32) -> u32 {
+        let nvic = sys.p.nvic.borrow();
+        let first = (offset - 0x18) as i32 + 4;
+        u32::from_le_bytes(std::array::from_fn(|i| {
+            nvic.exception_priority(first + i as i32 - 16)
+        }))
     }
 
-    fn write_aircr(&mut self, value: u32) {
-        if (value & 0xFFFF) == 0x05FA {
-            self.aircr = (value & 0xFFFF_0000) | 0x05FA_0000;
-            let vectkey = (value >> 16) & 0xFFFF;
-            if vectkey == 0x05FA {
-                let sysreset = (value >> 2) & 1;
-                if sysreset == 1 {
-                    crate::system::request_watchdog_reset();
-                }
+    fn write_shpr(sys: &System, offset: u32, value: u32) {
+        let mut nvic = sys.p.nvic.borrow_mut();
+        let first = (offset - 0x18) as usize + 4;
+        for (i, priority) in value.to_le_bytes().into_iter().enumerate() {
+            nvic.set_sys_handler_prio(first + i, priority);
+        }
+    }
+
+    fn write_aircr(&mut self, sys: &System, value: u32) {
+        // VECTKEY occupies the upper halfword. Reads expose VECTKEYSTAT
+        // and PRIGROUP, which the OEM uses to encode NVIC priorities.
+        if value >> 16 == 0x05fa {
+            self.aircr = 0xfa05_0000 | (value & 0x700);
+            if value & (1 << 2) != 0 {
+                sys.request_watchdog_reset();
             }
         }
     }
@@ -134,18 +129,20 @@ impl Peripheral for Scb {
                 (implementer << 24) | (variant << 20) | (part << 4) | revision
             }
             0x04 => {
-                // ICSR: current pending vector, etc.
-                let mut v = self.icsr & 0xE01F_FFFF;
-                v |= (_sys.p.nvic.borrow().get_pending_vector()) << 16;
-                v
+                use crate::peripherals::nvic::irq;
+                let nvic = _sys.p.nvic.borrow();
+                (self.icsr & 0x1ff)
+                    | (nvic.get_pending_vector() << 12)
+                    | (u32::from(nvic.has_external_pending()) << 22)
+                    | (u32::from(nvic.is_pending(irq::SYSTICK)) << 26)
+                    | (u32::from(nvic.is_pending(irq::PENDSV)) << 28)
+                    | (u32::from(nvic.is_pending(irq::NMI)) << 31)
             }
             0x08 => self.vtor,
             0x0C => self.aircr,
             0x10 => self.scr,
             0x14 => self.ccr,
-            0x18 => self.shpr[0],
-            0x1C => self.shpr[1],
-            0x20 => self.shpr[2],
+            0x18 | 0x1C | 0x20 => Self::read_shpr(_sys, offset),
             0x24 => self.shcsr,
             0x28 => self.cfsr | _sys.mpu.mmfsr.get() as u32,
             0x2C => self.hfsr,
@@ -185,12 +182,10 @@ impl Peripheral for Scb {
         match offset {
             0x04 => self.write_icsr(value, sys),
             0x08 => self.vtor = value & 0xFFFF_FC00,
-            0x0C => self.write_aircr(value),
+            0x0C => self.write_aircr(sys, value),
             0x10 => self.scr = value & 0x1E,
             0x14 => self.ccr = value & 0xFFFF,
-             0x18 => self.write_shpr(sys, 0x18, value),
-             0x1C => self.write_shpr(sys, 0x1C, value),
-             0x20 => self.write_shpr(sys, 0x20, value),
+            0x18 | 0x1C | 0x20 => Self::write_shpr(sys, offset, value),
             0x24 => self.shcsr = value & 0x7FFFF,
             0x28 => {
                 // CFSR is write-1-to-clear (real HW semantics).
@@ -210,7 +205,7 @@ impl Peripheral for Scb {
             // plus A1-A3 aliases, VALID latches RNR first per ARM ordering).
             0x94 => {
                 sys.mpu.ctrl.set(value & 7);
-                crate::system::sync_mpu_gate(sys);
+                sys.sync_mpu_gate();
             }
             0x98 => sys.mpu.rnr.set((value & 7) as u8),
             0x9C | 0xA4 | 0xAC | 0xB4 => {

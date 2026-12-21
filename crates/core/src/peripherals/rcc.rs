@@ -32,7 +32,7 @@ impl Rcc {
                 apb2enr: 0x0000_0000,
                 apb1enr: 0x0000_0000,
                 bdcr: 0x0000_0000,
-                csr: 0x0000_000C,
+                csr: 0x0C00_0000,
             }))
         } else {
             None
@@ -134,6 +134,9 @@ impl Default for Rcc {
 }
 
 impl Peripheral for Rcc {
+    fn rcc_reset_flags(&mut self, flags: u32) {
+        self.csr = (self.csr & !0xfc00_0000) | (flags & 0xfc00_0000);
+    }
     fn rcc_clocks(&self) -> Option<(u32, u32, u32, u32)> { Some(self.clocks_hz()) }
     fn rcc_mco(&self) -> Option<u32> { Some(self.mco_hz()) }
     fn rcc_fail_hse(&mut self, sys: &crate::system::System) -> bool {
@@ -170,7 +173,8 @@ impl Peripheral for Rcc {
                 cr |= 1 << 1;
                 self.cr = cr;
             }
-            0x04 => self.cfgr = (value & 0xFFFF_FFFC) | ((value & 0x3) << 2) | (value & 0x3),
+            // SWS is read-only. Complete the selected clock switch immediately.
+            0x04 => self.cfgr = (value & !0x0C) | ((value & 3) << 2),
             0x08 => {
                 // CSSC (bit 23) clears the CSSF flag (bit 7).
                 if value & (1 << 23) != 0 {
@@ -189,8 +193,8 @@ impl Peripheral for Rcc {
                 if value & (1 << 15) != 0 { self.bdcr &= !(1 << 15); }
             }
             0x24 => {
-                if value & (1 << 24) != 0 { self.csr = 0x0C; }
-                else { self.csr = (self.csr & 0xF00) | (value & 0x0FF); }
+                let flags = if value & (1 << 24) != 0 { 0 } else { self.csr & 0xFC00_0000 };
+                self.csr = flags | ((value & 1) * 3); // LSION, LSIRDY
             }
             _ => {},
         }

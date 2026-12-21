@@ -1,4 +1,4 @@
-use crate::system::{System, instruction_count};
+use crate::system::System;
 use super::Peripheral;
 
 const RTC_IRQ: i32 = 3;
@@ -18,6 +18,8 @@ pub struct Rtc {
     div_counter: u32,
     last_tick: u64,
     last_cnt: u32,
+    rate: Option<(u32, u32)>,
+    fraction: u64,
 }
 
 impl Rtc {
@@ -36,17 +38,22 @@ impl Rtc {
                 alrl: 0xFFFF,
                 cnt: 0,
                 div_counter: 0,
-                last_tick: instruction_count(),
+                // Peripherals are built at instruction zero.
+                last_tick: 0,
                 last_cnt: 0,
+                rate: None,
+                fraction: 0,
             }))
         } else {
             None
         }
     }
 
-    fn prescaler(&self) -> u32 {
-        let p = ((self.prlh as u32) << 16) | self.prll as u32;
-        if p == 0 { 1 } else { p }
+    fn prescaler(&self) -> u64 {
+        let p = u64::from((self.prlh << 16) | self.prll);
+        // The F1 reload counter includes zero. Boards without an oscillator
+        // attached retain the original one-step-per-instruction timebase.
+        if self.rate.is_some() { p + 1 } else { p.max(1) }
     }
 
     fn sync_cnt_regs(&mut self) {
@@ -56,13 +63,18 @@ impl Rtc {
 
     fn sync_div_regs(&mut self) {
         let prl = self.prescaler();
-        let rem = if prl > 0 { prl - self.div_counter % prl } else { 0 };
+        let rem = prl - u64::from(self.div_counter) - u64::from(self.rate.is_some());
         self.divh = (rem >> 16) as u32;
         self.divl = rem as u32;
     }
 }
 
 impl Peripheral for Rtc {
+    fn rtc_clock(&mut self, rate: Option<(u32, u32)>) {
+        self.rate = rate.filter(|&(_, board)| board != 0);
+        self.fraction = 0;
+    }
+
     fn rebase_clock(&mut self, _sys: &System, now: u64) {
         self.last_tick = now;
     }
@@ -70,19 +82,31 @@ impl Peripheral for Rtc {
     fn tick(&mut self, sys: &System) {
         if self.crl & (1 << 5) == 0 { return; } // RTOFF — not enabled
 
-        let now = instruction_count();
+        let now = sys.instruction_count();
         let delta = now.wrapping_sub(self.last_tick);
         if delta == 0 { return; }
         self.last_tick = now;
+        // Sync the APB shadow on the next RTC batch after firmware clears RSF.
+        self.crl |= 1 << 3;
 
-        let prl = self.prescaler();
-        let steps = delta as u32;
-        self.div_counter += steps;
+        let prl = u128::from(self.prescaler());
+        let steps = if let Some((hz, board)) = self.rate {
+            // A 64-bit delta scaled by a 32-bit oscillator needs up to 96 bits.
+            let cycles = u128::from(delta) * u128::from(hz) + u128::from(self.fraction);
+            self.fraction = (cycles % u128::from(board)) as u64;
+            cycles / u128::from(board)
+        } else {
+            u128::from(delta)
+        };
 
-        let inc = self.div_counter / prl;
-        if inc > 0 {
-            self.div_counter %= prl;
-            self.cnt = self.cnt.wrapping_add(inc);
+        // Even PRL = u32::MAX has a representable period (2^32). Only
+        // the remainder and the hardware's wrapping CNT fit in 32 bits.
+        let total = u128::from(self.div_counter) + steps;
+        if total < prl {
+            self.div_counter = total as u32;
+        } else {
+            self.div_counter = (total % prl) as u32;
+            self.cnt = self.cnt.wrapping_add((total / prl) as u32);
             self.sync_cnt_regs();
             self.sync_div_regs();
 
@@ -125,7 +149,7 @@ impl Peripheral for Rtc {
         }
     }
 
-    fn write(&mut self, _sys: &System, offset: u32, value: u32) {
+    fn write(&mut self, sys: &System, offset: u32, value: u32) {
         match offset {
             0x00 => self.crh = value & 0x07, // SECIE/ALRIE/OWIE
             0x04 => {
@@ -146,7 +170,7 @@ impl Peripheral for Rtc {
                 }
                 let was_enabled = self.crl & (1 << 5);
                 if (self.crl & (1 << 5)) != 0 && was_enabled == 0 {
-                    self.last_tick = instruction_count();
+                    self.last_tick = sys.instruction_count();
                     self.div_counter = 0;
                 }
             }
@@ -168,5 +192,63 @@ impl Peripheral for Rtc {
             0x24 => self.alrl = value & 0xFFFF,
             _ => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn advance(rtc: &mut dyn Peripheral, sys: &System, ticks: u64) -> u32 {
+        sys.advance_instruction_count(ticks);
+        rtc.tick(sys);
+        (rtc.read(sys, 0x18) << 16) | (rtc.read(sys, 0x1c) & 0xffff)
+    }
+
+    #[test]
+    fn oscillator_includes_reload_zero_and_carries_partial_cycles_across_batches() {
+        let sys = System::new();
+        let mut rtc = Rtc::new("RTC").unwrap();
+        let rtc = rtc.as_mut();
+        rtc.rtc_clock(Some((3, 10)));
+        rtc.write(&sys, 0x0c, 2); // 3 oscillator cycles per increment
+        for _ in 0..9 {
+            assert_eq!(advance(rtc, &sys, 1), 0);
+        }
+        assert_eq!(advance(rtc, &sys, 1), 1);
+        assert_eq!(advance(rtc, &sys, 35), 4);
+        assert_eq!(advance(rtc, &sys, 5), 5);
+        rtc.write(&sys, 0x0c, 0);
+        assert_eq!(advance(rtc, &sys, 10), 8);
+    }
+
+    #[test]
+    fn unconnected_clock_keeps_legacy_instruction_divider() {
+        let sys = System::new();
+        let mut rtc = Rtc::new("RTC").unwrap();
+        let rtc = rtc.as_mut();
+        assert_eq!(advance(rtc, &sys, 32766), 0);
+        assert_eq!(advance(rtc, &sys, 1), 1);
+        rtc.rtc_clock(None);
+        assert_eq!(advance(rtc, &sys, 32767), 2);
+        rtc.write(&sys, 0x0c, 0);
+        assert_eq!(advance(rtc, &sys, 3), 5);
+    }
+
+    #[test]
+    fn full_width_reload_and_large_tick_deltas_preserve_the_divider_carry() {
+        let sys = System::new();
+        let mut rtc = Rtc::new("RTC").unwrap();
+        let rtc = rtc.as_mut();
+        rtc.rtc_clock(Some((1, 1)));
+        rtc.write(&sys, 0x08, 0xffff);
+        rtc.write(&sys, 0x0c, 0xffff);
+        let period = 1u64 << 32;
+        assert_eq!(advance(rtc, &sys, period - 1), 0);
+        assert_eq!(advance(rtc, &sys, 3), 1);
+        assert_eq!(advance(rtc, &sys, 2 * period - 2), 3);
+        // Multiply before dividing without losing high bits or overflowing.
+        rtc.rtc_clock(Some((u32::MAX, u32::MAX)));
+        assert_eq!(advance(rtc, &sys, 2 * period), 5);
     }
 }

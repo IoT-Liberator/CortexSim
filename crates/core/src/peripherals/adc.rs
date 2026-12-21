@@ -1,46 +1,58 @@
-use crate::system::{System, instruction_count};
+use crate::system::System;
 use super::Peripheral;
-use std::sync::atomic::{AtomicU16, Ordering};
+use std::cell::Cell;
 
-const ADC_IRQ: i32 = 18;
+const DMA: u32 = 1 << 8;
+const CONT: u32 = 1 << 1;
 
-static ADC_SIM_VALUE: AtomicU16 = AtomicU16::new(0x3FF);
+/// Host-driven ADC inputs of one MCU.
+#[derive(Clone)]
+pub struct Inputs {
+    /// Value every external channel samples unless its pin has an analog
+    /// source wired.
+    sim_value: Cell<u16>,
+    /// Host override for the internal channels 16 (temp), 17 (VREFINT),
+    /// 18 (VBAT), which are otherwise fixed nominal values. `u16::MAX`
+    /// restores nominal. Lets tests drive e.g. a hot temp sensor.
+    internal: [Cell<u16>; 3],
+    /// RC sample-and-hold time constant in instructions (ADC cycles).
+    /// The sampling capacitor charges toward the pin voltage as
+    /// V(t) = Vc0 + (Vpin - Vc0) * (1 - e^(-t/tau)). Default 12 cycles.
+    rc_tau: Cell<u16>,
+}
 
-/// Host override for the internal channels 16 (temp), 17 (VREFINT),
-/// 18 (VBAT), which are otherwise fixed nominal values. `None` sentinel
-/// (u16::MAX) restores nominal. Lets tests drive e.g. a hot temp sensor
-/// without hardware; cleared by init paths with the other inject state.
-static ADC_INTERNAL_OVERRIDE: [AtomicU16; 3] = [
-    AtomicU16::new(u16::MAX),
-    AtomicU16::new(u16::MAX),
-    AtomicU16::new(u16::MAX),
-];
-
-/// Override an internal channel (16/17/18) with a 12-bit value, or clear
-/// back to nominal with `u16::MAX`. Other channels ignored.
-pub fn set_adc_internal(channel: u8, val: u16) {
-    if (16..=18).contains(&channel) {
-        ADC_INTERNAL_OVERRIDE[(channel - 16) as usize].store(val, Ordering::Relaxed);
+impl Default for Inputs {
+    fn default() -> Self {
+        Self {
+            sim_value: Cell::new(0x3FF),
+            internal: [Cell::new(u16::MAX), Cell::new(u16::MAX), Cell::new(u16::MAX)],
+            rc_tau: Cell::new(12),
+        }
     }
 }
 
-pub fn clear_adc_internal() {
-    for o in &ADC_INTERNAL_OVERRIDE {
-        o.store(u16::MAX, Ordering::Relaxed);
+impl Inputs {
+    /// Override an internal channel (16/17/18) with a 12-bit value, or clear
+    /// back to nominal with `u16::MAX`. Other channels ignored.
+    pub fn set_internal(&self, channel: u8, val: u16) {
+        if (16..=18).contains(&channel) {
+            self.internal[(channel - 16) as usize].set(val);
+        }
     }
-}
 
-/// RC sample-and-hold time constant in instructions (ADC cycles).
-/// The sampling capacitor charges toward the pin voltage as
-/// V(t) = Vc0 + (Vpin - Vc0) * (1 - e^(-t/tau)). Default 12 cycles.
-static ADC_RC_TAU: AtomicU16 = AtomicU16::new(12);
+    pub fn clear_internal(&self) {
+        for o in &self.internal {
+            o.set(u16::MAX);
+        }
+    }
 
-pub fn set_adc_value(val: u16) {
-    ADC_SIM_VALUE.store(val, Ordering::Relaxed);
-}
+    pub fn set_value(&self, val: u16) {
+        self.sim_value.set(val);
+    }
 
-pub fn set_adc_rc_tau(cycles: u16) {
-    ADC_RC_TAU.store(if cycles == 0 { 1 } else { cycles }, Ordering::Relaxed);
+    pub fn set_rc_tau(&self, cycles: u16) {
+        self.rc_tau.set(if cycles == 0 { 1 } else { cycles });
+    }
 }
 
 /// Conversion cycles for a sample-time code: Tconv = (SMP + 12.5) ADC cycles.
@@ -147,8 +159,8 @@ pub struct Adc {
 impl Adc {
     pub fn new(name: &str) -> Option<Box<dyn Peripheral>> {
         if name.starts_with("ADC") {
-            // DMA channels: 1-7 = DMA1, 8-12 = DMA2 (offset by 8)
-            // ADC1 -> DMA1 ch1, ADC2 -> DMA1 ch2, ADC3 -> DMA2 ch5=13
+            // DMA channels: 1-7 = DMA1, 9-13 = DMA2 (offset by 8)
+            // ADC1 -> DMA1 ch1, ADC2 packed via ADC1 in dual mode, ADC3 -> DMA2 ch5=13
             let ch = match name {
                 "ADC1" => 1,
                 "ADC2" => 2,
@@ -169,7 +181,7 @@ impl Adc {
         if self.sr & (1 << 1) != 0 && self.cr1 & (1 << 5) != 0 { any = true; } // EOC + EOCIE
         if self.sr & (1 << 2) != 0 && self.cr1 & (1 << 7) != 0 { any = true; } // JEOC + JEOCIE
         if any {
-            sys.p.nvic.borrow_mut().set_intr_pending(ADC_IRQ);
+            sys.p.nvic.borrow_mut().set_intr_pending(if self.adc_num() == 3 { 47 } else { 18 });
         }
     }
 
@@ -183,20 +195,13 @@ impl Adc {
     }
 
     fn regular_channel(&self, pos: usize) -> u8 {
-        // SQ1..SQ16: SQR3[9:0], SQR3[19:10], SQR3[29:20], SQR2[9:0]... SQR1[9:0]
-        let pos = pos as u32;
-        match pos {
-            0 => (self.sqr3 & 0x1F) as u8,
-            1 => ((self.sqr3 >> 10) & 0x1F) as u8,
-            2 => ((self.sqr3 >> 20) & 0x1F) as u8,
-            3 => (self.sqr2 & 0x1F) as u8,
-            4 => ((self.sqr2 >> 10) & 0x1F) as u8,
-            5 => ((self.sqr2 >> 20) & 0x1F) as u8,
-            6 => (self.sqr1 & 0x1F) as u8,
-            7 => ((self.sqr1 >> 10) & 0x1F) as u8,
-            8 => ((self.sqr1 >> 20) & 0x1F) as u8,
-            _ => 0,
-        }
+        // F1 regular ranks are packed six per SQR3/SQR2, then four in SQR1.
+        let sqr = match pos {
+            0..=5 => self.sqr3,
+            6..=11 => self.sqr2,
+            _ => self.sqr1,
+        };
+        ((sqr >> ((pos % 6) * 5)) & 0x1F) as u8
     }
 
     fn injected_channel(&self, pos: usize) -> u8 {
@@ -216,8 +221,11 @@ impl Adc {
     /// sample-and-hold path.
     fn channel_voltage(&self, sys: &System, ch: u8) -> (u32, bool) {
         if let Some((port, pin)) = channel_pin(ch) {
-            if let Some(v) = sys.p.dac_output(port, pin) {
-                return (v, true);
+            // The F103 DAC only drives PA4 and PA5.
+            if port == 0 && matches!(pin, 4 | 5) {
+                if let Some(v) = sys.p.dac_output(port, pin) {
+                    return (v, true);
+                }
             }
             // The GPIO port may be mid-write (EXTI trigger inside a BSRR/ODR
             // write); the source is re-read at sample completion anyway.
@@ -230,14 +238,14 @@ impl Adc {
         if let Some(v) = nominal_channel(ch) {
             // Host override wins over nominal (cleared back with u16::MAX).
             if (16..=18).contains(&ch) {
-                let o = ADC_INTERNAL_OVERRIDE[(ch - 16) as usize].load(Ordering::Relaxed);
+                let o = sys.adc.internal[(ch - 16) as usize].get();
                 if o != u16::MAX {
                     return (o as u32 & 0xFFF, true);
                 }
             }
             return (v, true);
         }
-        (ADC_SIM_VALUE.load(Ordering::Relaxed) as u32 & 0xFFF, false)
+        (sys.adc.sim_value.get() as u32 & 0xFFF, false)
     }
 
     /// External trigger sources (F103, RM0008). ch 4 = TRGO (update event).
@@ -267,8 +275,8 @@ impl Adc {
     /// RC sample-and-hold settle: the cap charges from its held voltage toward
     /// the source over `cycles` (1 instr = 1 cycle). Returns the 12-bit
     /// voltage the converter samples and updates the held cap level.
-    fn rc_settle(&mut self, from: u32, to: u32, cycles: u32) -> u32 {
-        let tau = ADC_RC_TAU.load(Ordering::Relaxed) as u32;
+    fn rc_settle(&mut self, sys: &System, from: u32, to: u32, cycles: u32) -> u32 {
+        let tau = sys.adc.rc_tau.get() as u32;
         let frac = 1.0 - (-(cycles as f64) / (tau as f64)).exp();
         let v = from as f64 + (to as f64 - from as f64) * frac;
         let v = v.round().max(0.0).min(4095.0) as u32;
@@ -281,7 +289,7 @@ impl Adc {
         let len = ((self.sqr1 >> 20) & 0xF) as usize + 1;
         // Discontinuous mode (CR1 DISCEN, CONT clear): each trigger converts
         // DISCNUM+1 channels, resuming where the previous chunk stopped.
-        let start = if self.cr1 & (1 << 11) != 0 && self.cr2 & (1 << 16) == 0 {
+        let start = if self.cr1 & (1 << 11) != 0 && self.cr2 & CONT == 0 {
             self.disc_next.min(len.saturating_sub(1))
         } else {
             self.disc_next = 0;
@@ -289,9 +297,8 @@ impl Adc {
         };
         let ch = self.regular_channel(start);
         let cycles = self.sample_time(ch);
-        let _ = self.channel_voltage(sys, ch); // source resolved at completion
         self.conv = Some(Conv {
-            end_at: instruction_count() + cycles as u64,
+            end_at: sys.instruction_count() + cycles as u64,
             pos: start,
             len,
             cycles,
@@ -310,9 +317,8 @@ impl Adc {
         let len = ((self.jsqr >> 20) & 0x3) as usize + 1;
         let ch = self.injected_channel(0);
         let cycles = self.sample_time(ch);
-        let _ = self.channel_voltage(sys, ch); // source resolved at completion
         self.jconv = Some(Conv {
-            end_at: instruction_count() + cycles as u64,
+            end_at: sys.instruction_count() + cycles as u64,
             pos: 0,
             len,
             cycles,
@@ -331,13 +337,10 @@ impl Adc {
         // For any channel the value settles via RC from the cap's held level;
         // the simulation source (adc_set_sim_value) is served exactly, so the
         // legacy tests and firmware keep their deterministic readings.
-        let (target, real) = {
-            let ch = self.regular_channel(c.pos);
-            self.channel_voltage(sys, ch)
-        };
-        let _ = c;
+        let ch = self.regular_channel(c.pos);
+        let (target, real) = self.channel_voltage(sys, ch);
         self.dr = if real {
-            self.rc_settle(c.cap_start, target, c.cycles)
+            self.rc_settle(sys, c.cap_start, target, c.cycles)
         } else {
             target
         };
@@ -349,11 +352,8 @@ impl Adc {
             self.dr = (sys.p.adc_slave_data_reg() << 16) | (self.dr & 0xFFFF);
         }
         let last = c.pos + 1 >= c.len;
-        // EOC: per conversion unless EOCS (CR2 bit 10) moves it to sequence end
-        if self.cr2 & (1 << 10) == 0 || last {
-            self.sr |= 1 << 1; // EOC
-        }
-        sys.push_event(crate::system::VmEvent::AdcDone { adc: self.adc_num(), chan: self.regular_channel(c.pos) });
+        self.sr |= 1 << 1; // EOC
+        sys.push_event(crate::system::VmEvent::AdcDone { adc: self.adc_num(), chan: ch });
         if c.pos == 0 {
             self.sr |= 1 << 4; // STRT at sequence start
         }
@@ -362,19 +362,22 @@ impl Adc {
             self.sr |= 1; // AWD
         }
         self.fire_interrupts(sys);
-        // DMA request (F103: ADC1->DMA1 ch1, ADC2->ch2)
-        if self.cr2 & (1 << 15) != 0 {
-            sys.p.dma_request(sys, self.dma_channel as u32);
+        if self.cr2 & DMA != 0 && self.adc_num() != 2 {
+            let dr = if self.adc_num() == 3 { 0x4001_3C4C } else { 0x4001_244C };
+            let request = super::dma::Request::Sample { dr, value: self.dr };
+            if sys.p.route_dma(sys, self.dma_channel as u32, request) {
+                self.sr &= !(1 << 1); // DMA read of ADC_DR clears EOC.
+            }
         }
         if last {
             self.conv = None;
             self.disc_next = 0;
-            if self.cr2 & (1 << 16) != 0 {
+            if self.cr2 & CONT != 0 {
                 self.start_regular(sys); // CONT: restart the sequence
             } else if self.cr1 & (1 << 10) != 0 {
                 self.start_injected(sys); // JAUTO: injected follows regular
             }
-        } else if self.cr1 & (1 << 11) != 0 && self.cr2 & (1 << 16) == 0
+        } else if self.cr1 & (1 << 11) != 0 && self.cr2 & CONT == 0
             && (c.pos + 1) % (((self.cr1 >> 13) & 7) as usize + 1) == 0
         {
             // Discontinuous chunk of DISCNUM+1 complete: suspend until the
@@ -400,7 +403,7 @@ impl Adc {
             self.channel_voltage(sys, ch)
         };
         let dr = if real {
-            self.rc_settle(c.cap_start, target, c.cycles)
+            self.rc_settle(sys, c.cap_start, target, c.cycles)
         } else {
             target
         };
@@ -419,7 +422,7 @@ impl Adc {
         let last = c.pos + 1 >= c.len;
         if last {
             self.jconv = None;
-            if self.cr2 & (1 << 16) != 0 {
+            if self.cr2 & CONT != 0 {
                 self.start_injected(sys);
             }
         } else {
@@ -455,7 +458,7 @@ impl Peripheral for Adc {
         // Complete an in-flight conversion immediately (dual lockstep:
         // same start and rate as the master, so only sub-tick order).
         if let Some(c) = self.conv.clone() {
-            let now = instruction_count();
+            let now = sys.instruction_count();
             self.advance_regular(sys, &c, now);
         }
     }
@@ -489,11 +492,11 @@ impl Peripheral for Adc {
     }
 
     fn tick(&mut self, sys: &System) {
-        let now = instruction_count();
+        let now = sys.instruction_count();
         loop {
             let done = self.conv.as_ref().filter(|c| now >= c.end_at).cloned();
             match done {
-                Some(c) => self.advance_regular(sys, &c, now),
+                Some(c) => self.advance_regular(sys, &c, c.end_at),
                 None => break,
             }
         }
@@ -544,14 +547,17 @@ impl Peripheral for Adc {
             0x08 => {
                 // CAL (bit 2) and RSTCAL (bit 3) self-clear on real hardware
                 let was_on = self.cr2 & 1 != 0;
-                self.cr2 = value & !((1 << 2) | (1 << 3));
+                // F1 also starts a regular sequence on a second ADON write
+                // when no other CR2 bit changes. SWSTART/JSWSTART self-clear.
+                let second_adon = was_on && value == self.cr2;
+                self.cr2 = value & !((1 << 2) | (1 << 3) | (1 << 21) | (1 << 22));
                 // Powering down aborts any in-flight conversion and resets
                 // the discontinuous sequencer.
                 if was_on && value & 1 == 0 {
                     self.conv = None;
                     self.disc_next = 0;
                 }
-                if value & (1 << 22) != 0 {
+                if second_adon || value & (1 << 22) != 0 {
                     self.start_regular(sys); // SWSTART
                 }
                 if value & (1 << 21) != 0 {

@@ -101,7 +101,7 @@ fn diffuzz_exec() {
         cpu.dsp = false;
         cpu.deliver_irqs = false;
         let steps: u32 = r[20].parse().unwrap_or(1);
-        let mut mem = FlatMemory::new(0x10000, 0x10000);
+        let mut mem = crate::test_util::flat_memory(0x10000, 0x10000);
         fill_pattern(&mut mem);
         // Install the snippet at PC.
         let pc = (cpu.regs.r[15] & !1) as usize;

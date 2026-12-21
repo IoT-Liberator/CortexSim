@@ -1,11 +1,9 @@
 use std::collections::VecDeque;
 use std::convert::TryFrom;
-use std::sync::atomic::{AtomicU32, Ordering};
 use crate::system::System;
 use super::ExtDevice;
 
-static CS_CHANGES: AtomicU32 = AtomicU32::new(0);
-pub fn cs_change_count() -> u32 { CS_CHANGES.load(Ordering::Relaxed) }
+pub fn cs_change_count(sys: &System) -> u32 { sys.spi_flash_cs_changes.get() }
 
 pub struct SpiFlashConfig {
     pub peripheral: String,
@@ -209,8 +207,8 @@ impl ExtDevice<(), u8> for SpiFlash {
         }
     }
 
-    fn cs_changed(&mut self, _sys: &System, selected: bool) {
-        CS_CHANGES.fetch_add(1, Ordering::Relaxed);
+    fn cs_changed(&mut self, sys: &System, selected: bool) {
+        sys.spi_flash_cs_changes.set(sys.spi_flash_cs_changes.get().wrapping_add(1));
         self.dbg_trace.push(if selected { 0xF0 } else { 0xF1 });
         if !selected {
             if let Some((addr, data, collected)) = self.page.take() {

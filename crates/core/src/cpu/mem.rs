@@ -1,4 +1,6 @@
 use std::cell::Cell;
+use std::rc::Rc;
+use crate::system::WasmSystem;
 
 pub trait Memory {
     fn read8(&self, addr: u32) -> u8;
@@ -42,9 +44,8 @@ pub(crate) fn is_periph(addr: u32) -> bool {
 
 /// Flat guest memory for the WASM-native CPU: flash + main SRAM + any number
 /// of extra RAM/ROM regions (doom's EXTRAM at 0xC0000000, the WAD image at
-/// 0xB8000000, ...). Peripheral addresses route into the Rust model via the
-/// process-wide `SYS` instance (which `init`/`init_svd` installs before any
-/// `WasmCpu` is created).
+/// 0xB8000000, ...). Peripheral addresses route into the Rust model of the
+/// system this memory was created for.
 ///
 /// Flash is execute/read-only for the guest: normal `write8` stores to flash
 /// are ignored (real flash needs an erase/program sequence). `load()` bypasses
@@ -59,10 +60,13 @@ pub struct FlatMemory {
     /// Last unmapped access (read or write), for diagnostics. Reads of
     /// unmapped memory return 0; writes are dropped.
     pub bad: Cell<Option<u32>>,
+    /// The system this memory belongs to: peripheral windows, the MPU and
+    /// watchpoints are reached through it.
+    pub(crate) sys: Rc<WasmSystem>,
 }
 
 impl FlatMemory {
-    pub fn new(flash_size: usize, ram_size: usize) -> Self {
+    pub fn new(sys: Rc<WasmSystem>, flash_size: usize, ram_size: usize) -> Self {
         Self {
             flash: vec![0; flash_size],
             ram: vec![0; ram_size],
@@ -70,6 +74,7 @@ impl FlatMemory {
             flash_base: 0x08000000,
             ram_base: 0x20000000,
             bad: Cell::new(None),
+            sys,
         }
     }
 
@@ -185,9 +190,9 @@ impl Memory for FlatMemory {
         // (debugger, DMA and firmware-install paths use raw variants instead).
         // The peripheral arm is outlined cold so the hot RAM/flash skeleton
         // stays small enough for the JIT to inline (see MPU_ON docs).
-        if crate::system::mpu_gate_on() {
+        if self.sys.mpu_gate_on() {
             core::hint::cold_path();
-            if !crate::sys().mpu_check_data_slow(addr, false) {
+            if !self.sys.mpu_check_data_slow(addr, false) {
                 return 0;
             }
         }
@@ -196,9 +201,9 @@ impl Memory for FlatMemory {
         }
         // Data watchpoint (GDB Z3/Z4): one mirror load + branch when
         // disarmed. Fetches bypass this entirely via read16_raw/read8_raw.
-        if crate::system::watch_on() {
+        if self.sys.watch_on() {
             core::hint::cold_path();
-            crate::sys().swd.check_watch(addr, 1, false);
+            self.sys.swd.check_watch(addr, 1, false);
         }
         self.read8_raw_unchecked(addr)
     }
@@ -212,13 +217,13 @@ impl Memory for FlatMemory {
 
     fn read16(&self, addr: u32) -> u16 {
         if is_periph(addr) {
-            return crate::sys().p.read(crate::sys(), addr, 2) as u16;
+            return self.sys.p.read(&self.sys, addr, 2) as u16;
         }
         // Gates armed (MPU enforcement / GDB watchpoints): exact per-byte
         // path — permissions can differ across subregions. Otherwise one
         // region resolve serves the whole halfword (the old body re-ran
         // all gates per byte: 2x MPU + 2x periph + 2x watchpoint checks).
-        if crate::system::mpu_gate_on() || crate::system::watch_on() {
+        if self.sys.mpu_gate_on() || self.sys.watch_on() {
             core::hint::cold_path();
             return self.read16_slow(addr);
         }
@@ -252,7 +257,7 @@ impl Memory for FlatMemory {
         // Single region resolve: fetches run every instruction, and the old
         // body paid 3x is_periph + 2x raw byte paths per halfword.
         if is_periph(addr) {
-            return crate::sys().p.read(crate::sys(), addr, 2) as u16;
+            return self.sys.p.read(&self.sys, addr, 2) as u16;
         }
         if self.in_flash(addr) {
             let o = (addr - self.flash_base) as usize;
@@ -275,12 +280,17 @@ impl Memory for FlatMemory {
         let hi = self.read8_raw(addr + 1) as u16;
         lo | (hi << 8)
     }
+    #[inline(always)]
     fn read32(&self, addr: u32) -> u32 {
+        if (0x2200_0000..0x2400_0000).contains(&addr) {
+            let (byte, bit) = sram_bit(addr);
+            return u32::from((self.read8(byte) >> bit) & 1);
+        }
         if is_periph(addr) {
-            return crate::sys().p.read(crate::sys(), addr, 4);
+            return self.sys.p.read(&self.sys, addr, 4);
         }
         // One region resolve per word (old body: 4x gated byte reads).
-        if crate::system::mpu_gate_on() || crate::system::watch_on() {
+        if self.sys.mpu_gate_on() || self.sys.watch_on() {
             core::hint::cold_path();
             return self.read32_slow(addr);
         }
@@ -319,9 +329,9 @@ impl Memory for FlatMemory {
     }
     fn write8(&mut self, addr: u32, v: u8) {
         // MPU data-write gate (denials drop the store).
-        if crate::system::mpu_gate_on() {
+        if self.sys.mpu_gate_on() {
             core::hint::cold_path();
-            if !crate::sys().mpu_check_data_slow(addr, true) {
+            if !self.sys.mpu_check_data_slow(addr, true) {
                 return;
             }
         }
@@ -331,9 +341,9 @@ impl Memory for FlatMemory {
         // Data watchpoint (GDB Z2/Z4): armed check only; the store still
         // lands — HW halts AFTER the matching instruction completes, and
         // the run loop stops on top of the next one.
-        if crate::system::watch_on() {
+        if self.sys.watch_on() {
             core::hint::cold_path();
-            crate::sys().swd.check_watch(addr, 1, true);
+            self.sys.swd.check_watch(addr, 1, true);
         }
         self.write8_raw_unchecked(addr, v)
     }
@@ -347,11 +357,11 @@ impl Memory for FlatMemory {
 
     fn write16(&mut self, addr: u32, v: u16) {
         if is_periph(addr) {
-            crate::sys().p.write(crate::sys(), addr, 2, v as u32);
+            self.sys.p.write(&self.sys, addr, 2, v as u32);
             return;
         }
         // One region resolve per halfword (old body: 2x gated byte stores).
-        if crate::system::mpu_gate_on() || crate::system::watch_on() {
+        if self.sys.mpu_gate_on() || self.sys.watch_on() {
             core::hint::cold_path();
             return self.write16_slow(addr, v);
         }
@@ -387,12 +397,18 @@ impl Memory for FlatMemory {
         self.bad.set(Some(addr.wrapping_add(1)));
     }
     fn write32(&mut self, addr: u32, v: u32) {
+        if (0x2200_0000..0x2400_0000).contains(&addr) {
+            let (byte, bit) = sram_bit(addr);
+            let old = self.read8(byte);
+            self.write8(byte, (old & !(1 << bit)) | (((v & 1) as u8) << bit));
+            return;
+        }
         if is_periph(addr) {
-            crate::sys().p.write(crate::sys(), addr, 4, v);
+            self.sys.p.write(&self.sys, addr, 4, v);
             return;
         }
         // One region resolve per word (old body: 4x gated byte stores).
-        if crate::system::mpu_gate_on() || crate::system::watch_on() {
+        if self.sys.mpu_gate_on() || self.sys.watch_on() {
             core::hint::cold_path();
             return self.write32_slow(addr, v);
         }
@@ -439,9 +455,8 @@ impl FlatMemory {
     /// and model behavior at region edges and peripheral windows (a fetch
     /// there is diagnosed, not executed). No MPU/data gates: the exec gate
     /// in run() already enforced read permission (same contract as
-    /// read16_raw). Outlined: run() is already huge; inlining this would
-    /// bloat the hot skeleton (see the MPU_ON lesson).
-    #[inline(never)]
+    /// read16_raw). Keep this inline in the native interpreter loop.
+    #[inline(always)]
     pub(crate) fn fetch32_raw(&self, pc: u32) -> Option<u32> {
         if is_periph(pc) {
             return None;
@@ -559,7 +574,7 @@ impl FlatMemory {
     fn read8_periph_cold(&self, addr: u32) -> u8 {
         // Single width-1 model read (mirrors the JS memReadHook, which
         // takes the low byte). The model aligns internally.
-        crate::sys().p.read(crate::sys(), addr, 1) as u8
+        self.sys.p.read(&self.sys, addr, 1) as u8
     }
 
     #[cold]
@@ -569,6 +584,25 @@ impl FlatMemory {
         // into byte RMWs here: each model write can have side effects
         // (a USART DR write emits a UART char), so one guest store must
         // equal exactly one model call, like the JS memWriteHook.
-        crate::sys().p.write(crate::sys(), addr, 1, v as u32);
+        self.sys.p.write(&self.sys, addr, 1, v as u32);
     }
+}
+
+/// Every 32-bit alias word maps to one bit of the first MiB of SRAM.
+fn sram_bit(alias: u32) -> (u32, u32) {
+    (0x2000_0000 + ((alias - 0x2200_0000) >> 5), (alias >> 2) & 7)
+}
+
+#[test]
+fn sram_bitband_changes_one_bit_in_real_memory() {
+    let _guard = crate::test_util::lock();
+    crate::init();
+    let mut m = crate::test_util::flat_memory(0x100, 0x100);
+    m.write8(0x2000_001a, 0x24);
+    let alias = 0x2200_0000 + 0x1a * 32 + 3 * 4;
+    m.write32(alias, 1);
+    assert_eq!(m.read8(0x2000_001a), 0x2c);
+    assert_eq!(m.read32(alias), 1);
+    m.write32(alias, 2);
+    assert_eq!(m.read8(0x2000_001a), 0x24);
 }

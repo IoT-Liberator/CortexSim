@@ -59,8 +59,8 @@ impl Can {
     /// Time-triggered stamp: low 16 bits of the instruction counter stand
     /// in for the CAN bit-time counter (monotonic, deterministic; full
     /// TTCM sync/calibration frames are out of scope).
-    fn time_stamp() -> u32 {
-        (crate::system::instruction_count() & 0xFFFF) as u32
+    fn time_stamp(sys: &System) -> u32 {
+        (sys.instruction_count() & 0xFFFF) as u32
     }
 
     /// Inject a received message into the CAN peripheral, matching filters.
@@ -78,7 +78,7 @@ impl Can {
                 fifo.tir = tir;
                 // TTCM: stamp arrival time into RDTxR TIME[31:16].
                 fifo.tdtr = if self.mcr & (1 << 7) != 0 {
-                    (tdtr & 0xFFFF) | (Self::time_stamp() << 16)
+                    (tdtr & 0xFFFF) | (Self::time_stamp(sys) << 16)
                 } else {
                     tdtr
                 };
@@ -324,7 +324,7 @@ impl Peripheral for Can {
                     // TTCM: capture transmit time into TDTxR TIME[31:16].
                     if self.mcr & (1 << 7) != 0 {
                         let t = self.tx[i].tdtr;
-                        self.tx[i].tdtr = (t & 0xFFFF) | (Self::time_stamp() << 16);
+                        self.tx[i].tdtr = (t & 0xFFFF) | (Self::time_stamp(sys) << 16);
                     }
                     let mb = self.tx[i];
                     let (id, len, data) = msg_fields(mb.tir, mb.tdtr, mb.tdlr, mb.tdhr);

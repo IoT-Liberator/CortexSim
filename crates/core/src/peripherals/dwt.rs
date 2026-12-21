@@ -1,4 +1,4 @@
-use crate::system::{System, effective_instruction_count};
+use crate::system::System;
 use super::Peripheral;
 
 /// Minimal ARM DWT (Data Watchpoint and Trace) cycle counter.
@@ -19,7 +19,7 @@ pub struct Dwt {
     ctrl: u32,
     /// Wait-state-scaled cycles retired up to `last_count`.
     cycles: u64,
-    /// INSTRUCTION_COUNT at the last tick (delta base).
+    /// the instruction count at the last tick (delta base).
     last_count: u64,
     /// Written CYCCNT base: reads return computed cycles + offset, so a
     /// guest write takes effect immediately and then keeps counting.
@@ -36,8 +36,8 @@ impl Dwt {
     /// (`delayMicroseconds`) advance mid-batch. `tick()` runs after
     /// `process_batch` zeroes the progress and folds the credit in, so
     /// the delta base stays exact between batches.
-    fn count_now() -> u64 {
-        effective_instruction_count()
+    fn count_now(sys: &System) -> u64 {
+        sys.effective_instruction_count()
     }
 
     /// Current cycles per instruction: always 1. The engine retires one
@@ -60,7 +60,7 @@ impl Dwt {
 
     /// Cycles retired so far (exact between ticks).
     fn computed(&self, sys: &System) -> u64 {
-        let now = Self::count_now();
+        let now = Self::count_now(sys);
         self.cycles + now.saturating_sub(self.last_count) * Self::live_rate(sys)
     }
 
@@ -71,16 +71,16 @@ impl Dwt {
 
 impl Peripheral for Dwt {
     fn tick(&mut self, sys: &System) {
-        let now = Self::count_now();
+        let now = Self::count_now(sys);
         self.cycles += now.saturating_sub(self.last_count) * Self::live_rate(sys);
         self.last_count = now;
     }
 
-    fn tick_frozen(&mut self, _sys: &System) {
+    fn tick_frozen(&mut self, sys: &System) {
         // Deep sleep gates the core clock: resync the delta base WITHOUT
         // retiring cycles, or the wake tick would redeem the whole sleep
         // as CYCCNT progress (same class as the TIM catch-up bug).
-        self.last_count = Self::count_now();
+        self.last_count = Self::count_now(sys);
     }
 
     fn rebase_clock(&mut self, _sys: &System, now: u64) {

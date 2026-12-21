@@ -541,6 +541,21 @@ impl I2c {
 }
 
 impl Peripheral for I2c {
+    fn i2c_device(&mut self, address: u8, device: Option<I2cDeviceEntry>) {
+        if let Some(index) = self.devices.iter().position(|d| d.address == address) {
+            if let Some(device) = device {
+                self.devices[index] = device;
+                return;
+            }
+            self.devices.remove(index);
+            for current in [&mut self.active_device, &mut self.rx_preload_device] {
+                *current = current.and_then(|i| (i != index).then_some(i - usize::from(i > index)));
+            }
+        } else if let Some(device) = device {
+            self.devices.push(device);
+        }
+    }
+
     fn periph_remap(&self, sys: &System) -> Option<u32> {
         sys.p.afio_remap_status(&self.name)
     }
@@ -696,7 +711,7 @@ impl Peripheral for I2c {
                         let addr = ((value >> 1) & 0x7F) as u8;
                         let is_read = (value & 1) != 0;
                         sys.push_event(crate::system::VmEvent::I2cStart { channel: self.i2c_channel(), addr, read: is_read });
-                        crate::system::request_i2c_start_break();
+                        sys.request_i2c_start_break();
                         let found = self.devices.iter().position(|d| d.address == addr);
 
                         if addr == 0 && found.is_none() && self.engc() {
@@ -788,9 +803,11 @@ impl Peripheral for I2c {
                         } else {
                             value as u8
                         };
+                        let mut finished = false;
                         if let Some(idx) = self.active_device {
                             let mut d = self.devices[idx].device.borrow_mut();
                             d.write(sys, (), txb);
+                            finished = d.tx_complete();
                             sys.push_event(crate::system::VmEvent::I2cWrite { channel: self.i2c_channel(), byte: txb });
                         } else if self.virtual_claim {
                             // JS-only slave: no model to update, but the byte
@@ -805,7 +822,14 @@ impl Peripheral for I2c {
                             self.pec_feed(value as u8);
                         }
                         self.sr1 |= 1 << 7; // TXE
-                        self.sr1 &= !(1 << 2); // BTF clears on DR write
+                        // A polled write to a synchronous device has already
+                        // left DR and finished shifting when write() returns.
+                        // The IRQ and DMA paths keep their own tail timing.
+                        if finished && self.cr2 & 0x0e00 == 0 {
+                            self.sr1 |= 1 << 2;
+                        } else {
+                            self.sr1 &= !(1 << 2);
+                        }
                         if self.cr2 & (1 << 11) != 0 {
                             let ch = self.resolve_dma_channel(sys, true);
                             if ch != 0 { sys.p.dma_request(sys, ch as u32); }
@@ -836,6 +860,101 @@ impl Peripheral for I2c {
                  self.fire_interrupts(sys);
              }
              _ => {}
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ext_devices::ExtDevice;
+    use std::{cell::RefCell, rc::Rc};
+
+    // A one-byte register, with selectable synchronous completion.
+    struct Register(u8, bool);
+
+    impl ExtDevice<(), u8> for Register {
+        fn connect_peripheral(&mut self, name: &str) -> String { name.into() }
+        fn read(&mut self, _: &System, _: ()) -> u8 { self.0 }
+        fn write(&mut self, _: &System, _: (), byte: u8) { self.0 = byte; }
+        fn tx_complete(&self) -> bool { self.1 }
+    }
+
+    fn attach(bus: &mut dyn Peripheral, address: u8, value: u8, sync: bool) {
+        bus.i2c_device(address, Some(I2cDeviceEntry {
+            address,
+            device: Rc::new(RefCell::new(Register(value, sync))),
+            name: "register".into(),
+        }));
+    }
+
+    fn start(bus: &mut dyn Peripheral, sys: &System, address: u8, read: bool) {
+        bus.write(sys, 0, 1 | (1 << 8)); // PE, START
+        assert_eq!(bus.read(sys, 0x14), 1); // SB
+        bus.write(sys, 0x10, u32::from(address) << 1 | u32::from(read));
+        assert_eq!(bus.read(sys, 0x14), 1 << 1); // ADDR
+        bus.read(sys, 0x18); // SR1 then SR2 enters the data phase
+    }
+
+    #[test]
+    fn replacing_and_removing_devices_preserves_active_and_stop_tail_indices() {
+        let sys = System::new();
+        let mut bus = I2c::new("I2C1", &ExtDevices::default()).unwrap();
+        let bus = bus.as_mut();
+        attach(bus, 0x20, 1, true);
+        attach(bus, 0x21, 2, true);
+        attach(bus, 0x22, 3, true);
+        attach(bus, 0x22, 4, true);
+        start(bus, &sys, 0x22, true);
+        assert_eq!(bus.read(&sys, 0x10), 4);
+
+        // Removing the first slot must keep an active write on 0x22.
+        start(bus, &sys, 0x22, false);
+        bus.i2c_device(0x20, None);
+        bus.write(&sys, 0x10, 5);
+        start(bus, &sys, 0x22, true);
+        bus.write(&sys, 0, 1 | (1 << 9)); // STOP before first DR read
+        bus.i2c_device(0x21, None);
+        assert_eq!(bus.read(&sys, 0x10), 5);
+
+        // Removing the selected slot must not alias a new device in that slot.
+        start(bus, &sys, 0x22, true);
+        bus.i2c_device(0x22, None);
+        attach(bus, 0x23, 6, true);
+        bus.write(&sys, 0, 1 | (1 << 9));
+        assert_eq!(bus.read(&sys, 0x10), 0xff);
+        bus.write(&sys, 0, 1 | (1 << 8));
+        bus.write(&sys, 0x10, 0x22 << 1);
+        assert_eq!(bus.read(&sys, 0x14), 1 << 10); // NACK / AF
+
+        start(bus, &sys, 0x23, false);
+        bus.i2c_device(0x23, None);
+        attach(bus, 0x24, 7, true);
+        bus.write(&sys, 0x10, 8);
+        start(bus, &sys, 0x24, true);
+        assert_eq!(bus.read(&sys, 0x10), 7); // no redirected write
+    }
+
+    #[test]
+    fn byte_transfer_finished_is_immediate_only_for_polled_synchronous_tx() {
+        let sys = System::new();
+        for (sync, cr2, btf) in [
+            (true, 0, true),
+            (false, 0, false),
+            (true, 1 << 9, false),  // event IRQ
+            (true, 1 << 10, false), // buffer IRQ
+            (true, 1 << 11, false), // DMA
+        ] {
+            let mut bus = I2c::new("I2C1", &ExtDevices::default()).unwrap();
+            let bus = bus.as_mut();
+            attach(bus, 0x20, 0, sync);
+            bus.write(&sys, 4, cr2);
+            start(bus, &sys, 0x20, false);
+            assert_eq!(bus.read(&sys, 0x14) & 0x84, 0x80); // TXE, no byte sent yet
+            for value in [7, 42] {
+                bus.write(&sys, 0x10, value);
+                assert_eq!(bus.read(&sys, 0x14) & 0x84, if btf { 0x84 } else { 0x80 });
+            }
         }
     }
 }

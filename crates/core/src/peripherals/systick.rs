@@ -1,5 +1,4 @@
-use crate::system::{System, INSTRUCTION_COUNT, effective_instruction_count};
-use std::sync::atomic::Ordering;
+use crate::system::System;
 use super::Peripheral;
 
 pub struct SysTick {
@@ -57,7 +56,7 @@ impl SysTick {
             return self.val_frozen;
         }
         let period = self.rvr as u64 + 1;
-        let now = effective_instruction_count();
+        let now = sys.effective_instruction_count();
         let epoch = match sys.p.nvic.try_borrow() {
             Ok(n) => n.last_systick_trigger,
             Err(_) => now,
@@ -107,7 +106,7 @@ impl Peripheral for SysTick {
                         if !was_enabled {
                             // Rising edge: counter reloads from LOAD now.
                             nvic.last_systick_trigger =
-                                INSTRUCTION_COUNT.load(Ordering::Relaxed);
+                                sys.instruction_count();
                             nvic.systick_debt = 0;
                         }
                     } else {
@@ -125,7 +124,7 @@ impl Peripheral for SysTick {
                 self.val_frozen = 0;
                 if let Ok(mut nvic) = sys.p.nvic.try_borrow_mut() {
                     nvic.last_systick_trigger =
-                        INSTRUCTION_COUNT.load(Ordering::Relaxed);
+                        sys.instruction_count();
                     nvic.systick_debt = 0;
                     nvic.systick_countflag = false;
                 }

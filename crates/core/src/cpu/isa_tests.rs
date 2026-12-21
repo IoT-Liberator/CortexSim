@@ -23,7 +23,7 @@ fn run_snippet(code: &[u16], regs: &[(usize, u32)]) -> (Cpu, FlatMemory) {
     super::thumb::fusion_off(true);
     let mut cpu = Cpu::new(0x20008000, 0x20002001);
     cpu.dsp = false;
-    let mut mem = FlatMemory::new(0x1000, 0x10000);
+    let mut mem = crate::test_util::flat_memory(0x1000, 0x10000);
     for (i, w) in code.iter().enumerate() {
         mem.write16(0x20002000 + (i as u32) * 2, *w);
     }
@@ -61,7 +61,7 @@ fn exception_svc_roundtrip() {
     ];
     img[0x110..0x120].copy_from_slice(&h);
     img[0x11C..0x120].copy_from_slice(&0x20001000u32.to_le_bytes());
-    let mut mem = FlatMemory::new(0x1000, 0x20000);
+    let mut mem = crate::test_util::flat_memory(0x1000, 0x20000);
     mem.load(&img, 0x08000000);
     let mut cpu = Cpu::new(0x20002000, 0x08000101);
     cpu.dsp = false;
@@ -667,7 +667,7 @@ fn run_pair_both(
         let mut cpu = Cpu::new(0x20008000, 0x20002001);
         cpu.dsp = false;
         cpu.deliver_irqs = false;
-        let mut mem = FlatMemory::new(0x1000, 0x10000);
+        let mut mem = crate::test_util::flat_memory(0x1000, 0x10000);
         let mut code = vec![op1, op2, 0xE7FE, 0xE7FE];
         let mut s = seed;
         for _ in 0..12 {
@@ -849,7 +849,7 @@ fn fused_it_fallback_matches_legacy() {
                 let mut cpu = Cpu::new(0x20008000, 0x20002001);
                 cpu.dsp = false;
                 cpu.deliver_irqs = false;
-                let mut mem = FlatMemory::new(0x1000, 0x10000);
+                let mut mem = crate::test_util::flat_memory(0x1000, 0x10000);
                 // IT(0xBF0C) at 0x20002000, pair at 0x20002002, landing pads.
                 let code = [0xBF0Cu16, op_pair.0, op_pair.1, 0xE7FE, 0xE7FE, 0xE7FE];
                 for (i, w) in code.iter().enumerate() {
@@ -1806,7 +1806,7 @@ fn run_triple_both(
         let mut cpu = Cpu::new(0x20008000, 0x20002001);
         cpu.dsp = false;
         cpu.deliver_irqs = false;
-        let mut mem = FlatMemory::new(0x1000, 0x10000);
+        let mut mem = crate::test_util::flat_memory(0x1000, 0x10000);
         let mut code = vec![op1, op2, op3, 0xE7FE, 0xE7FE];
         let mut s = seed;
         for _ in 0..10 {

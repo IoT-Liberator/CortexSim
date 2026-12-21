@@ -1,5 +1,4 @@
-use std::sync::atomic::Ordering;
-use crate::system::{System, INSTRUCTION_COUNT, request_watchdog_reset};
+use crate::system::System;
 use super::Peripheral;
 
 pub struct Wwdg {
@@ -23,8 +22,8 @@ impl Wwdg {
     }
     fn tick_instructions(&self) -> u64 { 256 * self.prescaler() as u64 }
 
-    fn elapsed_ticks(&mut self) -> u32 {
-        let now = INSTRUCTION_COUNT.load(Ordering::Relaxed);
+    fn elapsed_ticks(&mut self, sys: &System) -> u32 {
+        let now = sys.instruction_count();
         if !self.initialized { self.last_tick = now; self.initialized = true; return 0; }
         let elapsed = now.saturating_sub(self.last_tick);
         let ticks = elapsed / self.tick_instructions();
@@ -33,14 +32,14 @@ impl Wwdg {
     }
 
     fn decrement_counter(&mut self, sys: &System) {
-        let ticks = self.elapsed_ticks();
+        let ticks = self.elapsed_ticks(sys);
         if ticks == 0 { return; }
         let counter = self.cr & 0x7F;
         if counter < ticks {
             self.cr = (self.cr & !0x7F) | 0x3F;
             self.sr |= 1;
             if self.cfr & 0x200 != 0 { sys.p.nvic.borrow_mut().set_intr_pending(0); }
-            if self.wdga_enabled() { sys.push_event(crate::system::VmEvent::WdogReset { which: 2 }); request_watchdog_reset(); }
+            if self.wdga_enabled() { sys.push_event(crate::system::VmEvent::WdogReset { which: 2 }); sys.request_watchdog_reset(); }
             return;
         }
         let new_counter = counter - ticks;
@@ -51,8 +50,8 @@ impl Wwdg {
         }
     }
 
-    fn refresh(&mut self, value: u32) {
-        self.last_tick = INSTRUCTION_COUNT.load(Ordering::Relaxed);
+    fn refresh(&mut self, sys: &System, value: u32) {
+        self.last_tick = sys.instruction_count();
         self.initialized = true;
         self.cr = value & 0xFF;
     }
@@ -83,9 +82,9 @@ impl Peripheral for Wwdg {
             0x00 => {
                 self.decrement_counter(sys);
                 if value & 0x80 != 0 && self.cfr & 0x7F != 0 {
-                    if (self.cr & 0x7F) > (self.cfr & 0x7F) { sys.push_event(crate::system::VmEvent::WdogReset { which: 2 }); request_watchdog_reset(); }
+                    if (self.cr & 0x7F) > (self.cfr & 0x7F) { sys.push_event(crate::system::VmEvent::WdogReset { which: 2 }); sys.request_watchdog_reset(); }
                 }
-                self.refresh(value);
+                self.refresh(sys, value);
             }
             0x04 => self.cfr = value & 0x7FFF,
             0x08 => self.sr &= !(value & 1),

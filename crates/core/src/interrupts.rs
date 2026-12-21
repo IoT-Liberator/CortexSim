@@ -1,5 +1,3 @@
-use wasm_bindgen::prelude::*;
-
 use crate::system::WasmSystem;
 
 /// Interrupt-dispatch policy state: the per-batch 64-IRQ budget shared by
@@ -35,10 +33,6 @@ impl IntrDispatch {
     }
 }
 
-/// Next pending IRQ within the batch budget (like get_next_pending_interrupt,
-/// but capped at 64 per step/step_batch so one hot IRQ can't starve others).
-#[wasm_bindgen]
-pub fn intr_next() -> i32 {
-    let sys = crate::sys();
-    sys.intr.borrow_mut().next(sys)
-}
+
+#[cfg(test)]
+pub(crate) use crate::test_util::intr_next;

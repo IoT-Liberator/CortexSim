@@ -95,8 +95,8 @@ impl Sdio {
         }
     }
 
-    fn find_card(&self) -> Option<std::rc::Rc<std::cell::RefCell<crate::ext_devices::SdCard>>> {
-        let ext = crate::system::get_ext_devices().lock().unwrap();
+    fn find_card(&self, sys: &System) -> Option<std::rc::Rc<std::cell::RefCell<crate::ext_devices::SdCard>>> {
+        let ext = sys.ext.borrow();
         ext.sd_cards.iter()
             .find(|c| c.borrow().name() == self.name)
             .cloned()
@@ -159,7 +159,7 @@ impl Sdio {
     fn finish_tx(&mut self, sys: &System) {
         let data = std::mem::take(&mut self.xfer.tx);
         let lba = self.xfer.lba;
-        if let Some(card) = self.find_card() {
+        if let Some(card) = self.find_card(sys) {
             card.borrow_mut().write_block(lba, &data);
         }
         self.xfer.active = false;
@@ -170,7 +170,7 @@ impl Sdio {
     fn start_read(&mut self, sys: &System, arg: u32) {
         let lba = self.blk(arg);
         let mut payload = vec![0u8; self.dlen as usize];
-        if let Some(card) = self.find_card() {
+        if let Some(card) = self.find_card(sys) {
             card.borrow().read_block(lba, &mut payload);
         }
         self.start_read_buf(sys, payload);
@@ -218,7 +218,7 @@ impl Sdio {
         self.respcmd = idx;
         // CPSMEN clears once the command is taken (response path started).
         self.cmd &= !(1 << 10);
-        let card = self.find_card();
+        let card = self.find_card(sys);
         let has_card = card.is_some();
 
         // No-response commands complete with CMDSENT even without a card.
@@ -318,7 +318,7 @@ impl Sdio {
                 } else {
                     (self.blk(self.erase_end), self.blk(self.erase_start))
                 };
-                if let Some(card) = self.find_card() {
+                if let Some(card) = self.find_card(sys) {
                     let mut c = card.borrow_mut();
                     let sectors = c.sectors();
                     for lba in lo..=hi {

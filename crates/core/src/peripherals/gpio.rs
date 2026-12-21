@@ -1,21 +1,11 @@
 use crate::system::System;
 use super::Peripheral;
-use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::Mutex;
 
 const NUM_PORTS: usize = 8;
 
-/// Optional output slew (rise/fall) delay in instructions, 0 = instant.
-/// Affects IDR readback only (device callbacks stay instant).
-static GPIO_SLEW: AtomicU32 = AtomicU32::new(0);
-
-pub fn set_gpio_slew(inst: u32) {
-    GPIO_SLEW.store(inst, Ordering::Relaxed);
-}
-
 /// Pin-change event buffer: flat [port, pin, level, tcount] quads, recorded
 /// whenever the chip drives an output pin to a NEW level (ODR/BSRR/BRR writes
-/// and CRL/CRH mode-change re-drives). tcount is INSTRUCTION_COUNT (u32
+/// and CRL/CRH mode-change re-drives). tcount is the instruction count (u32
 /// wrap) at the transition — sub-batch edge timing for host observers
 /// (e.g. software-serial start-bit phase; batch drains quantize edges to
 /// ~20K instr ≈ 2.7 bit times at 9600 baud, unrecoverable without stamps).
@@ -24,33 +14,27 @@ pub fn set_gpio_slew(inst: u32) {
 /// (page drains per batch, so this never happens in practice). Zero hot-path
 /// cost: recorded per transition, never per access (fetches bypass).
 const MAX_PIN_EVENTS: usize = 1024;
-static GPIO_PIN_EVENTS: Mutex<Vec<u32>> = Mutex::new(Vec::new());
-
-pub fn clear_pin_events() {
-    GPIO_PIN_EVENTS.lock().unwrap().clear();
-}
 
 /// Drain buffered pin-change events as a flat [port, pin, level, tcount, ...]
 /// array.
-pub fn take_pin_events() -> Vec<u32> {
-    let mut ev = GPIO_PIN_EVENTS.lock().unwrap();
-    std::mem::take(&mut *ev)
+pub fn take_pin_events(sys: &System) -> Vec<u32> {
+    std::mem::take(&mut *sys.gpio_pin_events.borrow_mut())
 }
 
-fn record_pin_event(port: u8, pin: u8, level: bool) {
-    let mut ev = GPIO_PIN_EVENTS.lock().unwrap();
+fn record_pin_event(sys: &System, port: u8, pin: u8, level: bool) {
+    let mut ev = sys.gpio_pin_events.borrow_mut();
     if ev.len() + 4 > MAX_PIN_EVENTS {
         ev.clear();
     }
     ev.push(port as u32);
     ev.push(pin as u32);
     ev.push(level as u32);
-    // Sub-batch stamp: INSTRUCTION_COUNT only advances at batch ends,
+    // Sub-batch stamp: the instruction count only advances at batch ends,
     // which quantizes every edge in a batch to the batch-start count
     // (all edges stamped identically — µs decoders like WS2812 see
-    // zero-width bits). effective_instruction_count() includes the
-    // per-op BATCH_PROGRESS mirror, so stamps are per-edge exact.
-    ev.push(crate::system::effective_instruction_count() as u32);
+    // zero-width bits). sys.effective_instruction_count() includes the
+    // per-op slice progress, so stamps are per-edge exact.
+    ev.push(sys.effective_instruction_count() as u32);
 }
 
 #[derive(Clone, Copy)]
@@ -100,6 +84,16 @@ impl Pin {
     }
 }
 
+/// External four-way analog switch. Sample the live digital drivers at
+/// conversion time, even if several select writes occur in one CPU slice.
+/// The optional third input selects a second bank of source voltages.
+pub struct AnalogMux {
+    pub output: [u32; 2],
+    pub select: [[u32; 2]; 2],
+    pub bank: Option<[u32; 2]>,
+    pub levels: [[Option<u16>; 4]; 2],
+}
+
 pub struct GpioPorts {
     read_callbacks: [Vec<(u8, Box<dyn FnMut(&System) -> bool>)>; NUM_PORTS],
     write_callbacks: [Vec<(u8, Box<dyn FnMut(&System, bool)>)>; NUM_PORTS],
@@ -108,6 +102,8 @@ pub struct GpioPorts {
     /// on the port is driven (the common case: zero external devices).
     read_cb_mask: [u16; NUM_PORTS],
     output_states: [u16; NUM_PORTS],
+    output_modes: [u16; NUM_PORTS],
+    pub analog_mux: Option<AnalogMux>,
     input_states: [u16; NUM_PORTS],
     /// Pending output transitions for slew emulation: (pin, transition_at, old_level)
     pending_transitions: [Vec<(u8, u64, bool)>; NUM_PORTS],
@@ -115,6 +111,9 @@ pub struct GpioPorts {
     /// When set, ADC channels mapped to the pin sample this voltage with an
     /// RC sample-and-hold instead of the injected simulation value.
     analog_states: [u16; NUM_PORTS * 16],
+    /// Control handle of the Bosch IMU, left here by the SPI2 constructor
+    /// for the system that is built around these ports.
+    pub(crate) imu: std::rc::Weak<std::cell::RefCell<super::bosch::Bosch>>,
 }
 
 impl Default for GpioPorts {
@@ -124,9 +123,12 @@ impl Default for GpioPorts {
             write_callbacks: Default::default(),
             read_cb_mask: [0; NUM_PORTS],
             output_states: [0; NUM_PORTS],
+            output_modes: [0; NUM_PORTS],
+            analog_mux: None,
             input_states: [0; NUM_PORTS],
             pending_transitions: Default::default(),
             analog_states: [0xFFFF; NUM_PORTS * 16],
+            imu: std::rc::Weak::new(),
         }
     }
 }
@@ -181,8 +183,27 @@ impl GpioPorts {
         self.analog_states[port as usize * 16 + pin as usize] = level;
     }
 
+    fn set_output_mode(&mut self, port: u8, pin: u8, enabled: bool) {
+        let mask = &mut self.output_modes[port as usize];
+        *mask = (*mask & !(1 << pin)) | (u16::from(enabled) << pin);
+    }
+
+    pub fn output_level(&self, [port, pin]: [u32; 2]) -> Option<bool> {
+        if port as usize >= NUM_PORTS || pin >= 16 { return None; }
+        let bit = 1 << pin;
+        (self.output_modes[port as usize] & bit != 0)
+            .then_some(self.output_states[port as usize] & bit != 0)
+    }
+
     /// Analog voltage present on the pin, if one is wired.
     pub fn analog_pin_value(&self, port: u8, pin: u8) -> Option<u16> {
+        if let Some(mux) = &self.analog_mux {
+            if mux.output == [u32::from(port), u32::from(pin)] {
+                let [a, b] = mux.select.map(|pin| self.output_level(pin));
+                let bank = mux.bank.and_then(|pin| self.output_level(pin)).unwrap_or(false);
+                return mux.levels[bank as usize][2 * a? as usize + b? as usize];
+            }
+        }
         let v = self.analog_states[port as usize * 16 + pin as usize];
         if v == 0xFFFF { None } else { Some(v) }
     }
@@ -193,13 +214,13 @@ impl GpioPorts {
     pub fn write_port(&mut self, sys: &System, port: u8, pin: u8, value: bool, record_event: bool) {
         let old = (self.output_states[port as usize] >> pin) & 1 != 0;
         if old != value && record_event {
-            record_pin_event(port, pin, value);
+            record_pin_event(sys, port, pin, value);
         }
-        let slew = GPIO_SLEW.load(Ordering::Relaxed) as u64;
+        let slew = sys.gpio_slew.get() as u64;
         if slew > 0 {
             if old != value {
                 self.pending_transitions[port as usize]
-                    .push((pin, crate::system::instruction_count() + slew, old));
+                    .push((pin, sys.instruction_count() + slew, old));
             }
         }
         if value {
@@ -222,14 +243,14 @@ impl GpioPorts {
                 return v;
             }
         }
-        self.driven_pin_level(port, pin)
+        self.driven_pin_level(sys, port, pin)
     }
 
     /// Driven output level of a pin, honoring pending slew transitions and
     /// ignoring external drivers (used where the drive state always wins,
     /// e.g. an open-drain output driving low).
-    pub fn driven_pin_level(&mut self, port: u8, pin: u8) -> bool {
-        let now = crate::system::instruction_count();
+    pub fn driven_pin_level(&mut self, sys: &System, port: u8, pin: u8) -> bool {
+        let now = sys.instruction_count();
         let mut v = (self.output_states[port as usize] >> pin) & 1 != 0;
         self.pending_transitions[port as usize].retain(|(p, at, old)| {
             if *p != pin {
@@ -445,7 +466,7 @@ impl Gpio {
             // drives its wake-LOW) must never flip firmware readback of
             // its own driven pin. Pending slew transitions still gate
             // the visible edge via the driven state.
-            return gpio.driven_pin_level(self.port, pin);
+            return gpio.driven_pin_level(sys, self.port, pin);
         }
         let odr_bit = (odr >> pin) & 1 != 0;
         if mode == 0 {
@@ -468,7 +489,7 @@ impl Gpio {
                 gpio.read_pin_option(sys, self.port, pin).unwrap_or(false)
             } else {
                 // driven low (wins over any external pull); honor pending slew
-                gpio.driven_pin_level(self.port, pin)
+                gpio.driven_pin_level(sys, self.port, pin)
             }
         }
     }
@@ -489,6 +510,10 @@ impl Gpio {
 }
 
 impl Peripheral for Gpio {
+    fn peek(&self, offset: u32) -> Option<u32> {
+        (offset == 0x0c).then_some(self.odr)
+    }
+
     fn read(&mut self, sys: &System, offset: u32) -> u32 {
         match offset {
             0x00 => self.crl,
@@ -525,6 +550,7 @@ impl Peripheral for Gpio {
                 // level (real HW behavior); write_port records pin events only
                 // when the driven level actually changes.
                 Self::iter_port_reg_changes(old, new, 4, |pin, _| {
+                    gpio.set_output_mode(self.port, pin, self.pin_is_output(pin));
                     if self.pin_is_output(pin) {
                         let lvl = ((self.odr >> pin) & 1) != 0;
                         // Input->output transition with ODR pre-set to the
@@ -545,7 +571,7 @@ impl Peripheral for Gpio {
                                 _ => gpio.read_pin_option(sys, self.port, pin).unwrap_or(false),
                             };
                             if prev_level != lvl {
-                                record_pin_event(self.port, pin, lvl);
+                                record_pin_event(sys, self.port, pin, lvl);
                             }
                         }
                         gpio.write_port(sys, self.port, pin, lvl, !self.pin_is_af(pin));
@@ -560,6 +586,7 @@ impl Peripheral for Gpio {
                 let mut gpio = sys.p.gpio.borrow_mut();
                 Self::iter_port_reg_changes(old, new, 4, |pin, _| {
                     let pin = pin + 8;
+                    gpio.set_output_mode(self.port, pin, self.pin_is_output(pin));
                     if self.pin_is_output(pin) {
                         let lvl = ((self.odr >> pin) & 1) != 0;
                         let prev_cfg = (old >> ((pin - 8) * 4)) & 0xF;
@@ -572,7 +599,7 @@ impl Peripheral for Gpio {
                                 _ => gpio.read_pin_option(sys, self.port, pin).unwrap_or(false),
                             };
                             if prev_level != lvl {
-                                record_pin_event(self.port, pin, lvl);
+                                record_pin_event(sys, self.port, pin, lvl);
                             }
                         }
                         gpio.write_port(sys, self.port, pin, lvl, !self.pin_is_af(pin));

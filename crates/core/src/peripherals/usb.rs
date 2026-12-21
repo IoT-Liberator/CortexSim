@@ -116,7 +116,8 @@ impl Usb {
                 pma: vec![0; PMA_BYTES / 2],
                 frame: 0,
                 sof_acc: 0,
-                last_tick: crate::system::instruction_count(),
+                // Peripherals are built at instruction zero.
+                last_tick: 0,
                 suspended: false,
                 detached: false,
                 resume_at: 0,
@@ -222,8 +223,7 @@ impl Usb {
     /// firmware clearing FSUSP. A device RESUME pulse (CNTR.4) clears after
     /// a frame with the same wake sequence.
     fn tick_usb(&mut self, sys: &System) {
-        use crate::system::instruction_count;
-        let now = instruction_count();
+        let now = sys.instruction_count();
         let delta = now.wrapping_sub(self.last_tick);
         self.last_tick = now;
         if delta == 0 {
@@ -558,7 +558,7 @@ impl Usb {
                 // after one frame with the wake sequence (also when not
                 // suspended; the pulse still self-clears).
                 if fresh & (1 << 4) != 0 {
-                    self.resume_at = crate::system::instruction_count() + SOF_PERIOD;
+                    self.resume_at = sys.instruction_count() + SOF_PERIOD;
                 }
             }
             0x44 => {

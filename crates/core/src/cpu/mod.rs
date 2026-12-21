@@ -14,6 +14,8 @@ pub(crate) mod thumb;
 #[cfg(test)]
 mod smoke;
 #[cfg(test)]
+mod board_tests;
+#[cfg(test)]
 mod core_tests;
 #[cfg(test)]
 mod isa_tests;
@@ -43,16 +45,6 @@ pub struct CpuFault {
     pub len: u8,
 }
 
-/// Saved IT-block state across an exception (pushed on entry, popped on
-/// return — the handler runs with a clean ITSTATE, per ARM).
-#[derive(Clone, Copy, Debug, Default)]
-struct SavedIt {
-    cond: u8,
-    mask: u8,
-    n: u8,
-    idx: u8,
-}
-
 pub struct Cpu {
     pub regs: Regs,
     pub fault: Option<CpuFault>,
@@ -71,8 +63,6 @@ pub struct Cpu {
     /// global monitor is exact on a single core; cleared on CLREX and on
     /// exception entry/return (firmware retry loops then behave like HW).
     pub exclusive: Option<u32>,
-    /// Saved IT states, parallel to exc_stack.
-    it_stack: Vec<SavedIt>,
     /// Break `run()` when the model has a pending interrupt, so a driver
     /// with guest exception delivery can take it. Off by default: polling
     /// firmware (and the lazy batch-boundary driver) must run full budgets
@@ -118,7 +108,6 @@ impl Cpu {
             it_idx: 0,
             ipsr: 0,
             exc_stack: Vec::new(),
-            it_stack: Vec::new(),
             deliver_irqs: false,
             sleeping: false,
             dsp: true,
@@ -126,7 +115,7 @@ impl Cpu {
             exclusive: None,
         }
     }
-    pub fn reset(&mut self, sp: u32, pc: u32) {
+    pub fn reset(&mut self, sys: &WasmSystem, sp: u32, pc: u32) {
         self.regs = Regs::new(sp, pc);
         self.fault = None;
         self.it_cond = 0;
@@ -135,13 +124,38 @@ impl Cpu {
         self.it_idx = 0;
         self.ipsr = 0;
         self.exc_stack.clear();
-        self.it_stack.clear();
         self.sleeping = false;
-        crate::system::CPU_SLEEPING.store(false, std::sync::atomic::Ordering::Relaxed);
+        sys.cpu_sleeping.set(false);
         // NOTE: `dsp` is configuration, not CPU state — preserved across reset.
         // it_suppress is per-instruction transient (recomputed at each entry).
         self.it_suppress = false;
         self.exclusive = None;
+    }
+
+    /// Architectural xPSR for exception frames and live register snapshots.
+    /// ITAdvance keeps IT[7:5] fixed and shifts only IT[4:0].
+    pub(crate) fn live_xpsr(&self) -> u32 {
+        let mut xpsr = (self.regs.xpsr & !0x0600_fdff) | (self.ipsr & 0x1ff);
+        if self.it_n != 0 {
+            let state = u32::from((self.it_cond << 4) | self.it_mask);
+            let it = (state & 0xe0) | (((state & 0x1f) << self.it_idx) & 0x1f);
+            xpsr |= ((it & 3) << 25) | ((it & 0xfc) << 8);
+        }
+        xpsr
+    }
+
+    /// Restart the remaining IT slots as an equivalent block at index zero.
+    fn restore_it(&mut self, xpsr: u32) {
+        let it = (((xpsr >> 25) & 3) | ((xpsr >> 8) & 0xfc)) as u8;
+        self.it_mask = it & 0xf;
+        self.it_idx = 0;
+        if self.it_mask == 0 {
+            self.it_cond = 0;
+            self.it_n = 0;
+        } else {
+            self.it_cond = it >> 4;
+            self.it_n = 4 - self.it_mask.trailing_zeros() as u8;
+        }
     }
 
     /// Current stack pointer (r13 always mirrors it).
@@ -191,25 +205,20 @@ impl Cpu {
     /// SysTick handlers.
     pub fn take_exception(&mut self, sys: &WasmSystem, mem: &mut FlatMemory, irq: i32) {
         let vector = (16 + irq) as u32;
+        // Capture the interrupted context before clearing ITSTATE for the
+        // handler. PendSV may select a different task's frame on return.
+        let xpsr = self.live_xpsr() | 0x0100_0000;
+        self.restore_it(0);
         // Exception entry wakes the core (WFI sleeps until an interrupt is
         // delivered; without this a sleeping core never resumes, since the
         // driver pumps take_exception for every dispatch).
-        // Save IT state; the handler starts with a clean ITSTATE.
-        self.it_stack.push(SavedIt {
-            cond: self.it_cond,
-            mask: self.it_mask,
-            n: self.it_n,
-            idx: self.it_idx,
-        });
         // STOP exit (was in deep sleep): the system clock falls back to
         // HSI until firmware re-selects (SWS=00, SW kept).
         if self.sleeping && sys.p.in_deep_sleep() {
             sys.p.rcc_wake_from_stop(sys);
         }
-        self.it_n = 0;
-        self.it_idx = 0;
         self.sleeping = false;
-        crate::system::CPU_SLEEPING.store(false, std::sync::atomic::Ordering::Relaxed);
+        sys.cpu_sleeping.set(false);
         self.exc_stack.push(irq);
         // Bank the thread stack, then run the handler on MSP. The frame
         // goes onto the CURRENT stack (PSP if thread+PSP, else MSP) — this
@@ -222,7 +231,6 @@ impl Cpu {
         }
         let mut sp = self.regs.r[13];
         // Push xPSR (T-bit set), PC, LR, R12, R3-R0.
-        let xpsr = self.regs.xpsr | 0x01000000;
         sp = sp.wrapping_sub(4);
         mem.write32(sp, xpsr);
         sp = sp.wrapping_sub(4);
@@ -251,15 +259,15 @@ impl Cpu {
         } else {
             EXC_RETURN_MSP
         };
-        self.regs.r[13] = sp;
-        self.regs.msp = sp;
-        // Hardware also advances the THREAD bank past the pushed frame, so a
-        // later `mrs psp` (PendSV save) points BELOW the entry frame and the
-        // stmdb doesn't overwrite it. Without this the entry frame is
-        // clobbered and the switch-back unstacks garbage (FreeRTOS slide).
+        // A thread using PSP stacks its frame on PSP, but the handler
+        // runs on the independent MSP. Otherwise the handler's PUSH
+        // overwrites PendSV's just-saved callee registers on the task stack.
         if was_psp {
             self.regs.psp = sp;
+        } else {
+            self.regs.msp = sp;
         }
+        self.regs.r[13] = self.regs.msp;
         self.ipsr = vector;
         // VC_HARDERR (DEMCR bit 10): a debug probe halts the core on
         // HardFault entry instead of running the handler. Take first (the
@@ -327,14 +335,17 @@ impl Cpu {
         self.regs.r[3] = r3;
         self.regs.r[12] = r12;
         self.regs.r[14] = lr;
-        // Restore flags (APSR) + IT/ICI bits live in xPSR; T-bit stays set.
+        // Restore flags and ITSTATE from the selected frame. T stays set;
+        // the active exception stack supplies IPSR below.
         self.regs.xpsr = (xpsr & 0xF8000000) | 0x01000000;
-        self.regs.r[13] = sp;
+        self.restore_it(xpsr);
         if exc == EXC_RETURN_PSP {
+            self.regs.msp = self.regs.r[13];
             self.regs.psp = sp;
         } else {
             self.regs.msp = sp;
         }
+        self.regs.r[13] = sp;
         // Exception return selects the thread stack AND updates CONTROL.SPSEL
         // to match (hardware keeps them coherent; without this every
         // CONTROL-gated bank decision after the first return is wrong and
@@ -347,13 +358,6 @@ impl Cpu {
             } else {
                 self.regs.control &= !2;
             }
-        }
-        // Restore the pre-exception IT state.
-        if let Some(saved) = self.it_stack.pop() {
-            self.it_cond = saved.cond;
-            self.it_mask = saved.mask;
-            self.it_n = saved.n;
-            self.it_idx = saved.idx;
         }
         let irq = self.exc_stack.pop();
         // Resume the preempted context: outer handler's vector when nested,
@@ -419,15 +423,15 @@ impl Cpu {
             // Debug halt (DHCSR C_HALT / watchpoint trip / VC_HARDERR):
             // one mirror load + branch, same discipline as the WFI check
             // above. Set only on debug-state writes (cold).
-            if crate::system::debug_halted() {
+            if sys.debug_halted() {
                 break;
             }
             // I2C START batch break: let the JS runner answer the
             // I2cStart event (inject RX) before the guest reads DR.
             // One atomic swap + branch on the cold path (only set at
             // address-phase writes, transaction-rate).
-            if crate::system::take_i2c_start_break() {
-                crate::system::note_i2c_start_break_hit();
+            if sys.take_i2c_start_break() {
+                sys.note_i2c_start_break_hit();
                 break;
             }
             let pc = self.regs.r[15] & !1;
@@ -461,7 +465,10 @@ impl Cpu {
             // 0 — fusion safely disabled there). exec returns the guest
             // instruction count (0 = stop/fault, 1, or 2 for a fused pair).
             let n = if l == 2 {
-                thumb::exec16(self, sys, mem, op, pc, o2)
+                // No speculative pair/triple when an event falls inside the
+                // lookahead. A zero next halfword disables instruction fusion.
+                let lookahead = if budget - done < 3 { 0 } else { o2 };
+                thumb::dispatch16(self, sys, mem, op, pc, lookahead)
             } else {
                 thumb::exec32(self, sys, mem, op, o2, pc)
             };
@@ -487,7 +494,7 @@ impl Cpu {
             // Sub-batch clock progress mirror (one relaxed store per op —
             // A/B attribution: branch-gated every-64 measured slower than
             // the unconditional store on this box).
-            crate::system::batch_progress_store(done);
+            sys.batch_progress_store(done);
             // Inline interrupt delivery (no JS pump needed): take the next
             // deliverable exception with PRIMASK clear — in thread mode AND
             // in handler mode, where a strictly-higher-priority IRQ preempts
@@ -502,30 +509,31 @@ impl Cpu {
             // Idle fast path: skip the RefCell borrow + queue scan unless
             // the hint mirror says an IRQ may be pending (set on every
             // pend path, cleared lazily below on a proven-empty queue).
-            if self.deliver_irqs && self.regs.primask == 0 && crate::system::nvic_pending_hint() {
+            if self.deliver_irqs && self.regs.primask == 0 && sys.nvic_pending_hint() {
                 let pending = sys.p.nvic.borrow().has_pending();
                 if pending {
                     // Bind first: `if let` would extend the borrow_mut guard
                     // through the body and take_exception would re-borrow.
-                    // intr_next() pops the highest-priority pending IRQ
-                    // (PRIMASK/BASEPRI via the INTR_MASK statics the driver
-                    // maintains) within the batch budget, and pushes the
+                    // This pops the highest-priority pending IRQ (PRIMASK and
+                    // BASEPRI through the masks copied just above) within
+                    // the batch budget, and pushes the
                     // active stack entry that exception_return balances.
-                    let next = crate::interrupts::intr_next();
+                    sys.set_intr_masks(self.regs.primask, self.regs.basepri);
+                    let next = sys.intr.borrow_mut().next(sys);
                     if next > -100 {
                         self.take_exception(sys, mem, next);
                     }
                 } else {
                     // Proven-empty queue: drop the hint so idle polling
                     // stays a single mirror load until the next pend.
-                    crate::system::nvic_drop_hint();
+                    sys.nvic_drop_hint();
                 }
             }
         }
         // Final sub-batch progress for however this slice ended (budget,
         // sleep, fault) — process_batch zeroes it as it folds `done` into
-        // INSTRUCTION_COUNT.
-        crate::system::batch_progress_store(done);
+        // the instruction count.
+        sys.batch_progress_store(done);
         done
     }
 }

@@ -249,13 +249,14 @@ pub struct OtgFs {
 impl OtgFs {
     pub fn new(name: &str) -> Option<Box<dyn Peripheral>> {
         if name == "USB_OTG" || name.starts_with("USB_OTG_") {
-            Some(Box::new(Self::fresh()))
+            // Peripherals are built at instruction zero.
+            Some(Box::new(Self::fresh(0)))
         } else {
             None
         }
     }
 
-    fn fresh() -> Self {
+    fn fresh(now: u64) -> Self {
         OtgFs {
             gotgctl: 0x800,
             gahbcfg: 0,
@@ -290,7 +291,7 @@ impl OtgFs {
             grxq: std::collections::VecDeque::new(),
             frame: 0,
             sof_acc: 0,
-            last_tick: crate::system::instruction_count(),
+            last_tick: now,
             suspended: false,
             detached: false,
             sdis: false,
@@ -445,8 +446,7 @@ impl OtgFs {
     /// attached host never idles into suspend (same lesson as the FS
     /// device). Frozen while powered down or detached.
     fn tick_otg(&mut self, sys: &System) {
-        use crate::system::instruction_count;
-        let now = instruction_count();
+        let now = sys.instruction_count();
         let delta = now.wrapping_sub(self.last_tick);
         self.last_tick = now;
         if delta == 0 {
@@ -476,7 +476,7 @@ impl OtgFs {
     fn core_reset(&mut self) {
         let last_tick = self.last_tick;
         let host_attached = self.host_attached;
-        *self = Self::fresh();
+        *self = Self::fresh(last_tick);
         self.last_tick = last_tick;
         self.host_attached = host_attached;
     }

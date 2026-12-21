@@ -14,7 +14,7 @@ use crate::system::System;
 /// Contents:
 /// - SWD DPv1 (DPIDR `0x2BA01477` Cortex-M3, CTRL/STAT, SELECT, RDBUFF)
 /// - MEM-AP (CSW `0x23000052`, TAR, DRW, BD0-3, CFG, BASE, IDR); DRW data
-///   moves through `native.rs` (the only place with both SYS and FlatMemory)
+///   moves through `native.rs` (the only place with both the system and FlatMemory)
 /// - Cortex debug (DHCSR/DCRSR/DCRDR/DEMCR, routed from the SCB window —
 ///   no new bus window, STIR/ACTRL/IDCODE precedent)
 /// - 4 data watchpoints (GDB Z2/Z3/Z4): exact byte-range compare on guest
@@ -54,6 +54,11 @@ pub struct SwdState {
     trip_kind: Cell<u32>,
     // ---- JTAG TAP ----
     tap_ir: Cell<u8>,
+    /// Core halted (DHCSR C_HALT, watchpoint trip, VC_HARDERR). The CPU
+    /// loop reads this on every instruction: one load and a branch.
+    pub(crate) halt: Cell<bool>,
+    /// Any watchpoint armed. Read on the memory hot paths.
+    pub(crate) watch_gate: Cell<bool>,
 }
 
 /// ARM Cortex-M3 SWD DP IDCODE (DPIDR).
@@ -111,6 +116,8 @@ impl Default for SwdState {
             trip_addr: Cell::new(0),
             trip_kind: Cell::new(0),
             tap_ir: Cell::new(IR_IDCODE),
+            halt: Cell::new(false),
+            watch_gate: Cell::new(false),
         }
     }
 }
@@ -234,7 +241,7 @@ impl SwdState {
 
     // ---- Cortex debug registers (SCB offsets 0xF0-0xFC) ----
     fn halted(&self) -> bool {
-        crate::system::debug_halted()
+        self.halt.get()
     }
 
     pub fn dhcsr_read(&self) -> u32 {
@@ -259,7 +266,8 @@ impl SwdState {
         if value & DH_C_STEP != 0 && value & DH_C_DEBUGEN != 0 {
             self.step_pending.set(true);
         }
-        crate::system::sync_debug_halt_from_dhcsr(cur);
+        // halted = C_DEBUGEN && C_HALT
+        self.halt.set(cur & 3 == 3);
     }
 
     pub fn dcrsr_read(&self) -> u32 {
@@ -309,7 +317,7 @@ impl SwdState {
     /// Halt from inside the model (watchpoint trip, VC_HARDERR): sets the
     /// sticky S_HALT readback via the shared halt mirror.
     pub fn halt_from_model(&self) {
-        crate::system::set_debug_halt(true);
+        self.halt.set(true);
     }
 
     /// Debugger resume: clears C_HALT (like the probe writing DHCSR) and
@@ -318,14 +326,14 @@ impl SwdState {
         let cur = self.dhcsr.get() & !DH_C_HALT & !DH_C_STEP;
         self.dhcsr.set(cur);
         self.step_pending.set(false);
-        crate::system::set_debug_halt(false);
+        self.halt.set(false);
     }
 
     /// External halt request (probe/JTAG/GDB Ctrl-C path).
     pub fn halt(&self) {
         let cur = self.dhcsr.get() | DH_C_DEBUGEN | DH_C_HALT;
         self.dhcsr.set(cur);
-        crate::system::set_debug_halt(true);
+        self.halt.set(true);
     }
 
     // ---- watchpoints ----
@@ -340,7 +348,7 @@ impl SwdState {
         for (i, slot) in self.watch.iter().enumerate() {
             if slot.get() >> 63 == 0 {
                 slot.set(watch_encode(kind, addr, len));
-                crate::system::sync_watch_gate(self);
+                self.watch_gate.set(self.any_watch());
                 return i as i32;
             }
         }
@@ -350,7 +358,7 @@ impl SwdState {
     pub fn remove_watch(&self, slot: u32) {
         if (slot as usize) < self.watch.len() {
             self.watch[slot as usize].set(0);
-            crate::system::sync_watch_gate(self);
+            self.watch_gate.set(self.any_watch());
         }
     }
 
@@ -562,14 +570,14 @@ mod tests {
         with_sys(|sys| {
             // No key → ignored.
             sys.swd.dhcsr_write(DH_C_DEBUGEN | DH_C_HALT);
-            assert!(!crate::system::debug_halted(), "keyless DHCSR write ignored");
+            assert!(!sys.debug_halted(), "keyless DHCSR write ignored");
             // Enable + halt with key → halted mirror set.
             sys.swd.dhcsr_write(DBGKEY | DH_C_DEBUGEN | DH_C_HALT);
-            assert!(crate::system::debug_halted(), "C_HALT halts");
+            assert!(sys.debug_halted(), "C_HALT halts");
             assert_ne!(sys.swd.dhcsr_read() & DH_S_HALT, 0, "S_HALT readback");
             // Resume clears C_HALT + mirror, keeps C_DEBUGEN.
             sys.swd.resume();
-            assert!(!crate::system::debug_halted(), "resume clears halt");
+            assert!(!sys.debug_halted(), "resume clears halt");
             assert_ne!(sys.swd.dhcsr_read() & DH_C_DEBUGEN, 0, "C_DEBUGEN sticky");
             assert_eq!(sys.swd.dhcsr_read() & DH_S_HALT, 0, "S_HALT cleared");
         });
@@ -614,14 +622,14 @@ mod tests {
         with_sys(|sys| {
             assert_eq!(sys.swd.add_watch(1, 0x2000_0100, 4), 0, "slot 0");
             assert_eq!(sys.swd.add_watch(3, 0x2000_0200, 1), 1, "slot 1");
-            assert!(crate::system::watch_on(), "WATCH_ON armed");
+            assert!(sys.watch_on(), "WATCH_ON armed");
             // Write watch ignores reads.
             sys.swd.check_watch(0x2000_0102, 1, false);
             assert!(sys.swd.take_trip().is_none(), "read does not trip write watch");
-            assert!(!crate::system::debug_halted(), "no halt without trip");
+            assert!(!sys.debug_halted(), "no halt without trip");
             // Overlapping write trips (byte 2 of a 4-byte watch).
             sys.swd.check_watch(0x2000_0102, 1, true);
-            assert!(crate::system::debug_halted(), "trip halts");
+            assert!(sys.debug_halted(), "trip halts");
             let t = sys.swd.take_trip().expect("trip latched");
             assert_eq!(t, (0x2000_0102, 1), "trip addr+dir");
             assert!(sys.swd.take_trip().is_none(), "trip one-shot");
@@ -634,7 +642,7 @@ mod tests {
             sys.swd.remove_watch(0);
             sys.swd.remove_watch(1);
             sys.swd.resume();
-            assert!(!crate::system::watch_on(), "WATCH_ON disarmed");
+            assert!(!sys.watch_on(), "WATCH_ON disarmed");
             assert_eq!(sys.swd.add_watch(0, 0x2000_0100, 4), -1, "kind 0 rejected");
         });
     }
@@ -672,7 +680,7 @@ mod tests {
         crate::init();
         let sys = crate::sys();
         // Guest: str r0,[r1] (0x6008) with r1 on watch, then b.n loop.
-        let mut mem = crate::cpu::mem::FlatMemory::new(0x1000, 0x10000);
+        let mut mem = crate::test_util::flat_memory(0x1000, 0x10000);
         mem.write16(0x2000_2000, 0x6008);
         mem.write16(0x2000_2002, 0xE7FE);
         let watch_at = 0x2000_0100u32;
@@ -683,7 +691,7 @@ mod tests {
         cpu.regs.r[1] = watch_at;
         let done = cpu.run(sys, &mut mem, 10);
         assert_eq!(done, 1, "run stops right after the tripping store");
-        assert!(crate::system::debug_halted(), "core halted");
+        assert!(sys.debug_halted(), "core halted");
         assert_eq!(mem.read32(watch_at), 0xDEAD_BEEF, "store still landed (halt-after)");
         let t = sys.swd.take_trip().expect("trip latched");
         assert_eq!(t, (watch_at, 1), "trip addr+dir");
@@ -703,12 +711,12 @@ mod tests {
         // Guest writes DHCSR (SCB+0xF0) through the peripheral bus, both
         // maps route it (STIR/ACTRL/IDCODE precedent — no bus window).
         sys.p.write(sys, 0xE000_EDF0, 4, 0xA05F_0000 | 3); // KEY + EN + HALT
-        assert!(crate::system::debug_halted(), "guest C_HALT halts");
-        let mut mem = crate::cpu::mem::FlatMemory::new(0x1000, 0x10000);
+        assert!(sys.debug_halted(), "guest C_HALT halts");
+        let mut mem = crate::test_util::flat_memory(0x1000, 0x10000);
         let mut cpu = crate::cpu::Cpu::new(0x2000_8000, 0x2000_2001);
         assert_eq!(cpu.run(sys, &mut mem, 100), 0, "halted run executes nothing");
         sys.swd.resume();
-        assert!(!crate::system::debug_halted(), "resume releases");
+        assert!(!sys.debug_halted(), "resume releases");
     }
 
     #[test]

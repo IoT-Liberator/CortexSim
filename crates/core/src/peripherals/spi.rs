@@ -23,6 +23,7 @@ pub struct Spi {
     pub i2spr: u32,
     wave_counter: u16,
     devices: Vec<SpiDeviceEntry>,
+    bosch: Option<Rc<RefCell<super::bosch::Bosch>>>,
     /// DMA channel: 0=none, 2/3=SPI1_RX/TX, 4/5=SPI2_RX/TX
     dma_channel_tx: u8,
     dma_channel_rx: u8,
@@ -60,6 +61,7 @@ impl Spi {
             Some(Box::new(Self {
                 name: name.to_string(),
                 devices,
+                bosch: (name == "SPI2").then(|| super::bosch::attach(gpio)),
                 txe: true,
                 // DMA channels: 1-7 = DMA1, 8-12 = DMA2 (offset by 8)
                 dma_channel_tx: match name {
@@ -121,6 +123,11 @@ impl Spi {
     }
 
     fn active_device(&self, sys: &System) -> Option<Rc<RefCell<dyn ExtDevice<(), u8>>>> {
+        if let Some(sensor) = &self.bosch {
+            if sensor.borrow().selected() {
+                return Some(sensor.clone());
+            }
+        }
         let mut gpio = sys.p.gpio.borrow_mut();
         for d in &self.devices {
             let selected = match d.cs {
@@ -139,6 +146,10 @@ impl Spi {
         let sample = if phase < 128 { phase } else { 255 - phase };
         let sample_16 = ((sample as u32) << 7) | (sample as u32);
         if idx & 1 != 0 { sample_16 } else { sample_16 ^ 0x8000 }
+    }
+
+    fn status(&self) -> u32 {
+        (u32::from(self.txe) << 1) | u32::from(self.rxne) | (u32::from(self.crcerr) << 4)
     }
 
     fn fire_interrupts(&mut self, sys: &System) {
@@ -176,6 +187,15 @@ fn spi_crc_update(mut crc: u32, bytes: &[u8], poly: u32, bits: u32) -> u32 {
 }
 
 impl Peripheral for Spi {
+    fn peek(&self, offset: u32) -> Option<u32> {
+        match offset {
+            0 => Some(self.cr1),
+            4 => Some(self.cr2),
+            8 if !self.is_i2s() => Some(self.status()),
+            _ => None,
+        }
+    }
+
     fn periph_remap(&self, sys: &System) -> Option<u32> {
         sys.p.afio_remap_status(&self.name)
     }
@@ -189,8 +209,7 @@ impl Peripheral for Spi {
                     self.i2s_sr_toggle = !self.i2s_sr_toggle;
                     if self.i2s_sr_toggle { 0b11 } else { 0 }
                 } else {
-                    let sr = (if self.txe { 2 } else { 0 }) | (if self.rxne { 1 } else { 0 })
-                        | (if self.crcerr { 1 << 4 } else { 0 });
+                    let sr = self.status();
                     self.fire_interrupts(sys);
                     sr
                 }
@@ -246,6 +265,11 @@ impl Peripheral for Spi {
                 } else {
                     self.txe = false;
                     let channel = self.spi_channel();
+                    let stamp = sys.effective_instruction_count();
+                    // A selected on-board Bosch owns MISO synchronously. A previous
+                    // host injection on SPI2 must not override its response at
+                    // DR read time, or the trace would disagree with the guest.
+                    let onboard = self.bosch.as_ref().is_some_and(|imu| imu.borrow().selected());
                     // JS-hosted slave: discard stale queued responses
                     // (writes the guest never read — hardware overwrites
                     // RXBUF unread) and break the batch so the facade
@@ -257,10 +281,10 @@ impl Peripheral for Spi {
                     // phases (SD CMD24 status byte read as 0xFF).
                     // 8-bit only (16-bit keeps the legacy latch path);
                     // channels never served by a host never break.
-                    let inject_pending = !self.is_16bits() && sys.spi_virtual_served(channel);
+                    let inject_pending = !onboard && !self.is_16bits() && sys.spi_virtual_served(channel);
                     if inject_pending {
                         sys.spi_clear_miso(channel);
-                        crate::system::request_i2c_start_break();
+                        sys.request_i2c_start_break();
                     }
                     self.rx_inject_pending = inject_pending;
                     let device = self.active_device(sys);
@@ -278,21 +302,22 @@ impl Peripheral for Spi {
                     };
                     if let Some(ref d) = device {
                         let mut d = d.borrow_mut();
-                        if self.is_16bits() {
-                            d.write(sys, (), (tx_word >> 8) as u8);
-                            let rb_hi = sys.spi_take_miso(channel).unwrap_or_else(|| d.read(sys, ()) as u8);
-                            self.rx_buffer = (rb_hi as u32) << 8;
-                            d.write(sys, (), tx_word as u8);
-                            let rb_lo = sys.spi_take_miso(channel).unwrap_or_else(|| d.read(sys, ()) as u8);
-                            self.rx_buffer |= rb_lo as u32;
+                        let mut exchange = |byte: u8| {
+                            d.write(sys, (), byte);
+                            if onboard {
+                                d.read(sys, ())
+                            } else {
+                                sys.spi_take_miso(channel).unwrap_or_else(|| d.read(sys, ()))
+                            }
+                        };
+                        self.rx_buffer = if self.is_16bits() {
+                            let [hi, lo] = (tx_word as u16).to_be_bytes();
+                            u16::from_be_bytes([exchange(hi), exchange(lo)]) as u32
                         } else {
-                            let v = tx_word as u8;
-                            d.write(sys, (), v);
-                            let rb = sys.spi_take_miso(channel).unwrap_or_else(|| d.read(sys, ()) as u8);
-                            self.rx_buffer = rb as u32;
-                        }
+                            exchange(tx_word as u8) as u32
+                        };
                     } else {
-                        self.rx_buffer = 0xFF;
+                        self.rx_buffer = if self.is_16bits() { 0xFFFF } else { 0xFF };
                     }
                     // CRC calculators (RM0008 §25.3.7): normal transfers
                     // feed TX then RX; the CRCNEXT transfer compares the
@@ -333,21 +358,18 @@ impl Peripheral for Spi {
                     if self.cr2 & 1 != 0 && self.dma_channel_rx != 0 {
                         sys.p.dma_request(sys, self.dma_channel_rx as u32);
                     }
-                    // Transaction-level event for virtual peripherals.
-                    let (tx_bytes, rx_bytes) = if self.is_16bits() {
-                        (vec![(value >> 8) as u8, value as u8],
-                         vec![(self.rx_buffer >> 8) as u8, self.rx_buffer as u8])
-                    } else {
-                        (vec![value as u8], vec![self.rx_buffer as u8])
+                    // One record per DR write, including dummy bytes and repeated
+                    // values. CRCNEXT transmits the CRC word, not the written value.
+                    let wire_bytes = |word: u32| {
+                        if self.is_16bits() { (word as u16).to_be_bytes().to_vec() }
+                        else { vec![word as u8] }
                     };
-                    // Stamp with the sub-batch effective count (same
-                    // domain as GPIO pin-event tcounts) so JS hosts can
-                    // replay CS/DC pin levels at transfer time — pin
-                    // publishes drain per batch, transfers per DR write,
-                    // and without stamps the model sees end-of-batch
-                    // DC/CS levels for every byte (command bytes read
-                    // as data on ILI9341-class displays).
-                    sys.push_event(crate::system::VmEvent::SpiTransfer { channel, tx: tx_bytes, rx: rx_bytes, stamp: crate::system::effective_instruction_count() });
+                    sys.push_event(crate::system::VmEvent::SpiTransfer {
+                        channel,
+                        tx: wire_bytes(tx_word),
+                        rx: wire_bytes(self.rx_buffer),
+                        stamp,
+                    });
                 }
             }
              0x0010 => self.crcpr = value,
@@ -357,5 +379,92 @@ impl Peripheral for Spi {
              0x0020 => self.i2spr = value & 0x3FF,
             _ => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod trace_tests {
+    use crate::peripherals::bosch;
+    use crate::system::{System, VmEvent};
+    use crate::test_util::with_sys;
+
+    const SPI2: u32 = 0x4000_3800;
+    const PB: u32 = 0x4001_0C00;
+
+    fn select(sys: &System, cr1: u32) {
+        bosch::enable(sys);
+        sys.p.write(sys, PB + 4, 4, 0x4443_4444);
+        sys.p.write(sys, PB + 0x10, 4, 1 << 12);
+        sys.p.write(sys, SPI2, 2, cr1);
+        sys.p.write(sys, PB + 0x14, 4, 1 << 12);
+    }
+
+    fn trace(sys: &System) -> Vec<(u8, Vec<u8>, Vec<u8>, u64)> {
+        sys.take_events().into_iter().filter_map(|event| match event {
+            VmEvent::SpiTransfer { channel, tx, rx, stamp } => Some((channel, tx, rx, stamp)),
+            _ => None,
+        }).collect()
+    }
+
+    #[test]
+    fn inspector_does_not_trigger_irq_or_consume_bosch_response() {
+        let _held = crate::test_util::lock();
+        crate::init();
+        let sys = crate::sys();
+        select(sys, 0x0344 | (1 << 11));
+        sys.p.write(sys, SPI2 + 4, 2, 1);
+        sys.p.write(sys, SPI2 + 12, 2, 0x8000);
+        sys.p.nvic.borrow_mut().clear_pending(36);
+        for _ in 0..3 {
+            assert_eq!(crate::periph_peek(SPI2), Some(0x0B44));
+            assert_eq!(crate::periph_peek(SPI2 + 4), Some(1));
+            assert_eq!(crate::periph_peek(SPI2 + 8).unwrap() & 1, 1);
+            assert_eq!(crate::periph_peek(SPI2 + 12), None);
+            assert!(!sys.p.nvic.borrow().is_pending(36));
+        }
+        assert_eq!(sys.p.read(sys, SPI2 + 12, 2), 0x00D1);
+        assert_eq!(trace(sys).len(), 1);
+    }
+
+    #[test]
+    fn spi2_bosch_burst_keeps_all_dummy_bytes_miso_and_sub_batch_time() {
+        with_sys(|sys| {
+            select(sys, 0x0344);
+            bosch::load_sample(sys, [0x1234, -2, 0], [0x5678, -4, 5]);
+            let tx = [0x8C, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+            let rx = [0, 0x34, 0x12, 0xFE, 0xFF, 0, 0, 0x78, 0x56, 0xFC, 0xFF, 5, 0];
+            let base = sys.instruction_count();
+            let mut observed = Vec::new();
+            for (i, &byte) in tx.iter().enumerate() {
+                sys.batch_progress_store(3 + 5 * i as u32);
+                sys.p.write(sys, SPI2 + 12, 2, byte as u32);
+                observed.push(sys.p.read(sys, SPI2 + 12, 2) as u8);
+            }
+            sys.batch_progress_store(0);
+            assert_eq!(observed, rx);
+            let records = trace(sys);
+            assert_eq!(records.len(), tx.len());
+            for (i, record) in records.into_iter().enumerate() {
+                assert_eq!(record, (2, vec![tx[i]], vec![rx[i]], base + 3 + 5 * i as u64));
+            }
+            assert!(trace(sys).is_empty());
+        });
+    }
+
+    #[test]
+    fn spi2_selected_bosch_owns_miso_and_records_the_shifted_crc() {
+        with_sys(|sys| {
+            select(sys, 0x0344 | (1 << 11));
+            sys.spi_inject_miso(2, &[0xA5, 0x55]);
+            sys.p.write(sys, SPI2 + 12, 2, 0x8000);
+            assert_eq!(sys.p.read(sys, SPI2 + 12, 2), 0x00D1);
+            sys.p.write(sys, SPI2, 2, 0x0344 | (1 << 12) | (1 << 13));
+            sys.p.write(sys, SPI2 + 12, 2, 0x42);
+            let records = trace(sys);
+            assert_eq!(records.len(), 2);
+            assert_eq!(records[0].1, [0x80, 0]);
+            assert_eq!(records[0].2, [0, 0xD1]);
+            assert_eq!(records[1].1, [0xFF]);
+        });
     }
 }

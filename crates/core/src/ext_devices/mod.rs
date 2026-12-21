@@ -1,3 +1,4 @@
+pub mod bq24773;
 pub mod spi_flash;
 pub mod i2c_eeprom;
 pub mod usart_probe;
@@ -151,6 +152,8 @@ pub trait ExtDevice<A, T> {
     fn read(&mut self, sys: &crate::system::System, addr: A) -> T;
     fn write(&mut self, sys: &crate::system::System, addr: A, v: T);
     fn reset(&mut self) {}
+    /// The device finishes shifting a polled I2C byte synchronously.
+    fn tx_complete(&self) -> bool { false }
     /// Called when the device's CS pin changes state (true = selected/CS low).
     fn cs_changed(&mut self, _sys: &crate::system::System, _selected: bool) {}
 }

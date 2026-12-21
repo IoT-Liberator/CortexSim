@@ -2,34 +2,35 @@
 //!
 //! Peripherals are registered with a `[start, end)` address range; accesses
 //! are routed with a binary search over the (sorted) slot list. New
-//! peripherals can be added at runtime from Rust (`Bus::register`) or from
-//! JS via `register_js_peripheral` (wasm export) — a `JsPeripheral` wrapping
-//! JS read/write callbacks.
+//! peripherals can be added at runtime with `Bus::register`.
 
 use std::cell::{RefCell, Cell};
 
-use wasm_bindgen::prelude::*;
 
 use crate::peripherals::{Peripheral, PeripheralSlot};
-use crate::system::System;
 
 /// Sorted registry of peripheral slots with tick bookkeeping.
-#[derive(Default)]
 pub struct Bus {
     slots: Vec<PeripheralSlot<RefCell<Box<dyn Peripheral>>>>,
     tick_indices: Vec<usize>,
-    /// Temporal-locality cache for `get()`: the last matched slot's
-    /// `[start, end)` range + index. WASM is single-threaded, so `Cell`
-    /// interior mutability is safe. Cleared on every `register()` so it can
-    /// never go stale when the bus is rebuilt (e.g. `register_js_peripheral`
-    /// after init). A hit only short-circuits when the address still falls in
-    /// the cached slot, so behavior is identical to the binary search.
-    last: Cell<Option<(u32, u32, usize)>>,
+    /// One candidate per hashed KiB page. Every hit checks the current
+    /// range, including after a registration reorders or replaces slots.
+    page_index: [Cell<usize>; 256],
+}
+
+impl Default for Bus {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl Bus {
     pub fn new() -> Self {
-        Bus { slots: Vec::new(), tick_indices: Vec::new(), last: Cell::new(None) }
+        Bus {
+            slots: Vec::new(),
+            tick_indices: Vec::new(),
+            page_index: [const { Cell::new(0) }; 256],
+        }
     }
 
     /// Register a peripheral covering `[start, end)`. Re-registering an
@@ -37,8 +38,6 @@ impl Bus {
     /// registration wins), so custom peripherals can shadow built-ins.
     pub fn register(&mut self, start: u32, end: u32, tick: bool, p: Box<dyn Peripheral>) {
         if start >= end {
-            // Empty range is nonsensical — skip it rather than aborting the WASM
-            // module (a bad registration should never crash the emulator).
             crate::console_warn(&format!(
                 "Bus::register ignored empty range 0x{:08x}-0x{:08x}", start, end));
             return;
@@ -49,7 +48,6 @@ impl Bus {
         self.slots.push(slot);
         self.slots.sort_by_key(|s| s.start);
         self.rebuild_tick_indices();
-        self.last.set(None);
     }
 
     /// Builder-time overlap check (used by the board constructors).
@@ -68,29 +66,28 @@ impl Bus {
             .collect();
     }
 
-    /// Binary search for the slot covering `addr`. A same-slot hit (same
-    /// address, or sequential accesses within one peripheral / FSMC bank)
-    /// returns the cached slot without re-searching.
+    /// A single last-hit cache thrashes between the DMA controllers,
+    /// RCC and SCB on every peripheral tick. Their page indices differ.
     #[inline(always)]
     pub fn get(&self, addr: u32) -> Option<&PeripheralSlot<RefCell<Box<dyn Peripheral>>>> {
-        if let Some((start, end, idx)) = self.last.get() {
-            if addr >= start && addr < end {
-                // idx is valid: slots only change via register(), which clears
-                // the cache. Coverage is already guaranteed by the range check.
-                return self.slots.get(idx);
+        let page = &self.page_index[((addr >> 10) & 255) as usize];
+        if let Some(slot) = self.slots.get(page.get()) {
+            if addr >= slot.start && addr < slot.end {
+                return Some(slot);
             }
         }
-        let index = self.slots.binary_search_by_key(&addr, |p| p.start)
-            .map_or_else(|e| e.checked_sub(1), |v| Some(v));
-        // Ranges are [start, end): an address exactly at `end` belongs to the
-        // next slot (or to a gap), never to this one.
-        let found = index.and_then(|i| self.slots.get(i).filter(|p| addr < p.end));
-        if let Some(s) = found {
-            if let Some(i) = index {
-                self.last.set(Some((s.start, s.end, i)));
-            }
+        self.lookup(addr, page)
+    }
+
+    #[inline(never)]
+    fn lookup(&self, addr: u32, page: &Cell<usize>) -> Option<&PeripheralSlot<RefCell<Box<dyn Peripheral>>>> {
+        let index = self.slots.partition_point(|p| p.start <= addr).checked_sub(1)?;
+        let slot = &self.slots[index];
+        if addr >= slot.end {
+            return None;
         }
-        found
+        page.set(index);
+        Some(slot)
     }
 
     pub fn iter(&self) -> impl Iterator<Item = &PeripheralSlot<RefCell<Box<dyn Peripheral>>>> {
@@ -117,6 +114,7 @@ impl Bus {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::system::System;
 
     struct Dummy;
     impl Peripheral for Dummy {
@@ -155,57 +153,26 @@ mod tests {
     }
 
     #[test]
+    fn page_collisions_and_replacements_preserve_exact_ranges() {
+        let mut bus = bus_with(&[(0x1000, 0x1010), (0x1020, 0x1030), (0x41000, 0x41400)]);
+        for addr in [0x1001, 0x1022, 0x41001, 0x1000] {
+            let slot = bus.get(addr).unwrap();
+            assert!(slot.start <= addr && addr < slot.end);
+        }
+        assert!(bus.get(0x1010).is_none());
+        bus.register(0x0800, 0x0900, false, Box::new(Dummy));
+        assert_eq!(bus.get(0x1001).unwrap().start, 0x1000);
+        bus.register(0x1008, 0x1040, false, Box::new(Dummy));
+        assert!(bus.get(0x1001).is_none());
+        assert_eq!(bus.get(0x1022).unwrap().start, 0x1008);
+    }
+
+    #[test]
     fn last_registration_wins_on_overlap() {
         let mut bus = bus_with(&[(0x4000_0000, 0x4000_0400)]);
         bus.register(0x4000_0200, 0x4000_0600, false, Box::new(Dummy));
         assert_eq!(bus.len(), 1);
         assert_eq!(bus.get(0x4000_0300).map(|s| s.start), Some(0x4000_0200));
         assert!(bus.get(0x4000_0100).is_none());
-    }
-}
-
-/// A peripheral implemented entirely in JS (read/write callbacks, called with
-/// the absolute address and access width) — Wokwi-style custom chips.
-pub struct JsPeripheral {
-    base: u32,
-    read: js_sys::Function,
-    write: js_sys::Function,
-}
-
-impl JsPeripheral {
-    pub fn new(base: u32, read: js_sys::Function, write: js_sys::Function) -> Self {
-        JsPeripheral { base, read, write }
-    }
-
-    fn call_read(&self, offset: u32, size: u8) -> u32 {
-        let addr = self.base + offset;
-        let v = self.read
-            .call2(&JsValue::NULL, &JsValue::from(addr), &JsValue::from(size))
-            .unwrap_or_else(|_| JsValue::from(0));
-        v.as_f64().unwrap_or(0.0) as u32
-    }
-
-    fn call_write(&self, offset: u32, value: u32, size: u8) {
-        let addr = self.base + offset;
-        let _ = self.write
-            .call3(&JsValue::NULL, &JsValue::from(addr), &JsValue::from(value), &JsValue::from(size));
-    }
-}
-
-impl Peripheral for JsPeripheral {
-    fn read(&mut self, _sys: &System, offset: u32) -> u32 {
-        self.call_read(offset, 4)
-    }
-
-    fn write(&mut self, _sys: &System, offset: u32, value: u32) {
-        self.call_write(offset, value, 4);
-    }
-
-    fn read_sized(&mut self, _sys: &System, offset: u32, size: u8) -> u32 {
-        self.call_read(offset, size)
-    }
-
-    fn write_sized(&mut self, _sys: &System, offset: u32, size: u8, value: u32) {
-        self.call_write(offset, value, size);
     }
 }

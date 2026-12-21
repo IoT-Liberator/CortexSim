@@ -1,6 +1,6 @@
 //! Decoder census: execute every 16-bit opcode (and a structured sample of
 //! the 32-bit space) in a sterile CPU and record defined-vs-fault. The dump
-//! (`/tmp/census16_ours.json`, `/tmp/census32_ours.json`) is diffed against
+//! (optional S50_CENSUS_DIR output) is diffed against
 //! Capstone (M-class Thumb) by `tests/census_16.py` — any encoding Capstone
 //! accepts but we fault on is a decoder gap; anything we execute but
 //! Capstone rejects is an over-accept. Known-trapping encodings (SVC/BKPT/UDF)
@@ -37,7 +37,7 @@ fn sterile_cpu() -> Cpu {
 /// LDR-PC, TBB/TBH, literal loads) land on Thumb addresses and succeed, so
 /// a fault means the DECODER rejected the encoding — not a bad target.
 fn sterile_mem() -> FlatMemory {
-    let mut mem = FlatMemory::new(0x100, 0x100);
+    let mut mem = crate::test_util::flat_memory(0x100, 0x100);
     mem.load(&[0x01; 0x100], 0x0800_0000);
     mem.load(&[0x01; 0x100], 0x2000_0000);
     mem
@@ -75,7 +75,10 @@ fn census_dump_16() {
             _ => '2',
         });
     }
-    std::fs::write("/tmp/census16_ours.json", out).unwrap();
+    assert_eq!(out.len(), 65536);
+    if let Some(dir) = std::env::var_os("S50_CENSUS_DIR") {
+        std::fs::write(std::path::PathBuf::from(dir).join("census16_ours.json"),out).unwrap();
+    }
 }
 
 /// Structured 32-bit sample: every legal first halfword x 256 evenly
@@ -100,5 +103,8 @@ fn census_dump_32() {
         out.push('\n');
         first += 1;
     }
-    std::fs::write("/tmp/census32_ours.json", out).unwrap();
+    assert_eq!(out.len(), 0x1800 * 257);
+    if let Some(dir) = std::env::var_os("S50_CENSUS_DIR") {
+        std::fs::write(std::path::PathBuf::from(dir).join("census32_ours.json"),out).unwrap();
+    }
 }

@@ -1,6 +1,4 @@
-use crate::native;
-use crate::system::{System, VmEvent, get_uart_output};
-use std::sync::Mutex;
+use crate::system::{System, VmEvent};
 
 /// STM32 system-memory bootloader responder (AN3155 USART protocol shape)
 /// for the F103 (USART1, no wire needed).
@@ -53,7 +51,7 @@ enum Op {
     EraseList,
 }
 
-struct State {
+pub(crate) struct State {
     enabled: bool,
     phase: Phase,
     buf: Vec<u8>,
@@ -68,17 +66,9 @@ impl Default for State {
     }
 }
 
-static STATE: Mutex<State> = Mutex::new(State {
-    enabled: false,
-    phase: Phase::Autobaud,
-    buf: Vec::new(),
-    stash: [0; 4],
-    go_addr: None,
-});
-
 /// Enable/disable the bootloader responder (claims USART1 RX while on).
-pub fn set_enabled(on: bool) {
-    let mut st = STATE.lock().unwrap();
+pub fn set_enabled(sys: &System, on: bool) {
+    let mut st = sys.bootloader.borrow_mut();
     st.enabled = on;
     st.phase = Phase::Autobaud;
     st.buf.clear();
@@ -87,24 +77,23 @@ pub fn set_enabled(on: bool) {
     }
 }
 
-pub fn is_enabled() -> bool {
-    STATE.lock().unwrap().enabled
+pub fn is_enabled(sys: &System) -> bool {
+    sys.bootloader.borrow_mut().enabled
 }
 
 /// Last GO target address, if the host issued GO since enable.
-pub fn go_addr() -> Option<u32> {
-    STATE.lock().unwrap().go_addr
+pub fn go_addr(sys: &System) -> Option<u32> {
+    sys.bootloader.borrow_mut().go_addr
 }
 
-/// Reset session state (called from init paths alongside the other
-/// peripheral resets so a re-init never inherits a session).
-pub fn reset() {
-    let mut st = STATE.lock().unwrap();
-    *st = State::default();
+/// Reset session state (a rebuilt system starts with a fresh one anyway).
+pub fn reset(sys: &System) {
+    *sys.bootloader.borrow_mut() = State::default();
 }
 
 fn tx(sys: &System, bytes: &[u8]) {
-    if let Ok(mut out) = get_uart_output().lock() {
+    {
+        let mut out = sys.uart_output.borrow_mut();
         for &b in bytes {
             out.push(b as char);
         }
@@ -122,17 +111,17 @@ fn nack(sys: &System) {
     tx(sys, &[NACK]);
 }
 
-fn mem_ranges() -> Option<((u32, u32), (u32, u32))> {
-    native::mem_ranges()
+fn mem_ranges(sys: &System) -> Option<((u32, u32), (u32, u32))> {
+    sys.mem_ranges.get()
 }
 
 /// Address range valid for READ/WRITE/GO/ERASE (flash image or RAM).
-fn valid_span(addr: u32, len: usize) -> bool {
+fn valid_span(sys: &System, addr: u32, len: usize) -> bool {
     let end = match addr.checked_add(len as u32) {
         Some(e) => e,
         None => return false,
     };
-    match mem_ranges() {
+    match mem_ranges(sys) {
         Some(((fb, fl), (rb, rl))) => {
             (addr >= fb && end <= fb + fl) || (addr >= rb && end <= rb + rl)
         }
@@ -151,11 +140,11 @@ fn be_u32(b: &[u8]) -> u32 {
 /// Feed one USART1 RX byte into the responder. Always consumes the byte
 /// (returns true) while enabled.
 pub fn rx_byte(sys: &System, byte: u8) {
-    let phase = STATE.lock().unwrap().phase;
+    let phase = sys.bootloader.borrow_mut().phase;
     match phase {
         Phase::Autobaud => {
             if byte == 0x7F {
-                let mut st = STATE.lock().unwrap();
+                let mut st = sys.bootloader.borrow_mut();
                 st.phase = Phase::Command;
                 st.buf.clear();
                 drop(st);
@@ -166,7 +155,7 @@ pub fn rx_byte(sys: &System, byte: u8) {
         }
         Phase::Command => {
             let frame = {
-                let mut st = STATE.lock().unwrap();
+                let mut st = sys.bootloader.borrow_mut();
                 st.buf.push(byte);
                 if st.buf.len() < 2 {
                     return;
@@ -199,13 +188,13 @@ pub fn rx_byte(sys: &System, byte: u8) {
                         0x21 => Op::GoAddr,
                         _ => Op::WriteAddr,
                     };
-                    let mut st = STATE.lock().unwrap();
+                    let mut st = sys.bootloader.borrow_mut();
                     st.phase = Phase::Collect { need: 5, then: op };
                     st.buf.clear();
                 }
                 0x43 => {
                     ack(sys);
-                    let mut st = STATE.lock().unwrap();
+                    let mut st = sys.bootloader.borrow_mut();
                     st.phase = Phase::Collect { need: 1, then: Op::EraseList };
                     st.buf.clear();
                 }
@@ -214,7 +203,7 @@ pub fn rx_byte(sys: &System, byte: u8) {
         }
         Phase::Collect { need, then } => {
             let frame = {
-                let mut st = STATE.lock().unwrap();
+                let mut st = sys.bootloader.borrow_mut();
                 st.buf.push(byte);
                 // Variable-length frames derive their total from the count
                 // byte: [N][N+1 payload bytes][chk] = N+3.
@@ -244,19 +233,19 @@ fn run_frame(sys: &System, op: Op, buf: &[u8]) {
                 return;
             }
             let addr = be_u32(buf);
-            if !valid_span(addr, 1) {
+            if !valid_span(sys, addr, 1) {
                 nack(sys);
                 return;
             }
             ack(sys);
-            let mut st = STATE.lock().unwrap();
+            let mut st = sys.bootloader.borrow_mut();
             st.phase = Phase::Collect { need: 2, then: Op::ReadLen };
             st.buf.clear();
             st.stash.copy_from_slice(&buf[..4]); // stash address
         }
         Op::ReadLen => {
             let addr = {
-                let st = STATE.lock().unwrap();
+                let st = sys.bootloader.borrow_mut();
                 be_u32(&st.stash)
             };
             if buf.len() != 2 || buf[1] != !buf[0] {
@@ -264,12 +253,12 @@ fn run_frame(sys: &System, op: Op, buf: &[u8]) {
                 return;
             }
             let n = buf[0] as usize + 1;
-            if n > MAX_XFER || !valid_span(addr, n) {
+            if n > MAX_XFER || !valid_span(sys, addr, n) {
                 nack(sys);
                 return;
             }
             ack(sys);
-            let data = native::rustcpu_mem_read(addr, n as u32);
+            let data = guest_read(sys, addr, n as u32);
             tx(sys, &data);
         }
         Op::GoAddr => {
@@ -278,11 +267,11 @@ fn run_frame(sys: &System, op: Op, buf: &[u8]) {
                 return;
             }
             let addr = be_u32(buf);
-            if !valid_span(addr, 4) {
+            if !valid_span(sys, addr, 4) {
                 nack(sys);
                 return;
             }
-            STATE.lock().unwrap().go_addr = Some(addr);
+            sys.bootloader.borrow_mut().go_addr = Some(addr);
             ack(sys);
         }
         Op::WriteAddr => {
@@ -292,19 +281,19 @@ fn run_frame(sys: &System, op: Op, buf: &[u8]) {
             }
             let addr = be_u32(buf);
             // Accept now; the data frame re-validates the full span.
-            if !valid_span(addr, 1) {
+            if !valid_span(sys, addr, 1) {
                 nack(sys);
                 return;
             }
             ack(sys);
-            let mut st = STATE.lock().unwrap();
+            let mut st = sys.bootloader.borrow_mut();
             st.phase = Phase::Collect { need: 1, then: Op::WriteData };
             st.buf.clear();
             st.stash.copy_from_slice(&buf[..4]); // stash address
         }
         Op::WriteData => {
             let addr = {
-                let st = STATE.lock().unwrap();
+                let st = sys.bootloader.borrow_mut();
                 be_u32(&st.stash)
             };
             // Frame: [N][d0..dN][chk = XOR(N, data...)], N+1 data bytes.
@@ -321,12 +310,12 @@ fn run_frame(sys: &System, op: Op, buf: &[u8]) {
                 nack(sys);
                 return;
             }
-            if !valid_span(addr, n) {
+            if !valid_span(sys, addr, n) {
                 nack(sys);
                 return;
             }
             ack(sys);
-            native::rustcpu_mem_write_raw(addr, &buf[1..n + 1]);
+            guest_write(sys, addr, &buf[1..n + 1]);
         }
         Op::EraseList => {
             // Frame: [N][c0..cN][chk = XOR(N, codes)]. N==0xFF with a
@@ -341,7 +330,7 @@ fn run_frame(sys: &System, op: Op, buf: &[u8]) {
                 nack(sys);
                 return;
             }
-            let ranges = match mem_ranges() {
+            let ranges = match mem_ranges(sys) {
                 Some(r) => r,
                 None => {
                     nack(sys);
@@ -350,17 +339,30 @@ fn run_frame(sys: &System, op: Op, buf: &[u8]) {
             };
             let (fb, fl) = ranges.0;
             if n == 0xFF && codes == [0xFF] {
-                native::rustcpu_mem_write_raw(fb, &vec![0xFF; fl as usize]);
+                guest_write(sys, fb, &vec![0xFF; fl as usize]);
             } else {
                 for &c in codes {
                     let base = fb + (c as u32) * PAGE_SIZE as u32;
                     if base >= fb && base < fb + fl {
                         let len = ((fb + fl - base) as usize).min(PAGE_SIZE);
-                        native::rustcpu_mem_write_raw(base, &vec![0xFF; len]);
+                        guest_write(sys, base, &vec![0xFF; len]);
                     }
                 }
             }
             ack(sys);
         }
     }
+}
+
+/// Raw guest-memory access, as the debugger-style native calls did. The
+/// memory is lent by the host call that fed this responder its byte.
+fn guest_read(sys: &System, addr: u32, len: u32) -> Vec<u8> {
+    use crate::cpu::mem::Memory;
+    sys.guest_memory(|mem| (0..len).map(|k| mem.read8_raw(addr.wrapping_add(k))).collect())
+        .expect("the bootloader responder needs the native backend")
+}
+
+fn guest_write(sys: &System, addr: u32, data: &[u8]) {
+    sys.guest_memory(|mem| mem.load(data, addr))
+        .expect("the bootloader responder needs the native backend");
 }

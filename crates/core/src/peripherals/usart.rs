@@ -1,4 +1,4 @@
-use crate::system::{System, get_uart_output, instruction_count};
+use crate::system::System;
 use crate::ext_devices::ExtDevices;
 use super::Peripheral;
 
@@ -33,7 +33,7 @@ pub struct Usart {
     /// the next guest DR read (which then clears ORE). Without this the ORE
     /// bit was sticky forever and HAL's error path dropped every later byte.
     sr_read_armed: bool,
-    /// DMA channel: 0=none, 4/5=USART1_TX/RX, 6/7=USART2_TX/RX
+    /// DMA channel: 0=none, 4/5=USART1_TX/RX, 7/6=USART2_TX/RX
     dma_channel_tx: u8,
     dma_channel_rx: u8,
 }
@@ -41,10 +41,10 @@ pub struct Usart {
 impl Usart {
     pub fn new(name: &str, _ext: &ExtDevices) -> Option<Box<dyn Peripheral>> {
         usart_irq(name).map(|irq| {
-            // DMA channels: 1-7 = DMA1, 8-12 = DMA2 (offset by 8)
+            // DMA channels: 1-7 = DMA1, 9-13 = DMA2 (offset by 8)
             let (tx_ch, rx_ch) = match name {
                 "USART1" => (4, 5),
-                "USART2" => (6, 7),
+                "USART2" => (7, 6),
                 "USART3" => (2, 3),  // DMA1 ch2=TX, ch3=RX
                 "UART4" => (11, 12), // DMA2 ch3=TX(11), ch4=RX(12)
                 "UART5" => (12, 13), // DMA2 ch4=TX(12), ch5=RX(13)
@@ -72,13 +72,13 @@ impl Usart {
         if b == 0 { 6250 } else { (b * 10).max(1000) }
     }
 
-    fn txe_ready(&self) -> bool {
-        self.txe_clear_until == 0 || instruction_count() >= self.txe_clear_until
+    fn txe_ready(&self, sys: &System) -> bool {
+        self.txe_clear_until == 0 || sys.instruction_count() >= self.txe_clear_until
     }
 
-    fn refresh_txe(&mut self) {
-        if self.sr & 0x80 == 0 && self.txe_ready() {
-            self.sr |= 0x80;
+    fn refresh_txe(&mut self, sys: &System) {
+        if self.sr & 0x80 == 0 && self.txe_ready(sys) {
+            self.sr |= 0xC0; // TXE and TC for the completed frame
         }
     }
 
@@ -116,18 +116,17 @@ impl Usart {
             self.sr |= 1 << 3; // ORE on overflow (same as rx_push)
         }
         self.sr |= 1 << 5; // RXNE
-        self.sr |= 0x40; // TC stays set
         self.update_interrupt(sys);
     }
 
-    fn read_sr(&mut self) -> u32 {
-        self.refresh_txe();
+    fn read_sr(&mut self, sys: &System) -> u32 {
+        self.refresh_txe(sys);
         self.sr_read_armed = true;
         self.sr
     }
 
     fn read_dr(&mut self, sys: &System) -> u32 {
-        self.refresh_txe();
+        self.refresh_txe(sys);
         let dr = if self.is_loopback() {
             // HDSEL: RX pin disconnected, DR reflects the looped TX byte;
             // external bytes stay queued for later.
@@ -148,7 +147,6 @@ impl Usart {
         self.sr_read_armed = false;
         // LBD (break received) and FE (framing error) clear on DR read.
         self.sr &= !((1 << 8) | (1 << 1));
-        self.sr |= 0x40; // TC stays set
         self.update_interrupt(sys);
         dr
     }
@@ -163,18 +161,48 @@ impl Usart {
     }
 
     fn rx_push(&mut self, byte: u8, sys: &System) {
-        self.refresh_txe();
+        self.refresh_txe(sys);
         if self.rx_buf.len() < 16 {
             self.rx_buf.push(byte);
             self.sr |= 1 << 5; // RXNE
         } else {
             self.sr |= 1 << 3; // ORE
         }
-        self.sr |= 0x40; // TC stays set
+        self.rx_dma(sys);
         self.update_interrupt(sys);
-        // DMA request when DMAR (CR3 bit 6) is set
-        if self.cr3 & (1 << 6) != 0 && self.dma_channel_rx != 0 {
-            sys.p.dma_request(sys, self.dma_channel_rx as u32);
+    }
+
+    fn data_address(&self) -> u32 {
+        match self.usart_num() {
+            1 => 0x4001_3804,
+            2 => 0x4000_4404,
+            3 => 0x4000_4804,
+            4 => 0x4000_4C04,
+            5 => 0x4000_5004,
+            _ => 0,
+        }
+    }
+
+    fn rx_dma(&mut self, sys: &System) {
+        const UE_RE: u32 = (1 << 13) | (1 << 2);
+        if self.cr1 & UE_RE != UE_RE || self.cr3 & (1 << 6) == 0 || self.is_loopback() {
+            return;
+        }
+        while let Some(&byte) = self.rx_buf.first() {
+            let request = super::dma::Request::Sample { dr: self.data_address(), value: byte as u32 };
+            if !sys.p.route_dma(sys, self.dma_channel_rx as u32, request) {
+                break;
+            }
+            // Consume only an accepted byte. Avoid borrowing our own slot via the bus.
+            self.read_dr(sys);
+        }
+    }
+
+    fn tx_dma(&self, sys: &System) {
+        const UE_TE: u32 = (1 << 13) | (1 << 3);
+        if self.cr1 & UE_TE == UE_TE && self.cr3 & (1 << 7) != 0 && self.sr & 0x80 != 0 {
+            let request = super::dma::Request::TxReady { dr: self.data_address() };
+            sys.p.route_dma(sys, self.dma_channel_tx as u32, request);
         }
     }
 
@@ -189,31 +217,43 @@ impl Usart {
     fn write_dr(&mut self, value: u32, sys: &System) {
         let ch = (value & 0xFF) as u8;
         self.tx_data.push(ch);
-        get_uart_output().lock().unwrap().push(ch as char);
+        sys.uart_output.borrow_mut().push(ch as char);
         sys.push_event(crate::system::VmEvent::UartTx { usart: self.usart_num(), byte: ch });
-        self.sr |= 0x40; // TC stays set
         if self.is_loopback() {
             self.sr |= 0x80; // TXE: loopback echoes instantly
             self.dr = ch as u32;
             self.sr |= 1 << 5; // RXNE: receive the looped byte
             self.update_interrupt(sys);
         } else {
-            // TXE re-asserts immediately: polling firmware (HAL blocking
-            // transmit) drains at instruction rate. The interrupt path is
-            // still spaced by byte_time via update_interrupt()'s txe_ready()
-            // gate, so ISR-driven transmitters cannot re-pend every batch.
-            self.sr |= 0x80;
-            self.txe_clear_until = instruction_count() + self.byte_time();
+            if self.cr3 & (1 << 7) != 0 {
+                // A DMA write occupies one frame. Only the next TXE requests
+                // another byte, so a circular channel cannot recurse on DR.
+                self.sr &= !0xC0;
+                let (_, hclk, pclk1, pclk2) = sys.p.rcc_clocks();
+                let pclk = if self.usart_num() == 1 { pclk2 } else { pclk1 };
+                let ratio = (hclk / pclk.max(1)).max(1) as u64;
+                let frame = if self.brr == 0 { self.byte_time() } else { self.brr as u64 * 10 * ratio };
+                self.txe_clear_until = sys.instruction_count() + frame;
+            } else {
+                self.sr |= 0xC0;
+            }
             self.update_interrupt(sys);
-        }
-        // DMA request when DMAT (CR3 bit 7) is set
-        if self.cr3 & (1 << 7) != 0 && self.dma_channel_tx != 0 {
-            sys.p.dma_request(sys, self.dma_channel_tx as u32);
         }
     }
 }
 
 impl Peripheral for Usart {
+    fn peek(&self, offset: u32) -> Option<u32> {
+        match offset {
+            0 => Some(self.sr),
+            8 => Some(self.brr),
+            12 => Some(self.cr1),
+            16 => Some(self.cr2),
+            20 => Some(self.cr3),
+            _ => None,
+        }
+    }
+
     fn rebase_clock(&mut self, _sys: &System, now: u64) {
         // A TX byte "in flight" (TXE held clear until its byte-time
         // elapses) must not outlive the reset: re-anchor the deadline to
@@ -224,9 +264,9 @@ impl Peripheral for Usart {
     }
 
     fn tick(&mut self, sys: &System) {
-        if self.sr & 0x80 == 0 && self.txe_ready() {
-            self.sr |= 0x80;
-        }
+        self.refresh_txe(sys);
+        self.rx_dma(sys);
+        self.tx_dma(sys);
         // A transmitted break occupies one batch, then SBK self-clears.
         if self.cr1 & 1 != 0 {
             self.cr1 &= !1;
@@ -241,7 +281,7 @@ impl Peripheral for Usart {
     fn read(&mut self, sys: &System, offset: u32) -> u32 {
         match offset {
             0x00 => {
-                let v = self.read_sr();
+                let v = self.read_sr(sys);
                 log::debug!("USART read SR={:#x}", v);
                 v
             }
@@ -259,7 +299,7 @@ impl Peripheral for Usart {
         match offset {
             0x00 => {} // SR writes only clear some bits via read
             0x04 => self.write_dr(value, sys),
-            0x08 => self.brr = value,
+            0x08 => self.brr = value & 0xFFFF,
             0x0C => {
                 // SBK (bit 0) rising edge: transmit a break (13 low bits).
                 // The break occupies one batch (cleared in tick); TC asserts
@@ -293,5 +333,47 @@ impl Peripheral for Usart {
 
     fn rx_pending(&self) -> u32 {
         self.rx_buf.len() as u32
+    }
+}
+
+#[cfg(test)]
+mod trace_tests {
+    use crate::system::VmEvent;
+    use crate::test_util::with_sys;
+
+    #[test]
+    fn inspector_does_not_arm_overrun_clear_or_consume_rx() {
+        let _held = crate::test_util::lock();
+        crate::init();
+        for port in [0x4001_3800, 0x4000_4400] {
+            for byte in 0..17 { assert!(crate::uart_rx_byte(port, byte)); }
+            for _ in 0..3 {
+                assert_ne!(crate::periph_peek(port).unwrap() & 8, 0);
+                assert_eq!(crate::periph_peek(port + 4), None);
+                assert_eq!(crate::uart_rx_pending(port), 16);
+            }
+            assert_eq!(crate::periph_read(port + 4, 2), 0);
+            assert_ne!(crate::periph_read(port, 2) & 8, 0);
+            assert_eq!(crate::periph_read(port + 4, 2), 1);
+            assert_eq!(crate::periph_peek(port).unwrap() & 8, 0);
+        }
+        assert_eq!(crate::periph_peek(0), None);
+    }
+
+    #[test]
+    fn uart_events_keep_raw_binary_bytes_and_interleaved_ports() {
+        with_sys(|sys| {
+            let expected = [(1, 0x41), (2, 0xFF), (2, 0), (1, 0x41), (2, 0x80)];
+            for (port, byte) in expected {
+                let dr = if port == 1 { 0x4001_3804 } else { 0x4000_4404 };
+                sys.p.write(sys, dr, 2, byte as u32);
+            }
+            let tx: Vec<_> = sys.take_events().into_iter().filter_map(|event| match event {
+                VmEvent::UartTx { usart, byte } => Some((usart, byte)),
+                _ => None,
+            }).collect();
+            assert_eq!(tx, expected);
+            assert!(sys.take_events().is_empty());
+        });
     }
 }

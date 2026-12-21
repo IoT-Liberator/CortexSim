@@ -1,6 +1,7 @@
 pub mod rcc;
 pub mod bootloader;
 pub mod spi;
+pub mod bosch;
 pub mod usart;
 pub mod systick;
 pub mod gpio;
@@ -34,12 +35,14 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use crate::system::System;
 use crate::ext_devices::ExtDevices;
-use crate::bus::{Bus, JsPeripheral};
+use crate::bus::Bus;
 use fsmc::Fsmc;
 use gpio::GpioPorts;
 use svd_parser::svd::{MaybeArray, PeripheralInfo};
 
 pub trait Peripheral {
+    /// Debug observation only. Unknown and destructive registers (DR) are absent.
+    fn peek(&self, _offset: u32) -> Option<u32> { None }
     fn read(&mut self, sys: &System, offset: u32) -> u32;
     fn write(&mut self, sys: &System, offset: u32, value: u32);
     fn tick(&mut self, _sys: &System) {}
@@ -121,7 +124,10 @@ pub trait Peripheral {
     }
     /// Virtual-device attach/detach on the OTG_FS host port (PCSTS follows,
     /// edges raise PCDET + HPRTINT). Default: unhandled (false).
-    fn otg_host_attach(&mut self, _sys: &System, _present: bool) -> bool { false }    /// Host-side I2C slave transactions (this peripheral addressed as slave).
+    fn otg_host_attach(&mut self, _sys: &System, _present: bool) -> bool { false }
+    fn rtc_clock(&mut self, _rate: Option<(u32, u32)>) {}
+    fn i2c_device(&mut self, _address: u8, _device: Option<crate::ext_devices::I2cDeviceEntry>) {}
+    /// Host-side I2C slave transactions (this peripheral addressed as slave).
     /// Defaults: unhandled (NACK / no data).
     fn i2c_slave_start(&mut self, _sys: &System, _addr: u16, _is_read: bool) -> bool { false }    fn i2c_slave_write(&mut self, _sys: &System, _byte: u8) -> bool { false }
     fn i2c_slave_read(&mut self, _sys: &System) -> Option<u8> { None }
@@ -157,7 +163,8 @@ pub trait Peripheral {
     fn pwm_duty(&self, _channel: u32) -> Option<u32> { None }
     /// Peripheral DMA request (e.g. ADC end-of-conversion): triggers a configured
     /// DMA channel transfer if it is enabled.
-    fn dma_request(&mut self, _sys: &System, _channel: u32) {}
+    fn dma_request(&mut self, _sys: &System, _index: usize, _request: dma::Request) -> bool { false }
+    fn dma_completed(&mut self, _sys: &System, _index: usize, _success: bool) {}
     /// ADC external trigger from a timer source: (timer base, channel index,
     /// 4 = TRGO update). ADC checks its own EXTSEL configuration.
     fn adc_timer_trigger(&mut self, _sys: &System, _tim_base: u32, _ch: u8) {}
@@ -170,6 +177,7 @@ pub trait Peripheral {
     fn adc_dual_slave_complete(&mut self, _sys: &System) {}
     /// HSE clock failure injection (CSS path): true when CSS fired.
     fn rcc_fail_hse(&mut self, _sys: &System) -> bool { false }
+    fn rcc_reset_flags(&mut self, _flags: u32) {}
     /// Set the modeled supply voltage in mV (PVD entry point). Returns the
     /// new PVDO level; only PWR implements meaningfully.
     fn pwr_set_supply(&mut self, _sys: &System, _mv: u32) -> bool { false }
@@ -457,7 +465,7 @@ impl Peripherals {
             (0x4001_1800, "GPIOE"),
             (0x4001_2400, "ADC1"), (0x4001_2800, "ADC2"),
             (0x4001_2C00, "TIM1"),
-            (0x4001_3000, "SPI1"),
+            (0x4001_3000, "SPI1"), (0x4001_3400, "TIM8"),
             (0x4001_3800, "USART1"), (0x4001_3C00, "ADC3"),
             (0x4001_8000, "SDIO"),
             (0x4002_0000, "DMA1"), (0x4002_0400, "DMA2"),
@@ -509,16 +517,6 @@ impl Peripherals {
             mosi: mosi.to_string(),
         };
         sw_spi::SoftwareSpi::register(config, &mut self.gpio.borrow_mut(), ext_devices);
-    }
-
-    /// Register a peripheral implemented in JS (read/write callbacks receive
-    /// the absolute address + access width). Last registration wins on
-    /// overlap, so custom peripherals can shadow built-ins.
-    pub fn register_js(&self, base: u32, size: u32, read: js_sys::Function, write: js_sys::Function) {
-        self.bus.borrow_mut().register(
-            base, base + size, false,
-            Box::new(JsPeripheral::new(base, read, write)),
-        );
     }
 
     #[inline(always)]
@@ -589,6 +587,7 @@ impl Peripherals {
             0x4001_3C00 => (apb2enr & (1 << 15)) != 0,
             0x4001_2C00 => (apb2enr & (1 << 11)) != 0,
             0x4001_3000 => (apb2enr & (1 << 12)) != 0,
+            0x4001_3400 => (apb2enr & (1 << 13)) != 0,
             0x4001_3800 => (apb2enr & (1 << 14)) != 0,
             0x4001_8000 => (ahbenr & (1 << 10)) != 0, // SDIOEN
             0x4000_0000 => (apb1enr & 1) != 0,
@@ -626,7 +625,7 @@ impl Peripherals {
     }
 
     /// Rebase every instruction-delta clock in the model to `now`
-    /// (INSTRUCTION_COUNT): call after the global count jumps (NRST reset
+    /// (the instruction count): call after the global count jumps (NRST reset
     /// zeroes it) so no peripheral sees a wrapped/huge delta and tries to
     /// "catch up" thousands of ticks at once. NRST-shaped: free (no guest
     /// state changes — CEN/CNT/SR untouched, only the delta bases move).
@@ -752,7 +751,7 @@ impl Peripherals {
             return self.actrl.get();
         }
         if addr == Self::DBG_IDCODE_ADDR {
-            return crate::dbg_idcode();
+            return sys.dbg_idcode.get();
         }
         if (Self::UID_ADDR..Self::UID_ADDR + 12).contains(&addr) && addr % 4 == 0 {
             return Self::UID_WORDS[((addr - Self::UID_ADDR) / 4) as usize];
@@ -793,8 +792,8 @@ impl Peripherals {
             && addr < 0xE000_0000
             && !(0x4200_0000..0x4400_0000).contains(&addr)
         {
-            if crate::native::write_tap_enabled() {
-                crate::native::record_write(addr, size, value);
+            if sys.write_tap.get() {
+                sys.record_write(addr, size, value);
             }
             // Word-write fast lane (mirror of the read lane): an aligned
             // 32-bit register write to a plain-write slot is one virtual
@@ -842,8 +841,8 @@ impl Peripherals {
         // Bus tap feeding onPeriphWrite watchers: model writes never cross
         // JS, so record them here (translated address, once). Gated by the
         // driver (enabled only while a watcher subscribes).
-        if crate::native::write_tap_enabled() {
-            crate::native::record_write(addr, size, value);
+        if sys.write_tap.get() {
+            sys.record_write(addr, size, value);
         }
         // NVIC priority registers are byte-addressable, bypass alignment
         if Self::nvic_priority_check(addr) {
@@ -861,11 +860,10 @@ impl Peripherals {
         // compiles to strh, and a read-back would consume RXNE/flags. Those
         // registers have no meaningful bits above the lane, so writing the
         // narrow value directly is correct for them.
-        if byte_offset != 0 {
-            // Sub-word store into a byte lane above bit 0: merge into the
-            // current word so the bytes OUTSIDE the addressed lane survive —
-            // both below the lane and above it. Only the lanes the access
-            // actually covers (`size` bytes at `byte_offset`) are replaced.
+        // SHPR is byte-addressable even in lane zero. Its read is side-effect free.
+        let narrow_shpr = size < 4 && (0xE000_ED18..0xE000_ED24).contains(&addr);
+        if byte_offset != 0 || narrow_shpr {
+            // Merge only the addressed lanes and preserve the other priorities.
             let shift = 8 * byte_offset as u32;
             let lane = Self::width_mask(size).checked_shl(shift).unwrap_or(0);
             let v = self.read(sys, addr, 4);
@@ -897,7 +895,7 @@ impl Peripherals {
     pub fn rx_byte(&self, sys: &System, addr: u32, byte: u8) -> bool {
         // System-memory bootloader (when enabled) claims USART1 RX and
         // answers the AN3155 flashing flow instead of the USART model.
-        if addr == bootloader::USART_BASE && bootloader::is_enabled() {
+        if addr == bootloader::USART_BASE && bootloader::is_enabled(sys) {
             bootloader::rx_byte(sys, byte);
             return true;
         }
@@ -1096,6 +1094,23 @@ impl Peripherals {
         }
     }
 
+    /// Optional RTC oscillator and virtual board tick rates in Hz.
+    pub fn rtc_clock(&self, rate: Option<(u32, u32)>) {
+        if let Some(slot) = self.bus.borrow().get(0x4000_2800) {
+            slot.peripheral.borrow_mut().rtc_clock(rate);
+        }
+    }
+
+    /// Connect a board device after the CPU has been initialized. A scene
+    /// change need not rebuild the MCU or discard other devices on this bus.
+    pub fn i2c_device(&self, channel: u32, address: u8, device: Option<crate::ext_devices::I2cDeviceEntry>) {
+        if let Some(base) = Self::i2c_base(channel) {
+            if let Some(slot) = self.bus.borrow().get(base) {
+                slot.peripheral.borrow_mut().i2c_device(address, device);
+            }
+        }
+    }
+
     /// Host-side I2C slave transactions (this peripheral addressed as slave
     /// by an external host). See the `I2c::slave_*` methods for semantics.
     pub fn i2c_inject_start(&self, sys: &System, channel: u32, addr: u16, is_read: bool) -> bool {
@@ -1173,17 +1188,32 @@ impl Peripherals {
         0
     }
 
-    /// Peripheral DMA request: fires the enabled DMA channel if configured.
-    /// Channels 1-7 go to DMA1; channels 8-12 go to DMA2 (ch = channel - 8).
     pub fn dma_request(&self, sys: &System, channel: u32) {
-        if channel <= 7 {
-            if let Some(p) = self.bus.borrow().get(0x4002_0000) {
-                p.peripheral.borrow_mut().dma_request(sys, channel);
-            }
-        } else if channel <= 12 {
-            if let Some(p) = self.bus.borrow().get(0x4002_0400) {
-                p.peripheral.borrow_mut().dma_request(sys, channel - 8);
-            }
+        self.route_dma(sys, channel, dma::Request::Trigger);
+    }
+
+    /// The peripheral IDs use 1..=7 for DMA1, 8 + channel for DMA2.
+    /// Only the controller indexes its channels from zero.
+    pub(crate) fn route_dma(&self, sys: &System, channel: u32, request: dma::Request) -> bool {
+        let (base, index) = match channel {
+            1..=7 => (0x4002_0000, channel - 1),
+            9..=13 => (0x4002_0400, channel - 9),
+            _ => return false,
+        };
+        self.bus.borrow().get(base).is_some_and(|p| {
+            p.peripheral.borrow_mut().dma_request(sys, index as usize, request)
+        })
+    }
+
+    /// Completion IDs in the memory pump are contiguous (0..=11).
+    pub(crate) fn dma_completed(&self, sys: &System, stream: usize, success: bool) {
+        let (base, index) = match stream {
+            0..=6 => (0x4002_0000, stream),
+            7..=11 => (0x4002_0400, stream - 7),
+            _ => return,
+        };
+        if let Some(p) = self.bus.borrow().get(base) {
+            p.peripheral.borrow_mut().dma_completed(sys, index, success);
         }
     }
 
@@ -1232,6 +1262,12 @@ impl Peripherals {
             return slot.peripheral.borrow_mut().rcc_fail_hse(sys);
         }
         false
+    }
+
+    pub(crate) fn rcc_reset_flags(&self, flags: u32) {
+        if let Some(slot) = self.bus.borrow().get(0x4002_1000) {
+            slot.peripheral.borrow_mut().rcc_reset_flags(flags);
+        }
     }
 
     /// Set the modeled PWR supply in mV (test/firmware entry point for PVD

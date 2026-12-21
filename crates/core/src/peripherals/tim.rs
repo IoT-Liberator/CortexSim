@@ -1,11 +1,11 @@
-use crate::system::{System, instruction_count};
+use crate::system::System;
 use super::Peripheral;
 
 fn tim_irq(name: &str) -> Option<i32> {
     match name {
         "TIM1" => Some(24), "TIM2" => Some(28), "TIM3" => Some(29),
         "TIM4" => Some(30), "TIM5" => Some(50), "TIM6" => Some(54),
-        "TIM7" => Some(55), "TIM8" => Some(70), "TIM9" => Some(20),
+        "TIM7" => Some(55), "TIM8" => Some(44), "TIM9" => Some(20),
         "TIM10" => Some(25), "TIM11" => Some(26), "TIM12" => Some(43),
         "TIM13" => Some(54), "TIM14" => Some(51),
         _ => None,
@@ -175,7 +175,8 @@ impl Timer {
                 ccr: [0; 4], rcr: 0, dcr: 0, dmar: 0, burst_idx: 0, or_: 0,
                  ccmr3: 0, ccr5: 0, ccr6: 0, pwm_duty: [0; 4],
                 bdtr: 0,
-                 last_tick: instruction_count(),
+                 // Peripherals are built at instruction zero.
+                 last_tick: 0,
                  irq_num: irq,
                  base: timer_base(name),
                  last_cap: [false; 4], cap_count: [0; 4], cap_inited: [false; 4],
@@ -194,16 +195,17 @@ impl Timer {
         (self.psc as u64).saturating_add(1)
     }
 
-    fn elapsed_ticks(&self) -> u64 {
-        let now = instruction_count();
+    fn elapsed_ticks(&self, sys: &System) -> u64 {
+        let now = sys.instruction_count();
         let delta = now.wrapping_sub(self.last_tick);
         delta / self.prescaler()
     }
 
     fn advance(&mut self, sys: &System) {
-        let ticks = self.elapsed_ticks();
+        let ticks = self.elapsed_ticks(sys);
         if ticks == 0 { return; }
-        self.last_tick = instruction_count();
+        // Preserve fractional prescaler ticks across host batches.
+        self.last_tick = self.last_tick.wrapping_add(ticks * self.prescaler());
 
         let enabled = self.cr1 & 1;
         if enabled == 0 { return; }
@@ -296,6 +298,7 @@ impl Timer {
                 remaining -= next - 1;
             }
             self.tick_once(sys);
+            if self.cr1 & 1 == 0 { break; }
             remaining -= 1;
         }
 
@@ -421,6 +424,11 @@ impl Timer {
         self.name.trim_start_matches("TIM").parse::<u8>().unwrap_or(0)
     }
 
+    fn cc_irq(&self) -> i32 {
+        // STM32F103 TIM8 has a dedicated capture/compare vector.
+        if self.base == 0x4001_3400 { 46 } else { self.irq_num }
+    }
+
     fn tick_once(&mut self, sys: &System) {
         let cms = (self.cr1 >> 5) & 0x3;
         let down = cms == 0 && (self.cr1 >> 4) & 1 == 1;
@@ -428,6 +436,11 @@ impl Timer {
         let arr = self.arr as u64;
         let cnt = old_cnt as u64;
 
+        // OPM clears CEN on the next timer update. Preserve the final
+        // update interrupt and stop before consuming the rest of the batch.
+        if self.cr1 & 8 != 0 && (if down { old_cnt == 0 } else { cnt >= arr }) {
+            self.cr1 &= !1;
+        }
         if down {
             if old_cnt > 0 { self.cnt -= 1; }
             else {
@@ -479,7 +492,7 @@ impl Timer {
                     }
                     let cc_irq_enable = (self.dier >> (1 + ch)) & 1;
                     if cc_irq_enable != 0 {
-                        sys.p.nvic.borrow_mut().set_intr_pending(self.irq_num);
+                        sys.p.nvic.borrow_mut().set_intr_pending(self.cc_irq());
                     }
                 }
             }
@@ -516,6 +529,7 @@ impl Timer {
     /// polarity occurs on the source pin, latch CNT into CCRx, set CCxIF, and
     /// emit a TimCapture event.
     fn sample_input_capture(&mut self, sys: &System) {
+        let tim8 = self.base == 0x4001_3400;
         for ch in 0..4u8 {
             let ccmr = if ch < 2 { self.ccmr1 } else { self.ccmr2 };
             let off = if ch < 2 { ch } else { ch - 2 } as u32;
@@ -533,8 +547,12 @@ impl Timer {
             }
             let prev = self.last_cap[ch as usize];
             self.last_cap[ch as usize] = level;
-            if level == prev { continue; }
             let ccer_bit = (ch as usize) * 4;
+            if tim8 && (self.cr1 & 1 == 0 || self.ccer & (1 << ccer_bit) == 0) {
+                self.cap_count[ch as usize] = 0;
+                continue;
+            }
+            if level == prev { continue; }
             let cxp = (self.ccer >> (ccer_bit + 1)) & 1;
             let cxnp = (self.ccer >> (ccer_bit + 3)) & 1;
             // CCxP=0 & CCXNP=0 -> rising; CCxP=1 & CCXNP=1 -> both; else falling
@@ -543,8 +561,15 @@ impl Timer {
             let is_rising = level && !prev;
             let is_falling = !level && prev;
             if !((is_rising && rising_ok) || (is_falling && falling_ok)) { continue; }
+            // TIM8 ICxPSC codes select every 1st, 2nd, 4th or 8th edge.
+            let divisor = if tim8 { 1 << psc } else { psc + 1 };
             self.cap_count[ch as usize] += 1;
-            if self.cap_count[ch as usize] % (psc + 1) != 0 { continue; }
+            if self.cap_count[ch as usize] % divisor != 0 { continue; }
+            // Latch the counter at the sampled edge, including this batch.
+            if tim8 {
+                self.cap_count[ch as usize] = 0;
+                self.advance(sys);
+            }
 
             // PWM input capture: when both edges are configured (CCxP=1 & CCXNP=1),
             // capture period on rising and pulse width on falling.
@@ -565,17 +590,14 @@ impl Timer {
                 self.ccr[ch_usize] = cnt;
                 self.sr |= 1 << (1 + ch as u32); // CCxIF
                 sys.push_event(crate::system::VmEvent::TimCapture { tim: self.tim_num(), ch, value: cnt });
-                if (self.dier >> (1 + ch as u32)) & 1 != 0 {
-                    sys.p.nvic.borrow_mut().set_intr_pending(self.irq_num);
-                }
             } else {
                 // Standard input capture
                 self.ccr[ch as usize] = self.cnt;
                 self.sr |= 1 << (1 + ch as u32); // CCxIF
                 sys.push_event(crate::system::VmEvent::TimCapture { tim: self.tim_num(), ch, value: self.cnt });
-                if (self.dier >> (1 + ch as u32)) & 1 != 0 {
-                    sys.p.nvic.borrow_mut().set_intr_pending(self.irq_num);
-                }
+            }
+            if (self.dier >> (1 + ch as u32)) & 1 != 0 {
+                sys.p.nvic.borrow_mut().set_intr_pending(self.cc_irq());
             }
         }
     }
@@ -599,14 +621,17 @@ impl Peripheral for Timer {
     }
 
     fn tick(&mut self, sys: &System) {
-        self.sample_input_capture(sys);
+        // CC1S..CC4S are the low two bits of each CCMR byte.
+        if (self.ccmr1 | self.ccmr2) & 0x0303 != 0 {
+            self.sample_input_capture(sys);
+        }
         self.advance(sys);
     }
 
     /// Frozen in STOP/STANDBY: sync the instruction-delta base without
     /// advancing the counter (the timer clock is gated in deep sleep).
-    fn tick_frozen(&mut self, _sys: &System) {
-        self.last_tick = instruction_count();
+    fn tick_frozen(&mut self, sys: &System) {
+        self.last_tick = sys.instruction_count();
     }
 
     fn rebase_clock(&mut self, _sys: &System, now: u64) {
@@ -616,6 +641,17 @@ impl Peripheral for Timer {
         // Input-capture pin sampling needs no remap for the rebase (only
         // the delta base moves; edges are sampled on the next tick).
         self.last_tick = now;
+    }
+
+    fn peek(&self, offset: u32) -> Option<u32> {
+        match offset {
+            0x00 => Some(self.cr1),
+            0x1c => Some(self.ccmr2),
+            0x20 => Some(self.ccer),
+            0x2c => Some(self.arr),
+            0x34 | 0x38 | 0x3c | 0x40 => Some(self.ccr[((offset - 0x34) / 4) as usize]),
+            _ => None,
+        }
     }
 
     fn read(&mut self, sys: &System, offset: u32) -> u32 {
@@ -743,5 +779,82 @@ impl Peripheral for Timer {
             0x5C => self.ccr6 = value & 0xFFFF,
             _ => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod capture_tests {
+    use crate::test_util::with_sys;
+
+    #[test]
+    fn tim8_ch4_captures_every_eighth_pc9_rise_on_irq46() {
+        with_sys(|sys| {
+            const TIM8: u32 = 0x4001_3400;
+            const CC4: u32 = 1 << 4;
+            sys.p.write(sys, 0x4002_1018, 4, (1 << 13) | (1 << 4)); // TIM8 + GPIOC
+            sys.p.write(sys, TIM8 + 0x28, 2, 179); // 400 kHz
+            sys.p.write(sys, TIM8 + 0x1c, 2, 0x0d00); // TI4, IC4PSC = 3
+            sys.p.write(sys, TIM8 + 0x0c, 2, CC4);
+            sys.p.write(sys, TIM8, 2, 1);
+            let pin = |level| {
+                sys.p.gpio.borrow_mut().set_input_pin(sys, 2, 9, level);
+                sys.tick();
+            };
+            let pulse = || {
+                sys.advance_instruction_count(180);
+                pin(true);
+                sys.advance_instruction_count(180);
+                pin(false);
+            };
+            pin(false);
+            for _ in 0..8 { pulse(); }
+            assert_eq!(sys.p.read(sys, TIM8 + 0x10, 2) & CC4, 0, "CC4E clear");
+            sys.p.write(sys, TIM8 + 0x20, 2, 1 << 12);
+            for _ in 0..7 { pulse(); }
+            assert_eq!(sys.p.read(sys, TIM8 + 0x10, 2) & CC4, 0, "early capture");
+            pulse();
+            assert_eq!(sys.p.read(sys, TIM8 + 0x40, 2), 31);
+            assert!(sys.p.nvic.borrow().is_pending(46));
+            assert!(!sys.p.nvic.borrow().is_pending(44), "capture is not an update");
+
+            sys.p.nvic.borrow_mut().clear_pending(46);
+            sys.p.write(sys, TIM8 + 0x10, 2, 0);
+            sys.p.write(sys, TIM8 + 0x0c, 2, 0);
+            for _ in 0..8 { pulse(); }
+            assert_eq!(sys.p.read(sys, TIM8 + 0x40, 2), 47);
+            assert_eq!(sys.p.read(sys, TIM8 + 0x10, 2) & CC4, CC4);
+            assert!(!sys.p.nvic.borrow().is_pending(46), "CC4IE clear");
+
+            sys.p.write(sys, TIM8, 2, 0);
+            sys.p.write(sys, TIM8 + 0x10, 2, 0);
+            for _ in 0..8 { pulse(); }
+            assert_eq!(sys.p.read(sys, TIM8 + 0x10, 2) & CC4, 0, "CEN clear");
+            sys.p.write(sys, TIM8 + 0x0c, 2, 1); // update only
+            sys.p.write(sys, TIM8 + 0x14, 2, 1);
+            assert!(sys.p.nvic.borrow().is_pending(44));
+            assert!(!sys.p.nvic.borrow().is_pending(46));
+        });
+    }
+}
+
+#[cfg(test)]
+mod one_pulse_tests {
+    use crate::{system::VmEvent, test_util::with_sys};
+
+    #[test]
+    fn tim7_one_update_per_enable_even_if_batch_spans_multiple_periods() {
+        with_sys(|sys| {
+            const TIM7: u32 = 0x4000_1400;
+            sys.p.write(sys, 0x4002_101c, 4, 1 << 5); // APB1ENR TIM7EN
+            sys.p.write(sys, TIM7 + 0x2c, 2, 14);
+            for _ in 0..2 {
+                sys.p.write(sys, TIM7, 2, 9); // OPM, CEN
+                sys.advance_instruction_count(60);
+                assert_eq!(sys.p.read(sys, TIM7, 2) & 9, 8);
+                assert_eq!(sys.p.read(sys, TIM7 + 0x10, 2) & 1, 1);
+                assert_eq!(sys.take_events().iter().filter(|e| matches!(e, VmEvent::TimUpdate { tim: 7 })).count(), 1);
+                sys.p.write(sys, TIM7 + 0x10, 2, 0);
+            }
+        });
     }
 }

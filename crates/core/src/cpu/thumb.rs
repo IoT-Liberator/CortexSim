@@ -19,6 +19,7 @@
 use super::{mem::{FlatMemory, Memory}, Cpu};
 use crate::system::WasmSystem;
 
+#[inline(always)]
 pub(crate) fn len(op: u16) -> usize {
     let t = op >> 11;
     if t == 0b11101 || t == 0b11110 || t == 0b11111 {
@@ -50,6 +51,13 @@ fn rr(c: &Cpu, n: usize, pc: u32) -> u32 {
     } else {
         c.regs.r[n]
     }
+}
+// ADD (register) T2 uses the actual address + 4, including bit 1.
+// ADR and literal loads separately align their PC-relative base.
+#[inline]
+fn add_high(cpu: &Cpu, rd: usize, rs: usize, pc: u32) -> u32 {
+    let reg = |n: usize| if n == 15 { pc.wrapping_add(4) } else { cpu.regs.r[n] };
+    reg(rd).wrapping_add(reg(rs))
 }
 #[inline]
 fn adv(c: &mut Cpu, pc: u32, l: u32) {
@@ -271,34 +279,45 @@ fn shift_op(v: u32, typ: u32, amt: u32, ci: u32) -> (u32, u32) {
 }
 
 
-/// Superoperator kill-switch (differential testing): when set, template
-/// checks never fire and every pair takes the legacy sequential path.
-/// Checked LAST in each guard chain (only on shape match), so production
-/// cost is ~zero. Tests run snippets both ways and compare full state.
+// Kill-switches for differential testing, one set per test thread. When
+// FUSION_OFF is set, template checks never fire and every pair takes the
+// legacy sequential path; HOIST_OFF and BULK_OFF do the same for the hoists
+// and the bulk transfers. Tests run snippets both ways and compare full
+// state. Production code has none of them: the fast paths are always on.
 #[cfg(test)]
-static FUSION_OFF: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+thread_local! {
+    static FUSION_OFF: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static HOIST_OFF: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static BULK_OFF: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
 
 /// Hoist kill-switch (same differential role as FUSION_OFF): when set, the
 /// exec32 push.w/pop.w hoists never fire and those shapes take the legacy
 /// nested path. Checked last in each guard so production cost is ~zero.
-static HOIST_OFF: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
+#[cfg(test)]
 pub(crate) fn hoist_off(on: bool) {
-    HOIST_OFF.store(on, std::sync::atomic::Ordering::Relaxed);
+    HOIST_OFF.with(|off| off.set(on));
 }
 
 /// Bulk-transfer kill-switch (same differential role): when set, the
 /// multi-word fast paths take the legacy per-word loop. Checked in the
 /// bulk guards (cold path only — the guard itself runs either way).
-static BULK_OFF: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
+#[cfg(test)]
 pub(crate) fn bulk_off(on: bool) {
-    BULK_OFF.store(on, std::sync::atomic::Ordering::Relaxed);
+    BULK_OFF.with(|off| off.set(on));
 }
 
 #[inline(always)]
 fn bulk_live() -> bool {
-    !BULK_OFF.load(std::sync::atomic::Ordering::Relaxed)
+    // Always on in production. Only differential tests switch it off.
+    #[cfg(test)]
+    {
+        !BULK_OFF.with(|off| off.get())
+    }
+    #[cfg(not(test))]
+    {
+        true
+    }
 }
 
 /// Shared bulk gate: MPU off (no per-word data checks possible) AND no
@@ -307,32 +326,37 @@ fn bulk_live() -> bool {
 /// takes the legacy per-word loop with identical semantics.
 #[inline(always)]
 fn bulk_ok(mem: &FlatMemory, base: u32, nwords: u32) -> bool {
-    !crate::system::mpu_gate_on()
-        && !crate::system::watch_on()
+    !mem.sys.mpu_gate_on()
+        && !mem.sys.watch_on()
         && bulk_live()
         && mem.ram_range_ok(base, nwords)
 }
 
 #[inline(always)]
 fn hoist_live() -> bool {
-    !HOIST_OFF.load(std::sync::atomic::Ordering::Relaxed)
+    // Always on in production. Only differential tests switch it off.
+    #[cfg(test)]
+    {
+        !HOIST_OFF.with(|off| off.get())
+    }
+    #[cfg(not(test))]
+    {
+        true
+    }
 }
 
 #[cfg(test)]
 pub(crate) fn fusion_off(on: bool) {
-    FUSION_OFF.store(on, std::sync::atomic::Ordering::Relaxed);
+    FUSION_OFF.with(|off| off.set(on));
 }
 
 #[inline(always)]
-#[inline(always)]
 fn fusion_live() -> bool {
-    // Production always runs fusion: folding the toggle to a constant here
-    // removes a mutable-static load from every fusion guard on the hot path.
-    // The differential suites (native `cfg(test)`) still drive fused-vs-legacy
-    // comparisons through `fusion_off`.
+    // Production always runs fusion. Differential tests can disable it
+    // through `fusion_off` without a runtime load on the production hot path.
     #[cfg(test)]
     {
-        !FUSION_OFF.load(std::sync::atomic::Ordering::Relaxed)
+        !FUSION_OFF.with(|off| off.get())
     }
     #[cfg(not(test))]
     {
@@ -418,13 +442,14 @@ fn pop_bulk(cpu: &mut Cpu, mem: &mut FlatMemory, sp: u32, list: u32) -> u32 {
 /// verbatim from the two arms (sequential order preserved, so overlapping
 /// Rt/Rn resolve like silicon); single pc+4 advance. Callers guarantee:
 /// it_n == 0, o1 matches LDRlit, o2 matches LDR-imm5.
+#[inline(always)]
 fn fused_ldr_ldr(
-    cpu: &mut Cpu, _sys: &WasmSystem, mem: &mut FlatMemory, o1: u32, o2: u32, pc: u32,
+    cpu: &mut Cpu, sys: &WasmSystem, mem: &mut FlatMemory, o1: u32, o2: u32, pc: u32,
 ) -> u32 {
     let rt1 = ((o1 >> 8) & 7) as usize;
     let base1 = (pc + 4) & !3;
     cpu.regs.r[rt1] = mem.read32(base1.wrapping_add((o1 & 0xFF) * 4));
-    if let Some(stops) = fused_interlock(cpu, pc) {
+    if let Some(stops) = fused_interlock(cpu, sys, pc) {
         return stops;
     }
     let (rn2, rt2) = (((o2 >> 3) & 7) as usize, (o2 & 7) as usize);
@@ -438,12 +463,12 @@ fn fused_ldr_ldr(
 /// (result discarded, like the CMP arm). Callers guarantee it_n == 0 and
 /// both shapes (o2 = ALU arm with sop == 10).
 fn fused_sub_cmp(
-    cpu: &mut Cpu, _sys: &WasmSystem, _mem: &mut FlatMemory, o1: u32, o2: u32, pc: u32,
+    cpu: &mut Cpu, sys: &WasmSystem, _mem: &mut FlatMemory, o1: u32, o2: u32, pc: u32,
 ) -> u32 {
     let (rd, rs, rn) = ((o1 & 7) as usize, ((o1 >> 3) & 7) as usize, ((o1 >> 6) & 7) as usize);
     let r = sub_flags(cpu, rr(cpu, rs, pc), rr(cpu, rn, pc), 1);
     cpu.regs.r[rd] = r;
-    if let Some(stops) = fused_interlock(cpu, pc) {
+    if let Some(stops) = fused_interlock(cpu, sys, pc) {
         return stops;
     }
     let (rs2, rd2) = (((o2 >> 3) & 7) as usize, (o2 & 7) as usize);
@@ -456,10 +481,11 @@ fn fused_sub_cmp(
 /// Shared Bcc tail for fused compare/branch pairs: pc2/o2 always describe
 /// the branch (pc+2 of the fused pair). Returns via branch() exactly like
 /// the Bcc arm (taken target, EXC_RETURN reshape, misaligned fault).
+#[inline(always)]
 fn fused_bcc_tail(
     cpu: &mut Cpu, sys: &WasmSystem, mem: &mut FlatMemory, o2: u32, pc: u32,
 ) -> u32 {
-    if let Some(stops) = fused_interlock(cpu, pc) {
+    if let Some(stops) = fused_interlock(cpu, sys, pc) {
         return stops;
     }
     let cc = (o2 >> 8) & 0xF;
@@ -482,14 +508,14 @@ fn fused_bcc_tail(
 /// observe halts need these (loads/stores); pure ALU/decide steps fall
 /// through to the next boundary.
 #[inline(always)]
-fn fused_interlock_at(cpu: &mut Cpu, pc: u32, boundary: u32, retired: u32) -> Option<u32> {
+fn fused_interlock_at(cpu: &mut Cpu, sys: &WasmSystem, pc: u32, boundary: u32, retired: u32) -> Option<u32> {
     if cpu.fault.is_some() {
         if boundary != pc {
             adv(cpu, pc, boundary.wrapping_sub(pc));
         }
         return Some(0);
     }
-    if cpu.sleeping || crate::system::debug_halted() {
+    if cpu.sleeping || sys.debug_halted() {
         adv(cpu, pc, boundary.wrapping_sub(pc).wrapping_add(2));
         return Some(retired + 1);
     }
@@ -521,14 +547,14 @@ fn fused_push_lit_cbz(
             mem.write32(sp, cpu.regs.r[14]);
         }
     }
-    if let Some(stops) = fused_interlock_at(cpu, pc, pc, 0) {
+    if let Some(stops) = fused_interlock_at(cpu, sys, pc, pc, 0) {
         return stops;
     }
     let rt2 = ((o2 >> 8) & 7) as usize;
     let pc2 = pc.wrapping_add(2);
     let base2 = (pc2 + 4) & !3;
     cpu.regs.r[rt2] = mem.read32(base2.wrapping_add((o2 & 0xFF) * 4));
-    if let Some(stops) = fused_interlock_at(cpu, pc, pc2, 1) {
+    if let Some(stops) = fused_interlock_at(cpu, sys, pc, pc2, 1) {
         return stops;
     }
     let pc3 = pc.wrapping_add(4);
@@ -560,7 +586,7 @@ fn fused_lit_cbz_lit(
     let rt1 = ((o1 >> 8) & 7) as usize;
     let base1 = (pc + 4) & !3;
     cpu.regs.r[rt1] = mem.read32(base1.wrapping_add((o1 & 0xFF) * 4));
-    if let Some(stops) = fused_interlock_at(cpu, pc, pc, 0) {
+    if let Some(stops) = fused_interlock_at(cpu, sys, pc, pc, 0) {
         return stops;
     }
     let pc2 = pc.wrapping_add(2);
@@ -575,14 +601,14 @@ fn fused_lit_cbz_lit(
         branch(cpu, sys, mem, (pc2.wrapping_add(4).wrapping_add(nz)) | 1, pc2, o2 as u16, 0, 2);
         return 2;
     }
-    if let Some(stops) = fused_interlock_at(cpu, pc, pc2, 1) {
+    if let Some(stops) = fused_interlock_at(cpu, sys, pc, pc2, 1) {
         return stops;
     }
     let pc3 = pc.wrapping_add(4);
     let rt3 = ((o3 >> 8) & 7) as usize;
     let base3 = (pc3 + 4) & !3;
     cpu.regs.r[rt3] = mem.read32(base3.wrapping_add((o3 & 0xFF) * 4));
-    if let Some(stops) = fused_interlock_at(cpu, pc, pc3, 2) {
+    if let Some(stops) = fused_interlock_at(cpu, sys, pc, pc3, 2) {
         return stops;
     }
     adv(cpu, pc, 6);
@@ -590,6 +616,7 @@ fn fused_lit_cbz_lit(
 }
 
 /// Fused (CMP-imm, Bcc). Callers guarantee it_n == 0 and both shapes.
+#[inline(always)]
 fn fused_cmp_bcc(
     cpu: &mut Cpu, sys: &WasmSystem, mem: &mut FlatMemory, o1: u32, o2: u32, pc: u32,
 ) -> u32 {
@@ -671,11 +698,11 @@ fn fused_subs_cmp_bcc(
 /// NOT run. Returns Some(count) when stopped, None to continue into op2.
 /// Near-zero cost (two predictable branches, fusion path only).
 #[inline(always)]
-fn fused_interlock(cpu: &mut Cpu, pc: u32) -> Option<u32> {
+fn fused_interlock(cpu: &mut Cpu, sys: &WasmSystem, pc: u32) -> Option<u32> {
     if cpu.fault.is_some() {
         return Some(0);
     }
-    if cpu.sleeping || crate::system::debug_halted() {
+    if cpu.sleeping || sys.debug_halted() {
         adv(cpu, pc, 2);
         return Some(1);
     }
@@ -706,8 +733,9 @@ fn fused_branch_done(cpu: &mut Cpu, b: u32, o2: u32, pc: u32, pc2: u32) -> u32 {
 /// Shared second-op tails for v2 fusion pairs: each executes the o2 body
 /// at pc+2 (verbatim from its arm, sequential order preserved) with a
 /// single pc+4 advance. Callers guarantee it_n == 0 and both shapes.
-fn fused_tail_ldri(cpu: &mut Cpu, _sys: &WasmSystem, mem: &mut FlatMemory, o2: u32, pc: u32) -> u32 {
-    if let Some(stops) = fused_interlock(cpu, pc) {
+#[inline(always)]
+fn fused_tail_ldri(cpu: &mut Cpu, sys: &WasmSystem, mem: &mut FlatMemory, o2: u32, pc: u32) -> u32 {
+    if let Some(stops) = fused_interlock(cpu, sys, pc) {
         return stops;
     }
     let pc2 = pc.wrapping_add(2);
@@ -718,8 +746,8 @@ fn fused_tail_ldri(cpu: &mut Cpu, _sys: &WasmSystem, mem: &mut FlatMemory, o2: u
     2
 }
 
-fn fused_tail_lit(cpu: &mut Cpu, _sys: &WasmSystem, mem: &mut FlatMemory, o2: u32, pc: u32) -> u32 {
-    if let Some(stops) = fused_interlock(cpu, pc) {
+fn fused_tail_lit(cpu: &mut Cpu, sys: &WasmSystem, mem: &mut FlatMemory, o2: u32, pc: u32) -> u32 {
+    if let Some(stops) = fused_interlock(cpu, sys, pc) {
         return stops;
     }
     let pc2 = pc.wrapping_add(2);
@@ -730,8 +758,8 @@ fn fused_tail_lit(cpu: &mut Cpu, _sys: &WasmSystem, mem: &mut FlatMemory, o2: u3
     2
 }
 
-fn fused_tail_str(cpu: &mut Cpu, _sys: &WasmSystem, mem: &mut FlatMemory, o2: u32, pc: u32) -> u32 {
-    if let Some(stops) = fused_interlock(cpu, pc) {
+fn fused_tail_str(cpu: &mut Cpu, sys: &WasmSystem, mem: &mut FlatMemory, o2: u32, pc: u32) -> u32 {
+    if let Some(stops) = fused_interlock(cpu, sys, pc) {
         return stops;
     }
     let pc2 = pc.wrapping_add(2);
@@ -742,8 +770,8 @@ fn fused_tail_str(cpu: &mut Cpu, _sys: &WasmSystem, mem: &mut FlatMemory, o2: u3
     2
 }
 
-fn fused_tail_mov(cpu: &mut Cpu, _sys: &WasmSystem, _mem: &mut FlatMemory, o2: u32, pc: u32) -> u32 {
-    if let Some(stops) = fused_interlock(cpu, pc) {
+fn fused_tail_mov(cpu: &mut Cpu, sys: &WasmSystem, _mem: &mut FlatMemory, o2: u32, pc: u32) -> u32 {
+    if let Some(stops) = fused_interlock(cpu, sys, pc) {
         return stops;
     }
     let rd2 = ((o2 >> 8) & 7) as usize;
@@ -753,8 +781,8 @@ fn fused_tail_mov(cpu: &mut Cpu, _sys: &WasmSystem, _mem: &mut FlatMemory, o2: u
     2
 }
 
-fn fused_tail_lsl(cpu: &mut Cpu, _sys: &WasmSystem, _mem: &mut FlatMemory, o2: u32, pc: u32) -> u32 {
-    if let Some(stops) = fused_interlock(cpu, pc) {
+fn fused_tail_lsl(cpu: &mut Cpu, sys: &WasmSystem, _mem: &mut FlatMemory, o2: u32, pc: u32) -> u32 {
+    if let Some(stops) = fused_interlock(cpu, sys, pc) {
         return stops;
     }
     let pc2 = pc.wrapping_add(2);
@@ -771,8 +799,9 @@ fn fused_tail_lsl(cpu: &mut Cpu, _sys: &WasmSystem, _mem: &mut FlatMemory, o2: u
     2
 }
 
-fn fused_tail_cmp(cpu: &mut Cpu, _sys: &WasmSystem, _mem: &mut FlatMemory, o2: u32, pc: u32) -> u32 {
-    if let Some(stops) = fused_interlock(cpu, pc) {
+#[inline(always)]
+fn fused_tail_cmp(cpu: &mut Cpu, sys: &WasmSystem, _mem: &mut FlatMemory, o2: u32, pc: u32) -> u32 {
+    if let Some(stops) = fused_interlock(cpu, sys, pc) {
         return stops;
     }
     let pc2 = pc.wrapping_add(2);
@@ -786,7 +815,7 @@ fn fused_tail_cmp(cpu: &mut Cpu, _sys: &WasmSystem, _mem: &mut FlatMemory, o2: u
 fn fused_tail_b(
     cpu: &mut Cpu, sys: &WasmSystem, mem: &mut FlatMemory, o2: u32, pc: u32,
 ) -> u32 {
-    if let Some(stops) = fused_interlock(cpu, pc) {
+    if let Some(stops) = fused_interlock(cpu, sys, pc) {
         return stops;
     }
     let pc2 = pc.wrapping_add(2);
@@ -798,7 +827,7 @@ fn fused_tail_b(
 fn fused_tail_cbz(
     cpu: &mut Cpu, sys: &WasmSystem, mem: &mut FlatMemory, o2: u32, pc: u32,
 ) -> u32 {
-    if let Some(stops) = fused_interlock(cpu, pc) {
+    if let Some(stops) = fused_interlock(cpu, sys, pc) {
         return stops;
     }
     let pc2 = pc.wrapping_add(2);
@@ -849,8 +878,8 @@ fn is_f300_hit(o1: u32, o2: u32) -> bool {
         || ((o1 & 0xFFF0) == 0xF380 && (o2 & 0xF000) == 0x8000)
 }
 
-fn fused_tail_himov(cpu: &mut Cpu, _sys: &WasmSystem, _mem: &mut FlatMemory, o2: u32, pc: u32) -> u32 {
-    if let Some(stops) = fused_interlock(cpu, pc) {
+fn fused_tail_himov(cpu: &mut Cpu, sys: &WasmSystem, _mem: &mut FlatMemory, o2: u32, pc: u32) -> u32 {
+    if let Some(stops) = fused_interlock(cpu, sys, pc) {
         return stops;
     }
     let pc2 = pc.wrapping_add(2);
@@ -862,8 +891,8 @@ fn fused_tail_himov(cpu: &mut Cpu, _sys: &WasmSystem, _mem: &mut FlatMemory, o2:
     2
 }
 
-fn fused_tail_adds(cpu: &mut Cpu, _sys: &WasmSystem, _mem: &mut FlatMemory, o2: u32, pc: u32) -> u32 {
-    if let Some(stops) = fused_interlock(cpu, pc) {
+fn fused_tail_adds(cpu: &mut Cpu, sys: &WasmSystem, _mem: &mut FlatMemory, o2: u32, pc: u32) -> u32 {
+    if let Some(stops) = fused_interlock(cpu, sys, pc) {
         return stops;
     }
     let pc2 = pc.wrapping_add(2);
@@ -877,7 +906,7 @@ fn fused_tail_adds(cpu: &mut Cpu, _sys: &WasmSystem, _mem: &mut FlatMemory, o2: 
 fn fused_tail_bx(
     cpu: &mut Cpu, sys: &WasmSystem, mem: &mut FlatMemory, o2: u32, pc: u32,
 ) -> u32 {
-    if let Some(stops) = fused_interlock(cpu, pc) {
+    if let Some(stops) = fused_interlock(cpu, sys, pc) {
         return stops;
     }
     // BX/BLX-reg body verbatim from the HI arm (h == 3), re-based at pc2:
@@ -899,8 +928,8 @@ fn fused_tail_bx(
 
 // ---- v4 tails: SP-relative second-ops (word-size; the alleged halfword
 // pair turned out to be SP-relative — 0x90/0x98, verified via Capstone) ----
-fn fused_tail_ldrsp(cpu: &mut Cpu, _sys: &WasmSystem, mem: &mut FlatMemory, o2: u32, pc: u32) -> u32 {
-    if let Some(stops) = fused_interlock(cpu, pc) {
+fn fused_tail_ldrsp(cpu: &mut Cpu, sys: &WasmSystem, mem: &mut FlatMemory, o2: u32, pc: u32) -> u32 {
+    if let Some(stops) = fused_interlock(cpu, sys, pc) {
         return stops;
     }
     let rt2 = ((o2 >> 8) & 7) as usize;
@@ -950,6 +979,7 @@ fn fused_ldri_lsl(
     cpu.regs.r[rt] = mem.read32(addr);
     fused_tail_lsl(cpu, sys, mem, o2, pc)
 }
+#[inline(always)]
 fn fused_ldri_ldri(
     cpu: &mut Cpu, sys: &WasmSystem, mem: &mut FlatMemory, o1: u32, o2: u32, pc: u32,
 ) -> u32 {
@@ -966,6 +996,7 @@ fn fused_ldri_cbz(
     cpu.regs.r[rt] = mem.read32(addr);
     fused_tail_cbz(cpu, sys, mem, o2, pc)
 }
+#[inline(always)]
 fn fused_ldri_cmp(
     cpu: &mut Cpu, sys: &WasmSystem, mem: &mut FlatMemory, o1: u32, o2: u32, pc: u32,
 ) -> u32 {
@@ -1264,7 +1295,7 @@ fn fused_hiadd_bcc(
 ) -> u32 {
     let rs = ((o1 >> 3) & 0xF) as usize;
     let rd = ((o1 & 7) | ((o1 >> 4) & 8)) as usize;
-    let r = rr(cpu, rd, pc).wrapping_add(rr(cpu, rs, pc));
+    let r = add_high(cpu, rd, rs, pc);
     cpu.regs.r[rd] = r;
     fused_bcc_tail(cpu, sys, mem, o2, pc)
 }
@@ -1355,7 +1386,7 @@ const ARM_UNMATCHED: u8 = 40;
 /// Opcode classifier: the old exec16 if-chain, order-preserved, bodies
 /// replaced by tags. First match wins — transcription must keep the
 /// exact guard order (SVC/UDF before Bcc, HI before ALU).
-pub(crate) fn classify16(o: u32) -> u8 {
+pub(crate) const fn classify16(o: u32) -> u8 {
     if o & 0xFC00 == 0x4400 {
         return ARM_HI_BX;
     }
@@ -1479,21 +1510,23 @@ pub(crate) fn classify16(o: u32) -> u8 {
     ARM_UNMATCHED
 }
 
-/// Direct-mapped decode table: opcode value -> ARM_* tag. Decode is a
-/// pure function of the opcode bits, so the table needs no invalidation —
-/// SMC-safe by construction (modified bytes re-fetch as new opcodes).
-/// Filled once from classify16; exec16 matches the tag (br_table).
-fn optable() -> &'static [u8; 65536] {
-    static TABLE: std::sync::OnceLock<[u8; 65536]> = std::sync::OnceLock::new();
-    TABLE.get_or_init(|| {
-        let mut t = [ARM_UNMATCHED; 65536];
-        let mut i = 0u32;
-        while i < 65536 {
-            t[i as usize] = classify16(i);
-            i += 1;
-        }
-        t
-    })
+// All Thumb-16 class selectors depend only on the high byte. Build once
+// at compile time so dispatch needs no lazy initialization or 64 KiB table.
+const OPCODE_TAG: [u8; 256] = {
+    let mut tags = [ARM_UNMATCHED; 256];
+    let mut i = 0;
+    while i < tags.len() {
+        tags[i] = classify16((i as u32) << 8);
+        i += 1;
+    }
+    tags
+};
+
+#[test]
+fn high_byte_table_matches_all_thumb16_opcodes() {
+    for op in 0..=u16::MAX {
+        assert_eq!(OPCODE_TAG[usize::from(op >> 8)], classify16(u32::from(op)));
+    }
 }
 
 /// Fast-path tag shortcut for the hottest first-ops (dynamic census):
@@ -1504,6 +1537,7 @@ fn optable() -> &'static [u8; 65536] {
 /// LSL/MOV/B/CBZ/PUSH/POP/STR firsts are all hot somewhere (periph spin
 /// loop, dfu memcpy loop, loop back-edges); shapes verified disjoint
 /// from earlier guards (the exhaustive test proves it).
+#[cfg(test)]
 pub(crate) fn fast_tag(o: u32) -> Option<u8> {
     if o & 0xFC00 == 0x4400 {
         Some(ARM_HI_BX)
@@ -1551,6 +1585,32 @@ pub(crate) fn fast_tag(o: u32) -> Option<u8> {
         None
     }
 }
+/// Keep the dispatch of common load/compare pairs inside the interpreter
+/// loop. All other shapes go through exec16, including IT predication.
+#[inline(always)]
+pub(super) fn dispatch16(
+    cpu: &mut Cpu,
+    sys: &WasmSystem,
+    mem: &mut FlatMemory,
+    op: u16,
+    pc: u32,
+    next: u16,
+) -> u32 {
+    let o = u32::from(op);
+    let q = u32::from(next);
+    if cpu.it_n == 0 && fusion_live() {
+        cpu.it_suppress = false;
+        match (o & 0xf800, q & 0xf800) {
+            (0x6800, 0x2800) => return fused_ldri_cmp(cpu, sys, mem, o, q, pc),
+            (0x6800, 0x6800) => return fused_ldri_ldri(cpu, sys, mem, o, q, pc),
+            (0x4800, 0x6800) => return fused_ldr_ldr(cpu, sys, mem, o, q, pc),
+            (0x2800, _) if is_bcc_shape(q) => return fused_cmp_bcc(cpu, sys, mem, o, q, pc),
+            _ => {}
+        }
+    }
+    exec16(cpu, sys, mem, op, pc, next)
+}
+
 pub fn exec16(
     cpu: &mut Cpu,
     sys: &WasmSystem,
@@ -1573,12 +1633,7 @@ pub fn exec16(
         adv(cpu, pc, 2);
         return 1;
     }
-    // high-register ops + BX/BLX (op select is bits[9:8])
-    // `get_unchecked` is sound here: `op` is u16 so the index is always
-    // in-bounds for the 65536-entry table (same containment argument as
-    // the `get_unchecked` uses in mem.rs) — and it matters: a bounds
-    // check + load on every dispatch measured ~2% on tight loops.
-    let tag = unsafe { *optable().get_unchecked(op as usize) };
+    let tag = OPCODE_TAG[usize::from(op >> 8)];
     match tag {
         ARM_HI_BX => {
             // v3 fusion, dynamic-census driven (fusion_live() last each line):
@@ -1598,7 +1653,7 @@ pub fn exec16(
             let rd = ((o & 7) | ((o >> 4) & 8)) as usize;
             match h {
                 0 => {
-                    let r = rr(cpu, rd, pc).wrapping_add(rr(cpu, rs, pc));
+                    let r = add_high(cpu, rd, rs, pc);
                     if rd == 15 {
                         return branch(cpu, sys, mem, r, pc, op, 0, 2);
                     }
@@ -2247,7 +2302,7 @@ pub fn exec16(
                 adv(cpu, pc, 2);
                 if !(sys.p.nvic.borrow().has_pending() && cpu.regs.primask == 0) {
                     cpu.sleeping = true;
-                    crate::system::CPU_SLEEPING.store(true, std::sync::atomic::Ordering::Relaxed);
+                    sys.cpu_sleeping.set(true);
                 }
                 return 1;
             }
@@ -2966,7 +3021,7 @@ pub fn exec32(
                 8 => cpu.read_msp(),
                 9 => cpu.read_psp(),
                 16 => cpu.regs.primask,                 // PRIMASK
-                17 | 18 => 0,                           // FAULTMASK/BASEPRI
+                17 | 18 => cpu.regs.basepri,            // BASEPRI, BASEPRI_MAX
                 20 => cpu.regs.control,                 // CONTROL
                 _ => return fault(cpu, pc, op1, op2, 4),
             };
@@ -2988,7 +3043,13 @@ pub fn exec32(
                 8 => cpu.write_msp(v),
                 9 => cpu.write_psp(v),
                 16 => cpu.regs.primask = v & 1,
-                17 | 18 => {}
+                17 => cpu.regs.basepri = v & 0xf0,
+                18 => {
+                    let threshold = v & 0xf0;
+                    if threshold != 0 && (cpu.regs.basepri == 0 || threshold < cpu.regs.basepri) {
+                        cpu.regs.basepri = threshold;
+                    }
+                }
                 20 => {
                     // MSR CONTROL: an SPSEL change switches the current stack
                     // (hardware swaps r13 with the other bank).
@@ -3008,6 +3069,9 @@ pub fn exec32(
                     super::sync_privilege(cpu, sys);
                 }
                 _ => return fault(cpu, pc, op1, op2, 4),
+            }
+            if (16..=18).contains(&sysm) {
+                sys.set_intr_masks(cpu.regs.primask, cpu.regs.basepri);
             }
             adv(cpu, pc, 4);
             return 1;

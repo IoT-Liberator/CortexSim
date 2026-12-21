@@ -3,10 +3,7 @@
 //! enforcement, plus inline IRQ delivery. Synthetic programs in a small
 //! FlatMemory; no firmware image needed.
 
-use super::{
-    mem::{FlatMemory, Memory},
-    sync_privilege, Cpu,
-};
+use super::{mem::Memory, sync_privilege, Cpu};
 use crate::{init, set_intr_masks, sys};
 
 /// WFI with nothing pending halts the run; a later dispatch (the driver's
@@ -18,7 +15,7 @@ fn wfi_sleeps_and_wakes_on_dispatch() {
     let sys = sys();
     // IRQ6 vector -> 2-instruction handler (movs r0,#0x42; bx lr).
     // Thread: wfi, then a landing pad (movs r1,#7).
-    let mut mem = FlatMemory::new(0x100, 0x100);
+    let mut mem = crate::test_util::flat_memory(0x100, 0x100);
     mem.load(&[0x81u8, 0x00, 0x00, 0x08], 0x08000000 + 22 * 4);
     mem.load(&[0x42, 0x20, 0x70, 0x47], 0x08000080);
     mem.load(&[0x30, 0xBF, 0x07, 0x21], 0x080000C0);
@@ -34,7 +31,7 @@ fn wfi_sleeps_and_wakes_on_dispatch() {
     assert!(cpu.sleeping, "wfi should sleep with nothing pending");
     assert_eq!(cpu.regs.r[15] & !1, 0x080000C2, "resume is staged after wfi");
     assert!(
-        crate::system::CPU_SLEEPING.load(std::sync::atomic::Ordering::Relaxed),
+        sys.cpu_sleeping.get(),
         "wfi must mirror to the power-state flag"
     );
 
@@ -47,7 +44,7 @@ fn wfi_sleeps_and_wakes_on_dispatch() {
     cpu.take_exception(sys, &mut mem, irq.unwrap());
     assert!(!cpu.sleeping, "exception entry must wake the core");
     assert!(
-        !crate::system::CPU_SLEEPING.load(std::sync::atomic::Ordering::Relaxed),
+        !sys.cpu_sleeping.get(),
         "exception entry must clear the power-state flag"
     );
     assert_eq!(cpu.ipsr, 22);
@@ -78,7 +75,7 @@ fn stop_wake_falls_back_to_hsi() {
     sys.p.write(sys, 0xE000_ED10, 4, 4);
     // IRQ6 vector -> 2-instruction handler (movs r0,#0x42; bx lr).
     // Thread: wfi, then a landing pad (movs r1,#7).
-    let mut mem = FlatMemory::new(0x100, 0x100);
+    let mut mem = crate::test_util::flat_memory(0x100, 0x100);
     mem.load(&[0x81u8, 0x00, 0x00, 0x08], 0x08000000 + 22 * 4);
     mem.load(&[0x42, 0x20, 0x70, 0x47], 0x08000080);
     mem.load(&[0x30, 0xBF, 0x07, 0x21], 0x080000C0);
@@ -111,7 +108,7 @@ fn nested_irq_preempts_mid_handler() {
     let _held = crate::test_util::lock();
     init();
     let sys = sys();
-    let mut mem = FlatMemory::new(0x100, 0x200);
+    let mut mem = crate::test_util::flat_memory(0x100, 0x200);
     // Outer (IRQ7) @ 0x80: log(1); SWIER=bit0 (pend line 0); log(3); bx lr.
     mem.load(
         &[
@@ -178,7 +175,7 @@ fn svc_in_handler_balances_active() {
     let _held = crate::test_util::lock();
     init();
     let sys = sys();
-    let mut mem = FlatMemory::new(0x100, 0x200);
+    let mut mem = crate::test_util::flat_memory(0x100, 0x200);
     // Outer (IRQ7) @ 0x80: log(1); svc #0; log(3); bx lr.
     mem.load(
         &[
@@ -246,7 +243,7 @@ fn psp_task_switch_roundtrip() {
     let _held = crate::test_util::lock();
     init();
     let sys = sys();
-    let mut mem = FlatMemory::new(0x100, 0x200);
+    let mut mem = crate::test_util::flat_memory(0x100, 0x200);
     // IRQ7 vector -> handler that just returns (switch done manually below
     // with the same two primitives: write_psp + bx lr).
     mem.load(&[0x81u8, 0x00, 0x00, 0x08], 0x08000000 + 23 * 4);
@@ -287,8 +284,8 @@ fn psp_task_switch_roundtrip() {
 
     cpu.take_exception(sys, &mut mem, 7);
     assert_eq!(cpu.regs.r[14], 0xFFFFFFFD, "return uses the PSP stack");
-    assert_eq!(cpu.regs.r[13], 0x200000A0, "handler runs on MSP past the frame");
-    assert_eq!(cpu.regs.msp, 0x200000A0);
+    assert_eq!(cpu.regs.r[13], 0x200001F0, "handler runs on separate MSP");
+    assert_eq!(cpu.regs.msp, 0x200001F0);
     assert_eq!(cpu.regs.psp, 0x200000A0, "thread bank advanced past its frame");
     assert_eq!(cpu.ipsr, 23);
     // Entry frame holds the full pre-take context.
@@ -298,7 +295,7 @@ fn psp_task_switch_roundtrip() {
 
     // PendSV-style switch to task B, then return through bx lr.
     cpu.write_psp(0x20000100);
-    assert_eq!(cpu.regs.r[13], 0x200000A0, "current (MSP) stack unaffected");
+    assert_eq!(cpu.regs.r[13], 0x200001F0, "current (MSP) stack unaffected");
     set_intr_masks(0, 0);
     let n = cpu.run(sys, &mut mem, 1); // bx lr
     assert_eq!(n, 1);
@@ -316,7 +313,85 @@ fn psp_task_switch_roundtrip() {
     assert_eq!(cpu.regs.r[2], 9);
 }
 
-/// MPU register file over the bus (TYPE/CTRL/RNR/RBAR/RASR + A-aliases,
+/// PendSV must restore ITSTATE from the selected PSP frame, not from the
+/// task that happened to be running when the exception was taken.
+#[test]
+fn pendsv_switch_preserves_each_tasks_itstate() {
+    let _held = crate::test_util::lock();
+    init();
+    let sys = sys();
+    set_intr_masks(0, 0);
+    let mut mem = crate::test_util::flat_memory(0x100, 0x200);
+    mem.load(&0x0800_0081u32.to_le_bytes(), 0x0800_0000 + 14 * 4);
+    mem.load(&[0x70, 0x47], 0x0800_0080); // bx lr
+    // A: IT mask 0xd, NE; four slots NE, NE, NE, EQ. With Z set only
+    // the final MOV executes. Interrupt after the first skipped slot.
+    mem.load(
+        &[0x1d, 0xbf, 0x01, 0x20, 0x02, 0x21, 0x03, 0x22, 0x04, 0x23],
+        0x0800_00c0,
+    );
+    // B: no IT block, Z set. Its first PUSH must execute unconditionally.
+    mem.load(&[0x01, 0xb4], 0x0800_00d0); // push {r0}
+    let b_frame = 0x2000_0100;
+    mem.write32(b_frame, 0x1234_5678);
+    mem.write32(b_frame + 24, 0x0800_00d0);
+    mem.write32(b_frame + 28, 0x4100_0000);
+
+    let mut cpu = Cpu::new(0x2000_01f0, 0x0800_00c1);
+    cpu.regs.control = 2;
+    cpu.write_psp(0x2000_00c0);
+    cpu.regs.xpsr = 0x4100_0000;
+    assert_eq!(cpu.run(sys, &mut mem, 2), 2);
+    assert_eq!((cpu.it_idx, cpu.it_n), (1, 4));
+    sys.p.nvic.borrow_mut().push_active(-2);
+    cpu.take_exception(sys, &mut mem, -2);
+    let a_frame = cpu.read_psp();
+    // Live ITSTATE 0x1a spans both split fields in the stacked xPSR.
+    assert_eq!(mem.read32(a_frame + 28), 0x4500_1800);
+    assert_eq!(cpu.it_n, 0);
+    assert_eq!(cpu.live_xpsr() & 0x0600_fdff, 14);
+
+    cpu.write_psp(b_frame);
+    assert_eq!(cpu.run(sys, &mut mem, 1), 1); // bx lr to B
+    assert_eq!(cpu.ipsr, 0);
+    assert_eq!((cpu.it_cond, cpu.it_mask, cpu.it_n, cpu.it_idx), (0, 0, 0, 0));
+    assert_eq!(cpu.run(sys, &mut mem, 1), 1);
+    assert_eq!(cpu.sp(), b_frame + 28);
+    assert_eq!(mem.read32(cpu.sp()), 0x1234_5678);
+
+    sys.p.nvic.borrow_mut().push_active(-2);
+    cpu.take_exception(sys, &mut mem, -2);
+    assert_eq!(mem.read32(cpu.read_psp() + 28), 0x4100_0000);
+    cpu.write_psp(a_frame);
+    assert_eq!(cpu.run(sys, &mut mem, 1), 1); // bx lr back to A
+    assert_eq!(cpu.ipsr, 0);
+    assert_eq!((cpu.it_cond, cpu.it_mask, cpu.it_n, cpu.it_idx), (1, 0xa, 3, 0));
+    assert_eq!(cpu.live_xpsr(), 0x4500_1800);
+    assert_eq!(cpu.run(sys, &mut mem, 3), 3);
+    assert_eq!(cpu.regs.r[..4], [0, 0, 0, 4]);
+    assert_eq!(cpu.it_n, 0);
+    assert_eq!(cpu.live_xpsr(), 0x4100_0000);
+    assert!(cpu.fault.is_none(), "{:?}", cpu.fault);
+}
+
+/// Advancing three slots must retain the fixed condition prefix while
+/// selecting the last slot's condition from the original mask.
+#[test]
+fn itstate_last_slot_keeps_condition_prefix() {
+    let _held = crate::test_util::lock();
+    init();
+    let mut cpu = Cpu::new(0x2000_0100, 0x0800_0001);
+    cpu.regs.xpsr = 0x4100_0000;
+    cpu.it_cond = 0xb;
+    cpu.it_mask = 0xd;
+    cpu.it_n = 4;
+    cpu.it_idx = 3;
+    // ITSTATE 0xbd advances to 0xa8 (GE, one slot remaining).
+    assert_eq!(cpu.live_xpsr(), 0x4100_a800);
+    assert_eq!(cpu.it_idx, 3, "snapshot must not consume a slot");
+}
+
+/// MPU register file over the bus (TYPE/CTRL/RNR/RASR + A-aliases,
 /// VALID-latches-RNR) plus enforcement: allow/deny on data, XN exec fault,
 /// fault escalation choice, and W1C clearing.
 #[test]
@@ -325,7 +400,7 @@ fn mpu_register_file_and_enforcement() {
     init();
     let sys = sys();
     set_intr_masks(0, 0);
-    let mut mem = FlatMemory::new(0x1000, 0x10000);
+    let mut mem = crate::test_util::flat_memory(0x1000, 0x10000);
     let mut cpu = Cpu::new(0x20008000, 0x20002001);
     cpu.dsp = false;
     let r = |addr: u32| sys.p.read(sys, addr, 4);
@@ -404,7 +479,7 @@ fn same_priority_no_nesting() {
     let _held = crate::test_util::lock();
     init();
     let sys = sys();
-    let mut mem = FlatMemory::new(0x100, 0x200);
+    let mut mem = crate::test_util::flat_memory(0x100, 0x200);
     // Handler A (IRQ6) @ 0x80: log(1); log(2); bx lr. Literal math
     // (ldr addr = ALIGN(pc+4) + imm*4): log(1)@0x80 -> 0x98 (imm 5),
     // log(2)@0x8A -> 0x98 (imm 3); SEQ word at 0x98.
@@ -466,7 +541,7 @@ fn priority_orders_dispatch() {
     let _held = crate::test_util::lock();
     init();
     let sys = sys();
-    let mut mem = FlatMemory::new(0x100, 0x200);
+    let mut mem = crate::test_util::flat_memory(0x100, 0x200);
     // Handler @ 0x80 (IRQ6): log(1); bx lr. Literal math: log@0x80,
     // pc=0x84 -> SEQ at 0x8C (imm 2). Body 12 B, word-aligned literal.
     mem.load(
@@ -530,7 +605,7 @@ fn bad_exc_return_faults() {
     let _held = crate::test_util::lock();
     init();
     let sys = sys();
-    let mut mem = FlatMemory::new(0x100, 0x200);
+    let mut mem = crate::test_util::flat_memory(0x100, 0x200);
     // Handler @ 0x80: ldr r0, =0x12345678; bx r0.
     mem.load(
         &[0x00, 0x48, 0x80, 0x47, 0x78, 0x56, 0x34, 0x12],
@@ -563,7 +638,7 @@ fn systick_debt_repends_once_per_return() {
     let _held = crate::test_util::lock();
     init();
     let sys = sys();
-    let mut mem = FlatMemory::new(0x100, 0x200);
+    let mut mem = crate::test_util::flat_memory(0x100, 0x200);
     mem.load(&[0x70, 0x47], 0x08000080); // SysTick handler: bx lr
     mem.load(&[0x81u8, 0x00, 0x00, 0x08], 0x08000000 + 15 * 4); // exc 15
     let mut cpu = Cpu::new(0x200001C0, 0x080000C1);
@@ -601,7 +676,7 @@ fn deep_nesting_canaries_unwind_exactly() {
     let _held = crate::test_util::lock();
     init();
     let sys = sys();
-    let mut mem = FlatMemory::new(0x300, 0x300);
+    let mut mem = crate::test_util::flat_memory(0x300, 0x300);
     // Handler template (80 B): log(entry); push r4-r7; fill patterns;
     // SWIER-pend next (or 3 nops innermost); canary-check each reg
     // (bne-skip + UDF #0 trap); log(exit); pop; bx lr; SEQ, SWIER literals.
@@ -695,7 +770,7 @@ fn systick_val_moves_mid_batch() {
     sys.p.write(sys, 0xE000_E018, 4, 0);
     sys.p.write(sys, 0xE000_E010, 4, 0x7);
     // Guest loop: ldr r2,[pc,#8] (=&VAL); ldr r0,[r2]; str r0,[r1]; b loop.
-    let mut mem = FlatMemory::new(0x100, 0x100);
+    let mut mem = crate::test_util::flat_memory(0x100, 0x100);
     mem.load(
         &[0x02, 0x4A, 0x10, 0x68, 0x08, 0x60, 0xFB, 0xE7,
           0x00, 0x00, 0x00, 0x00, 0x18, 0xE0, 0x00, 0xE0],
@@ -738,3 +813,50 @@ fn wfi_run_fast_forwards_to_next_systick() {
 }
 
 
+
+#[test]
+fn thumb_add_pc_keeps_halfword_bit_in_startup_tables() {
+    let _held = crate::test_util::lock();
+    init();
+    let mut mem = crate::test_util::flat_memory(0x100, 0x100);
+    // movs r4,#36; add r4,pc; adds r4,#22
+    mem.load(&[0x24,0x24, 0x7c,0x44, 0x16,0x34], 0x08000000);
+    let mut cpu = Cpu::new(0x20000100, 0x08000001);
+    cpu.run(sys(), &mut mem, 3);
+    assert_eq!(cpu.regs.r[4], 0x08000040);
+}
+
+#[test]
+fn batch_ends_before_next_mov_on_board_deadline() {
+    let _guard = crate::test_util::lock();
+    init();
+    let mut mem = crate::test_util::flat_memory(0x100, 0x100);
+    mem.load(&[0x01,0x20, 0x02,0x21, 0x03,0x22], 0x08000000);
+    let mut cpu = Cpu::new(0x20000100, 0x08000001);
+    assert_eq!(cpu.run(sys(), &mut mem, 1), 1);
+    assert_eq!(cpu.regs.r[..3], [1,0,0]);
+    assert_eq!(cpu.run(sys(), &mut mem, 2), 2);
+    assert_eq!(cpu.regs.r[..3], [1,2,3]);
+}
+
+#[test]
+fn pendsv_handler_push_does_not_overwrite_task_callee_registers() {
+    let _guard = crate::test_util::lock();
+    init();
+    let mut mem = crate::test_util::flat_memory(0x100, 0x800);
+    let mut cpu = Cpu::new(0x20000800, 0x08000001);
+    cpu.regs.control = 2;
+    cpu.regs.r[13] = 0x20000400;
+    mem.write32(0x200003dc, 0x12345678);
+    mem.load(&0x08000081_u32.to_le_bytes(), 0x08000000+14*4);
+    // PUSH {r3, LR}; POP {r3, PC}
+    mem.load(&[0x08,0xb5,0x08,0xbd], 0x08000080);
+    sys().p.nvic.borrow_mut().push_active(-2);
+    cpu.take_exception(sys(), &mut mem, -2);
+    assert_eq!(cpu.read_psp(), 0x200003e0);
+    assert_eq!(cpu.sp(), 0x20000800);
+    cpu.run(sys(), &mut mem, 2);
+    assert_eq!(mem.read32(0x200003dc), 0x12345678);
+    assert_eq!(cpu.sp(), 0x20000400);
+    assert_eq!(cpu.read_msp(), 0x20000800);
+}

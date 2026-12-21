@@ -1,11 +1,19 @@
-// Native bring-up tests for the Rust CPU core (Path B): run real firmware
-// binaries through `Cpu` + `FlatMemory` + the real peripheral model with no
-// JS CPU involved. The driver loop below (sliced run + step_batch +
-// mask sync) is the reference shape for the future wasm/JS backend.
+// Native demo tests from danish9661/STM32F1-emulator at
+// 1ac029b74482a3dd74ccddd6b42fd2a18dc96741. Demo .ino.bin files are the
+// flash PT_LOAD segments of site/arduino_*.elf, with EEPROM and SPI flash
+// images from site/ and the linker map from tests/. From the workspace root:
+// S50_STM32_FIXTURES="$PWD/.work/upstream-fixtures" cargo test -p s50-stm32 --lib cpu::smoke:: -- --ignored
 
 use super::{Cpu, mem::{FlatMemory, Memory}};
 use crate::{init, sys, step_batch, set_intr_masks, get_uart_output, gpio_read_output, uart_rx_byte};
 use crate::interrupts::intr_next;
+
+fn fixture(relative: &str) -> Vec<u8> {
+    let root = std::env::var_os("S50_STM32_FIXTURES")
+        .expect("set S50_STM32_FIXTURES to the upstream demo directory");
+    let path = std::path::PathBuf::from(root).join(relative);
+    std::fs::read(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()))
+}
 
 /// Run one handler (IRQ or SVC) to exception return, capped like the JS
 /// handler runs. Returns false if the handler itself faulted or hung.
@@ -96,12 +104,12 @@ fn boot(path: &str) -> (Cpu, FlatMemory) {
     // whole body (the guard must outlive the run; returning it would work
     // too, but explicit test-scope locking reads clearer).
     init();
-    let fw = std::fs::read(path).unwrap();
+    let fw = fixture(path);
     assert!(fw.len() >= 8, "firmware too small");
     let sp = u32::from_le_bytes([fw[0], fw[1], fw[2], fw[3]]);
     let pc = u32::from_le_bytes([fw[4], fw[5], fw[6], fw[7]]);
     assert!(sp != 0 && pc != 0, "bad vector table");
-    let mut mem = FlatMemory::new(64 * 1024, 20 * 1024);
+    let mut mem = crate::test_util::flat_memory(64 * 1024, 20 * 1024);
     mem.load(&fw, 0x08000000);
     assert_eq!(mem.read32(0x08000000), sp, "flash load failed");
     let mut cpu = Cpu::new(sp, pc | 1);
@@ -111,6 +119,7 @@ fn boot(path: &str) -> (Cpu, FlatMemory) {
 }
 
 #[test]
+#[ignore = "requires upstream demo files in S50_STM32_FIXTURES"]
 fn blinky_runs_and_toggles_led() {
     let _held = crate::test_util::lock();
     let (mut cpu, mut mem) = boot("site/blink.bin");
@@ -145,6 +154,7 @@ fn blinky_runs_and_toggles_led() {
 }
 
 #[test]
+#[ignore = "requires upstream demo files in S50_STM32_FIXTURES"]
 fn echo_banner_and_roundtrip() {
     let _held = crate::test_util::lock();
     let (mut cpu, mut mem) = boot("tests/arduino_echo/build/arduino_echo.ino.bin");
@@ -195,31 +205,31 @@ fn parse_can_flag(map: &str) -> u32 {
 }
 
 #[test]
+#[ignore = "requires upstream demo files in S50_STM32_FIXTURES"]
 fn periph39_full_run_native() {
     let _held = crate::test_util::lock();
     use crate::{
         add_i2c_eeprom, add_spi_flash, add_i2c_oled, add_lcd, add_touchscreen,
         reset_ext_devices,
     };
-    let rb = |p: &str| std::fs::read(p).unwrap();
     reset_ext_devices();
-    add_i2c_eeprom("I2C1", 0x50, &rb("tests/arduino_periph_test/build/eeprom.bin"));
-    add_i2c_eeprom("I2C2", 0x51, &rb("tests/arduino_periph_test/build/eeprom2.bin"));
+    add_i2c_eeprom("I2C1", 0x50, &fixture("tests/arduino_periph_test/build/eeprom.bin"));
+    add_i2c_eeprom("I2C2", 0x51, &fixture("tests/arduino_periph_test/build/eeprom2.bin"));
     add_i2c_oled("I2C1", 0x3C, 128, 64);
-    add_spi_flash("SPI1", 0xEF4016, &rb("tests/arduino_periph_test/build/spi_flash.bin"), Some("PA4".to_string()));
-    add_spi_flash("SPI2", 0xEF4017, &rb("tests/arduino_periph_test/build/spi_flash2.bin"), Some("PB12".to_string()));
+    add_spi_flash("SPI1", 0xEF4016, &fixture("tests/arduino_periph_test/build/spi_flash.bin"), Some("PA4".to_string()));
+    add_spi_flash("SPI2", 0xEF4017, &fixture("tests/arduino_periph_test/build/spi_flash2.bin"), Some("PB12".to_string()));
     add_lcd("SPI1", Some("PA1".to_string()));
     add_touchscreen("SPI1", Some("PA3".to_string()), Some("PA2".to_string()));
     init();
-    let fw = rb("tests/arduino_periph_test/build/arduino_periph_test.ino.bin");
+    let fw = fixture("tests/arduino_periph_test/build/arduino_periph_test.ino.bin");
     let sp = u32::from_le_bytes([fw[0], fw[1], fw[2], fw[3]]);
     let pc = u32::from_le_bytes([fw[4], fw[5], fw[6], fw[7]]);
-    let mut mem = FlatMemory::new(64 * 1024, 20 * 1024);
+    let mut mem = crate::test_util::flat_memory(64 * 1024, 20 * 1024);
     mem.load(&fw, 0x08000000);
     let mut cpu = Cpu::new(sp, pc | 1);
     cpu.dsp = false;
     cpu.deliver_irqs = false; // lazy batch-boundary dispatch (product parity)
-    let can_flag = parse_can_flag(&String::from_utf8_lossy(&rb(
+    let can_flag = parse_can_flag(&String::from_utf8_lossy(&fixture(
         "tests/arduino_periph_test/build/arduino_periph_test.ino.map",
     )));
     let (done, can_done) = pump_periph39_loop(&mut cpu, &mut mem, can_flag);
@@ -233,6 +243,9 @@ fn periph39_full_run_native() {
 /// Returns (instructions, can_injected).
 fn pump_periph39_loop(cpu: &mut Cpu, mem: &mut FlatMemory, can_flag: u32) -> (u64, bool) {
     use crate::{uart_rx_pending, dma_get_pending_count, can_inject_message, uart_rx_byte};
+    // The upstream Arduino demo arms USART1 channels without DMAT/DMAR
+    // and expects the emulator's legacy eager transfer and auto-clear.
+    sys().demo_dma_on_enable.set(true);
     let uart = 0x40013800u32;
     let mut stdin_q: Vec<u8> = vec![0x41, 0x42];
     let mut can_done = false;
@@ -264,30 +277,30 @@ fn pump_periph39_loop(cpu: &mut Cpu, mem: &mut FlatMemory, can_flag: u32) -> (u6
 /// RXNEIE disable), so prompt delivery is safe. Product paths keep lazy
 /// dispatch; this test proves the core correct under prompt delivery too.
 #[test]
+#[ignore = "requires upstream demo files in S50_STM32_FIXTURES"]
 fn periph39_inline_irqs_native() {
     let _held = crate::test_util::lock();
     use crate::{
         add_i2c_eeprom, add_spi_flash, add_i2c_oled, add_lcd, add_touchscreen, reset_ext_devices,
     };
-    let rb = |p: &str| std::fs::read(p).unwrap();
     reset_ext_devices();
-    add_i2c_eeprom("I2C1", 0x50, &rb("tests/arduino_periph_test/build/eeprom.bin"));
-    add_i2c_eeprom("I2C2", 0x51, &rb("tests/arduino_periph_test/build/eeprom2.bin"));
+    add_i2c_eeprom("I2C1", 0x50, &fixture("tests/arduino_periph_test/build/eeprom.bin"));
+    add_i2c_eeprom("I2C2", 0x51, &fixture("tests/arduino_periph_test/build/eeprom2.bin"));
     add_i2c_oled("I2C1", 0x3C, 128, 64);
-    add_spi_flash("SPI1", 0xEF4016, &rb("tests/arduino_periph_test/build/spi_flash.bin"), Some("PA4".to_string()));
-    add_spi_flash("SPI2", 0xEF4017, &rb("tests/arduino_periph_test/build/spi_flash2.bin"), Some("PB12".to_string()));
+    add_spi_flash("SPI1", 0xEF4016, &fixture("tests/arduino_periph_test/build/spi_flash.bin"), Some("PA4".to_string()));
+    add_spi_flash("SPI2", 0xEF4017, &fixture("tests/arduino_periph_test/build/spi_flash2.bin"), Some("PB12".to_string()));
     add_lcd("SPI1", Some("PA1".to_string()));
     add_touchscreen("SPI1", Some("PA3".to_string()), Some("PA2".to_string()));
     init();
-    let fw = rb("tests/arduino_periph_test/build/arduino_periph_test.ino.bin");
+    let fw = fixture("tests/arduino_periph_test/build/arduino_periph_test.ino.bin");
     let sp = u32::from_le_bytes([fw[0], fw[1], fw[2], fw[3]]);
     let pc = u32::from_le_bytes([fw[4], fw[5], fw[6], fw[7]]);
-    let mut mem = FlatMemory::new(64 * 1024, 20 * 1024);
+    let mut mem = crate::test_util::flat_memory(64 * 1024, 20 * 1024);
     mem.load(&fw, 0x08000000);
     let mut cpu = Cpu::new(sp, pc | 1);
     cpu.dsp = false;
     cpu.deliver_irqs = true; // inline mid-slice delivery under test
-    let can_flag = parse_can_flag(&String::from_utf8_lossy(&rb(
+    let can_flag = parse_can_flag(&String::from_utf8_lossy(&fixture(
         "tests/arduino_periph_test/build/arduino_periph_test.ino.map",
     )));
     let (done, can_done) = pump_periph39_loop(&mut cpu, &mut mem, can_flag);
@@ -316,12 +329,12 @@ fn has_live_value(out: &str, key: &str) -> bool {
 /// devices first, after reset_ext_devices()).
 fn boot_image(path: &str) -> (Cpu, FlatMemory) {
     init();
-    let fw = std::fs::read(path).unwrap();
+    let fw = fixture(path);
     assert!(fw.len() >= 8, "firmware too small: {path}");
     let sp = u32::from_le_bytes([fw[0], fw[1], fw[2], fw[3]]);
     let pc = u32::from_le_bytes([fw[4], fw[5], fw[6], fw[7]]);
     assert!(sp != 0 && pc != 0, "bad vector table: {path}");
-    let mut mem = FlatMemory::new(64 * 1024, 20 * 1024);
+    let mut mem = crate::test_util::flat_memory(64 * 1024, 20 * 1024);
     mem.load(&fw, 0x08000000);
     let mut cpu = Cpu::new(sp, pc | 1);
     cpu.dsp = false; // Cortex-M3
@@ -354,10 +367,10 @@ fn run_until(cpu: &mut Cpu, mem: &mut FlatMemory, max: u64, min: u64, markers: &
 /// Firmware gallery: every other shipped demo boots fault-free natively and
 /// prints its banner + first live values (same bar as the browser presets).
 #[test]
+#[ignore = "requires upstream demo files in S50_STM32_FIXTURES"]
 fn firmware_gallery_native() {
     let _held = crate::test_util::lock();
     use crate::{add_i2c_eeprom, add_spi_flash, add_i2c_oled, add_lcd, reset_ext_devices};
-    let rb = |p: &str| std::fs::read(p).unwrap();
 
     // ADC on UART (PA0 sim value, prints every second).
     reset_ext_devices();
@@ -382,9 +395,9 @@ fn firmware_gallery_native() {
 
     // SPI flash + I2C EEPROM + OLED probe (setup-only prints).
     reset_ext_devices();
-    add_i2c_eeprom("I2C1", 0x50, &rb("tests/arduino_periph_test/build/eeprom.bin"));
+    add_i2c_eeprom("I2C1", 0x50, &fixture("tests/arduino_periph_test/build/eeprom.bin"));
     add_i2c_oled("I2C1", 0x3C, 128, 64);
-    add_spi_flash("SPI1", 0xEF4016, &rb("tests/arduino_periph_test/build/spi_flash.bin"), Some("PA4".to_string()));
+    add_spi_flash("SPI1", 0xEF4016, &fixture("tests/arduino_periph_test/build/spi_flash.bin"), Some("PA4".to_string()));
     let (mut cpu, mut mem) = boot_image("tests/arduino_flash_demo/build/arduino_flash_demo.ino.bin");
     let (done, out) = run_until(&mut cpu, &mut mem, 40_000_000, 0, &["JEDEC=EF4016", "OLED=found", "EEPROM wr=1 rd=42"]);
     assert!(cpu.fault.is_none(), "flash_demo faulted: {:?}", cpu.fault);

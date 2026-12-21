@@ -1,6 +1,19 @@
-use crate::system::{System, INSTRUCTION_COUNT, INTR_MASK_PRIMASK, INTR_MASK_BASEPRI};
-use std::sync::atomic::Ordering;
+use crate::system::System;
+use std::cell::Cell;
+use std::rc::Rc;
 use super::Peripheral;
+
+/// The part of the interrupt state that the CPU loop and the host read and
+/// write without borrowing the controller: the masks copied from the CPU on
+/// each batch, and a hint that something may be pending. The hint is set on
+/// every pend path and cleared lazily when a poll finds the queue empty, so
+/// a stale true costs one wasted poll and a missed IRQ is impossible.
+#[derive(Default)]
+pub struct IrqShared {
+    pub hint: Cell<bool>,
+    pub primask: Cell<u32>,
+    pub basepri: Cell<u32>,
+}
 
 const IRQ_COUNT: usize = 97;
 const IRQ_OFFSET: i32 = 16;
@@ -30,12 +43,13 @@ pub struct Nvic {
     pending_reg: [u32; REG_WORDS],
     active: [u32; REG_WORDS],
     priority: [u8; IRQ_COUNT],
-    /// System exception priorities for exceptions 4..15 (SHPR1-3). Default 0x80.
+    /// System exception priorities for exceptions 4..15 (SHPR1-3).
     sys_handler_priority: [u8; 16],
     /// Active exception priorities stack (top = current priority)
     active_prio_stack: Vec<u8>,
     /// Last IRQ popped by get_next_pending_intr (for same-batch fairness)
     last_popped: Option<i32>,
+    pub(crate) shared: Rc<IrqShared>,
 }
 
 impl Default for Nvic {
@@ -50,9 +64,10 @@ impl Default for Nvic {
             pending_reg: [0; REG_WORDS],
             active: [0; REG_WORDS],
             priority: [0; IRQ_COUNT],
-            sys_handler_priority: [0x80; 16],
+            sys_handler_priority: [0; 16],
             active_prio_stack: Vec::new(),
             last_popped: None,
+            shared: Rc::default(),
         }
     }
 }
@@ -75,7 +90,7 @@ impl Nvic {
         // All peripheral/USC/STIR/SysTick pends funnel through here: mark
         // the hot-loop hint mirror (conservative — invalid IRQs also mark;
         // a spurious hint costs one wasted borrow, never a missed IRQ).
-        crate::system::nvic_mark_pending();
+        self.shared.hint.set(true);
         if irq < 0 {
             self.pending |= 1u128 << (IRQ_OFFSET + irq);
         } else if let Some((idx, mask)) = Self::irq_reg_idx(irq) {
@@ -114,11 +129,12 @@ impl Nvic {
     }
 
     pub fn is_pending(&self, irq: i32) -> bool {
-        if let Some((idx, mask)) = Self::irq_reg_idx(irq) {
-            self.pending_reg[idx] & mask != 0
-        } else {
-            false
-        }
+        (-14..IRQ_COUNT as i32).contains(&irq)
+            && self.pending & (1u128 << (IRQ_OFFSET + irq)) != 0
+    }
+
+    pub(crate) fn has_external_pending(&self) -> bool {
+        self.pending >> IRQ_OFFSET != 0
     }
 
     fn fixed_exception_priority(irq: i32) -> Option<u8> {
@@ -134,7 +150,7 @@ impl Nvic {
             return p;
         }
         // System exceptions with programmable priority: read SHPR (via
-        // set_sys_handler_prio from SCB writes), default 0x80.
+        // set_sys_handler_prio from SCB writes).
         if irq < 0 {
             let exc = (irq + 16) as usize;
             if (4..16).contains(&exc) {
@@ -147,8 +163,8 @@ impl Nvic {
 
     /// SCB SHPR writes route here: set the priority of system exception `exc` (4..15).
     pub fn set_sys_handler_prio(&mut self, exc: usize, priority: u8) {
-        if (4..16).contains(&exc) {
-            self.sys_handler_priority[exc] = priority;
+        if matches!(exc, 4..=6 | 11 | 14 | 15) {
+            self.sys_handler_priority[exc] = priority & 0xf0;
         }
     }
 
@@ -175,7 +191,7 @@ impl Nvic {
         }
         let prio = self.exception_priority(irq);
         let current = self.current_priority(basepri);
-        prio < current
+        prio < current && (basepri == 0 || u32::from(prio) < basepri || irq == irq::NMI || irq == irq::HARD_FAULT)
     }
 
     fn find_highest_pending(&self, primask: u32, basepri: u32) -> Option<i32> {
@@ -183,6 +199,12 @@ impl Nvic {
     }
 
     fn find_highest_pending_excluding(&self, primask: u32, basepri: u32, exclude: Option<i32>) -> Option<i32> {
+        self.highest_pending_where(|irq| {
+            Some(irq) != exclude && self.can_fire(irq, primask, basepri)
+        })
+    }
+
+    fn highest_pending_where(&self, eligible: impl Fn(i32) -> bool) -> Option<i32> {
         let mut best: Option<i32> = None;
         let mut best_prio: u8 = 0xFF;
         let mut bits = self.pending;
@@ -195,8 +217,9 @@ impl Nvic {
             bits &= bits - 1;
             let irq = bit - IRQ_OFFSET as i32;
             if irq < -14 || irq >= IRQ_COUNT as i32 { continue; }
-            if Some(irq) == exclude { continue; }
-            if !self.can_fire(irq, primask, basepri) { continue; }
+            if !eligible(irq) { continue; }
+            // Fixed exceptions precede any programmable priority, including zero.
+            if Self::fixed_exception_priority(irq).is_some() { return Some(irq); }
             let prio = self.exception_priority(irq);
             if best.is_none() || prio < best_prio {
                 best = Some(irq);
@@ -212,18 +235,22 @@ impl Nvic {
         self.find_highest_pending(primask, basepri).is_some()
     }
 
+    /// PM0056 §4.4.3: VECTPENDING reports an exception number. BASEPRI
+    /// participates in this non-consuming read, while PRIMASK does not.
     pub fn get_pending_vector(&self) -> u32 {
-        if self.pending != 0 {
-            let bit = self.pending.trailing_zeros();
-            bit - IRQ_OFFSET as u32
-        } else {
-            0
-        }
+        let basepri = self.shared.basepri.get();
+        self.highest_pending_where(|irq| {
+            (irq < 0 || self.is_enabled(irq))
+                && (basepri == 0
+                    || Self::fixed_exception_priority(irq).is_some()
+                    || u32::from(self.exception_priority(irq)) < basepri)
+        })
+        .map_or(0, |irq| (IRQ_OFFSET + irq) as u32)
     }
 
     pub fn get_next_pending_intr(&mut self) -> Option<i32> {
-        let primask = INTR_MASK_PRIMASK.load(Ordering::Relaxed);
-        let basepri = INTR_MASK_BASEPRI.load(Ordering::Relaxed);
+        let primask = self.shared.primask.get();
+        let basepri = self.shared.basepri.get();
         let mut irq = self.find_highest_pending(primask, basepri)?;
         // Fairness: if the IRQ that just ran re-pended itself (e.g. UART TXE
         // draining a software TX ring), yield to another pending IRQ so one
@@ -273,9 +300,9 @@ impl Nvic {
         }
     }
 
-    pub fn maybe_set_systick_intr_pending(&mut self) {
+    pub fn maybe_set_systick_intr_pending(&mut self, now: u64) {
         if let Some(systick_period) = self.systick_period {
-            let n = INSTRUCTION_COUNT.load(Ordering::Relaxed);
+            let n = now;
             let elapsed = n.saturating_sub(self.last_systick_trigger);
             if elapsed >= systick_period as u64 {
                 // Deliver any number of elapsed 1ms ticks, not just one per
@@ -368,7 +395,7 @@ impl Peripheral for Nvic {
                 let newly_enabled = self.enable[i] & !was;
                 let newly_pending = self.pending_reg[i] & newly_enabled;
                 if newly_pending != 0 {
-                    crate::system::nvic_mark_pending();
+                    self.shared.hint.set(true);
                 }
                 for b in 0..32 {
                     if newly_pending & (1 << b) != 0 {
@@ -385,7 +412,7 @@ impl Peripheral for Nvic {
                 let new_pending = value & !self.pending_reg[i];
                 self.pending_reg[i] |= value;
                 if new_pending != 0 {
-                    crate::system::nvic_mark_pending();
+                    self.shared.hint.set(true);
                 }
                 for b in 0..32 {
                     if new_pending & (1 << b) != 0 {
