@@ -35,6 +35,7 @@ impl Peripherals {
             chip: Some(chip),
             fpexc: core::cell::Cell::new(true),
         };
+        ps.f4.timer_pins.set(chip.timer_pins);
         {
             let mut ports = ps.f4.ports.borrow_mut();
             for (i, port) in ports.iter_mut().enumerate() {
