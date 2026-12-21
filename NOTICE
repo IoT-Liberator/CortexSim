@@ -11,8 +11,11 @@ crates/core/src/cpu are ported from danish9661/STM32-emulator
 (stm32-periph-wasm, commit df1dcbf), by the same author, also under the MIT
 License (Copyright (c) 2026 Danish).
 
-crates/machine and the STM32F4 peripheral models under crates/core/src/f4
-are new code of this repository.
+crates/purifier, crates/runner, tools/diffuzz, the chip descriptions,
+the Mcu API and the STM32F4 peripheral models under crates/core/src/f4
+are new code of this repository. tools/diffuzz links Unicorn (GPL-2.0)
+at build time from a user-supplied library; Unicorn is not part of this
+repository.
 
 This repository contains no vendor firmware, no dump and no identifier of a
 device. Firmware images are supplied by the user from their own builds.

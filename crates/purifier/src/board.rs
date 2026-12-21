@@ -188,7 +188,11 @@ impl Board {
                     sys.p.rx_byte(sys, USART6, 0);
                     next_pms = ms_now - ms_now % pms_period + pms_period;
                 }
-                let wish = next_pump.min(if pms_period != 0 { next_pms } else { u64::MAX });
+                let wish = (if step != 0 { next_pump } else { u64::MAX })
+                    .min(if pms_period != 0 { next_pms } else { u64::MAX });
+                if wish == u64::MAX {
+                    return Ok(None);
+                }
                 Ok(Some(sys.p.f4.clocks.borrow().cycle_at_ps(wish as u128 * 1_000_000_000)))
             };
             // The clock tree can change while running: aim at the target
