@@ -10,6 +10,7 @@
 use pemu_core::f4::{PinEvent, WaveEvent};
 use pemu_core::system::System;
 
+pub mod clrc663;
 pub mod ee24;
 pub mod pms;
 pub mod pwm_out;
@@ -19,6 +20,7 @@ pub mod fan;
 pub mod switch;
 pub mod touch;
 
+pub use clrc663::{Clrc663, Ntag, Password};
 pub use ee24::Ee24;
 pub use pms::Pms;
 pub use pwm_out::PwmOut;

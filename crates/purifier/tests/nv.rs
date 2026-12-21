@@ -146,3 +146,22 @@ fn a_failed_read_out_runs_the_motor_only_after_it_has_ended() {
     s.run_ms(1000);
     assert_eq!(s.b.ee.borrow().reads, reads, "nv: the motor ran while the EEPROM was still being read");
 }
+
+/// Not in nv.robot (Renode has no reader): with a filter tag fitted the
+/// firmware records the tag's UID in the EEPROM at start (two words of its
+/// own at 0x0400, DRIVER_RFID.md), so "never written" holds only without
+/// a tag.
+#[test]
+fn a_fitted_filter_tag_is_recorded_in_the_eeprom() {
+    let Some(mut s) = prepare_link(SIM) else { return };
+    let uid = [0x04, 0x31, 0x41, 0x59, 0x26, 0x53, 0x58];
+    s.b.rfid.borrow_mut().tag = Some(pemu_purifier::devices::Ntag::new(uid, pemu_purifier::devices::Password::Any));
+    s.establish();
+    s.host_run(4000);
+    let e = s.b.ee.borrow();
+    eprintln!("EEPROM page writes: {:02x?}", e.write_log);
+    let mut lo = uid[..4].to_vec();
+    let mut hi = uid[4..].to_vec();
+    hi.push(0x5A);
+    assert_eq!(e.write_log, vec![(0x0400, std::mem::take(&mut lo)), (0x0404, std::mem::take(&mut hi))], "UID words not at 0x0400/0x0404");
+}

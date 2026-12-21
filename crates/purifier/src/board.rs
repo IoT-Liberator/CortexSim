@@ -6,7 +6,7 @@
 
 use crate::devices::fan::{Fan, FanParams};
 use crate::devices::switch::Switch;
-use crate::devices::{Device, Ee24, Io, Pms, PwmOut, Ssd1327, Sht3x, Touch};
+use crate::devices::{Clrc663, Device, Ee24, Io, Ntag, Password, Pms, PwmOut, Ssd1327, Sht3x, Touch};
 use crate::elf::Elf;
 use crate::miio::MiioHost;
 use pemu_core::chip::STM32F412RE;
@@ -38,7 +38,15 @@ pub struct Options {
     pub instant_log_uart: bool,
     /// What runs after a system reset (SYSRESETREQ, the watchdog).
     pub after_reset: AfterReset,
+    /// A filter tag in the reader's field at power-on: a new filter (use
+    /// 0), synthetic UID, password learned from the firmware. Off by
+    /// default, as in the Renode suites (no reader there): with a tag the
+    /// firmware records its UID in the EEPROM at start.
+    pub filter_tag: bool,
 }
+
+/// UID of the default tag: NXP maker code, the rest synthetic.
+pub const SYNTHETIC_TAG_UID: [u8; 7] = [0x04, 0x5E, 0x11, 0x7A, 0x22, 0x80, 0x01];
 
 /// The image holds the application only; the stock loader is not in it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -54,7 +62,7 @@ pub enum AfterReset {
 
 impl Default for Options {
     fn default() -> Self {
-        Options { host_step_ms: 20, pms_period_ms: 1000, eeprom: None, fan: FanParams::renode_sim(), instant_log_uart: true, after_reset: AfterReset::Halt }
+        Options { host_step_ms: 20, pms_period_ms: 1000, eeprom: None, fan: FanParams::renode_sim(), instant_log_uart: true, after_reset: AfterReset::Halt, filter_tag: false }
     }
 }
 
@@ -86,6 +94,8 @@ pub struct Board {
     pub host: MiioHost,
     pub sht: Rc<RefCell<Sht3x>>,
     pub ee: Rc<RefCell<Ee24>>,
+    /// Filter RFID reader (reset PB8) with a tag in its field.
+    pub rfid: Rc<RefCell<Clrc663>>,
     pub touch: Rc<RefCell<Touch>>,
     pub oled: Rc<RefCell<Ssd1327>>,
     pub fan: Rc<RefCell<Fan>>,
@@ -131,6 +141,10 @@ impl Board {
         hub.hse_hz.set(HSE_HZ);
         let sht = Rc::new(RefCell::new(Sht3x::new()));
         let ee = Rc::new(RefCell::new(Ee24::renode_default()));
+        let rfid = Rc::new(RefCell::new(Clrc663::new((1, 8))));
+        if opts.filter_tag {
+            rfid.borrow_mut().tag = Some(Ntag::new(SYNTHETIC_TAG_UID, Password::Any));
+        }
         if let Some(img) = &opts.eeprom {
             ee.borrow_mut().load(img);
         }
@@ -141,6 +155,7 @@ impl Board {
             let mut i2c = hub.i2c_devs.borrow_mut();
             i2c[1].push((0x44, sht.clone()));
             i2c[1].push((0x50, ee.clone()));
+            i2c[1].push((crate::devices::clrc663::ADDRESS, rfid.clone()));
             i2c[3].push((0x10, touch.clone()));
             hub.spi_devs.borrow_mut()[2] = Some(oled.clone());
         }
@@ -179,6 +194,7 @@ impl Board {
             host: MiioHost::new(),
             sht,
             ee,
+            rfid,
             touch,
             oled,
             fan,
