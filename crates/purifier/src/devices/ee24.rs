@@ -37,6 +37,8 @@ pub struct Ee24 {
     pub reads: u64,
     pub read_bytes: u64,
     pub data_writes: u64,
+    /// Every page write: (first address, bytes).
+    pub write_log: Vec<(usize, Vec<u8>)>,
     pub write_cycles: u64,
     pub busy_nacks: u64,
     pub aborted_writes: u64,
@@ -62,6 +64,7 @@ impl Ee24 {
             reads: 0,
             read_bytes: 0,
             data_writes: 0,
+            write_log: Vec::new(),
             write_cycles: 0,
             busy_nacks: 0,
             aborted_writes: 0,
@@ -134,6 +137,7 @@ impl Ee24 {
             self.data_writes += 1;
             col = (col + 1) & (self.page - 1);
         }
+        self.write_log.push((addr, data));
         self.ptr = base + col;
         self.write_cycles += 1;
         self.busy_until_ps = now_ps(sys) + self.t_wr_us * 1_000_000;

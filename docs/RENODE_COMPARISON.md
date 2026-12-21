@@ -24,6 +24,8 @@ evidence in the firmware repository supports, or that there is none.
 | buzzer.robot | tests/buzzer.rs | 5 | 5 (2 with longer waits) |
 | input.robot | tests/input.rs | 9 | 9 |
 | (none) | tests/leds.rs | 2 new | 2 |
+| (none; Renode has no reader) | tests/rfid.rs | 8 new | 8 |
+| nv.robot (extension) | tests/nv.rs | +1 new (tag fitted) | 1 |
 
 ## Disagreements
 
@@ -132,4 +134,22 @@ Writing the flag found an emulator bug: FLASH_CR kept its reset LOCK bit
 in the stored value, so the firmware's read-modify-write after unlocking
 locked the interface again and the flag write was reported as an
 unmodelled flash store. Fixed, with a unit test.
+
+### Filter tag: a CPU bug found, and the EEPROM is written at start
+
+Renode has no CLRC663 model, so the tag path never ran there. Here
+(`devices/clrc663.rs`, an NTAG213 behind a CLRC663-family reader; the
+module lists which parts rest on the bench, the datasheets or ISO/IEC
+14443 alone) it runs, and it found an emulator bug: LDREX/STREX added
+their 8-bit offset in bytes instead of words (ARMv7-M A7.7.52/167:
+imm32 = imm8:'00'). The firmware's `TARGET[32].swap` (the tag UID cell) then
+landed on `TARGET[8]`, and the save loop wrote the UID over
+`AQI_THRESHOLD_GOOD_H` (0x01F4) and `LEVEL_SPEED[0]` (0x0200). Fixed, with
+an ISA test. The same line is in the RobotSim core this crate came from.
+
+With a tag fitted the firmware records its UID at EEPROM 0x0400/0x0404
+at start (DRIVER_RFID.md), so nv.robot's "never written" holds only
+without a tag, which is how the suites run and the board's default
+(`Options::filter_tag` false). `a_fitted_filter_tag_is_recorded_in_the_eeprom`
+covers the other case.
 
