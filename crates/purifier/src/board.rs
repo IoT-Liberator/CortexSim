@@ -306,6 +306,13 @@ impl Board {
     }
 
     /// Run `ms` of virtual time with the host answering every step.
+    /// A reset from the NRST pin (the reset button, or a supervisor), now.
+    pub fn pin_reset(&mut self) {
+        let boot = (self.opts.after_reset == AfterReset::Boot).then_some(self.boot_vtor);
+        self.mcu.system_reset(pemu_core::f4::rcc::CSR_PINRSTF, boot);
+        self.reset_log.push((self.mcu.ns(), "NRST"));
+    }
+
     pub fn run_ms(&mut self, ms: u64) -> Stop {
         let target_ns = self.mcu.ns() + ms * 1_000_000;
         let mut host = std::mem::replace(&mut self.host, MiioHost::new());
