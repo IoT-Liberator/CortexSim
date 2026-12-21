@@ -4,7 +4,9 @@
 //! door switch PB4, button PC12 (active low), touch IRQ PC7, fan FG PA0,
 //! OLED D/C PB14.
 
-use crate::devices::{pms_frame, Ee24, Ssd1327, Sht3x, Touch};
+use crate::devices::fan::{Fan, FanParams};
+use crate::devices::switch::Switch;
+use crate::devices::{pms_frame, Device, Ee24, Io, Ssd1327, Sht3x, Touch};
 use crate::elf::Elf;
 use crate::miio::MiioHost;
 use pemu_core::chip::STM32F412RE;
@@ -26,11 +28,13 @@ pub struct Options {
     pub pms_period_ms: u64,
     /// EEPROM contents at power-on (None: erased).
     pub eeprom: Option<Vec<u8>>,
+    /// Fan physics.
+    pub fan: FanParams,
 }
 
 impl Default for Options {
     fn default() -> Self {
-        Options { host_step_ms: 20, pms_period_ms: 1000, eeprom: None }
+        Options { host_step_ms: 20, pms_period_ms: 1000, eeprom: None, fan: FanParams::renode_sim() }
     }
 }
 
@@ -64,6 +68,11 @@ pub struct Board {
     pub ee: Rc<RefCell<Ee24>>,
     pub touch: Rc<RefCell<Touch>>,
     pub oled: Rc<RefCell<Ssd1327>>,
+    pub fan: Rc<RefCell<Fan>>,
+    pub door: Rc<RefCell<Switch>>,
+    pub button: Rc<RefCell<Switch>>,
+    /// Every pin/time-driven device, in the order they are served.
+    pub devices: Vec<Rc<RefCell<dyn Device>>>,
     pub opts: Options,
     /// Bytes each USART sent (index 1..=6), with their cycle.
     pub serial: [Vec<(u64, u8)>; 7],
@@ -72,6 +81,15 @@ pub struct Board {
     next_pms_ms: u64,
     /// MCU bytes on the MIIO line not yet seen by the host.
     host_rx: Vec<u8>,
+}
+
+fn wave_words(e: &pemu_core::f4::WaveEvent) -> [u64; 5] {
+    use pemu_core::f4::Wave;
+    let (a, b, c) = match e.wave {
+        Wave::Level(l) => (u64::from(l), 0, 0),
+        Wave::Periodic { rise_ps, period_ps, high_ps } => (rise_ps, period_ps, high_ps),
+    };
+    [0x200 | (e.port as u64) << 4 | e.pin as u64, e.cycle, a, b, c]
 }
 
 impl Board {
@@ -99,14 +117,25 @@ impl Board {
             i2c[3].push((0x10, touch.clone()));
             hub.spi_devs.borrow_mut()[2] = Some(oled.clone());
         }
+        // Fan: clock on PA1 (TIM5_CH2), FG on PA0, brake on PC2. Door
+        // switch on PB4 (open reads 1), rear button on PC12 (pressed 0).
+        let fan = Rc::new(RefCell::new(Fan::new(opts.fan, (0, 1), (0, 0), (2, 2))));
+        let door = Rc::new(RefCell::new(Switch::new(1, 4, true)));
+        let button = Rc::new(RefCell::new(Switch::new(2, 12, false)));
         // Inputs at rest: door closed (PB4 low), button released (PC12
         // high), touch IRQ idle (PC7 low), fan FG idle (PA0 low).
         let sys = mcu.sys.clone();
-        hub.drive_pin(&sys, 1, 4, Some(false));
-        hub.drive_pin(&sys, 2, 12, Some(true));
+        {
+            let io = Io::new(&sys);
+            door.borrow_mut().apply(&io, false);
+            button.borrow_mut().apply(&io, false);
+            door.borrow_mut().changes = 0;
+            button.borrow_mut().changes = 0;
+        }
         hub.drive_pin(&sys, 2, 7, Some(false));
         hub.drive_pin(&sys, 0, 0, Some(false));
         hub.pin_events.borrow_mut().clear();
+        let devices: Vec<Rc<RefCell<dyn Device>>> = vec![fan.clone(), door.clone(), button.clone()];
         mcu.start_at_vector_table(SLOT_VTOR);
         let next_pms_ms = opts.pms_period_ms;
         Ok(Board {
@@ -117,6 +146,10 @@ impl Board {
             ee,
             touch,
             oled,
+            fan,
+            door,
+            button,
+            devices,
             next_pump_ms: opts.host_step_ms,
             next_pms_ms,
             opts,
@@ -138,9 +171,50 @@ impl Board {
                 self.serial[port].push((b.cycle, b.byte));
             }
         }
-        for e in sys.p.f4.pin_events.borrow_mut().drain(..) {
+        let pins: Vec<_> = sys.p.f4.pin_events.borrow_mut().drain(..).collect();
+        let waves: Vec<_> = sys.p.f4.wave_events.borrow_mut().drain(..).collect();
+        let io = Io::new(sys);
+        for e in &pins {
             self.trace.add(&[0x100 | e.port as u64, e.cycle, e.pin as u64, e.level as u64]);
+            for d in &self.devices {
+                d.borrow_mut().pin(&io, e);
+            }
         }
+        for e in &waves {
+            self.trace.add(&wave_words(e));
+            for d in &self.devices {
+                d.borrow_mut().wave(&io, e);
+            }
+        }
+    }
+
+    /// Virtual time now (ps).
+    pub fn now_ps(&self) -> u64 {
+        self.mcu.sys.p.f4.ps(self.mcu.now())
+    }
+    /// Virtual time now (us), as the Renode models report it.
+    pub fn now_us(&self) -> u64 {
+        self.now_ps() / 1_000_000
+    }
+    /// Open (true) or close the filter door now.
+    pub fn set_door(&mut self, open: bool) {
+        let t = self.now_ps();
+        self.door.borrow_mut().set_at(t, open);
+    }
+    /// Press (true) or release the rear button now.
+    pub fn set_button(&mut self, pressed: bool) {
+        let t = self.now_ps();
+        self.button.borrow_mut().set_at(t, pressed);
+    }
+    /// Block or free the fan rotor now.
+    pub fn set_stalled(&mut self, stalled: bool) {
+        let t = self.now_ps();
+        self.fan.borrow_mut().set_stalled(t, stalled);
+    }
+    /// Inject `n` noise pulses on FG now.
+    pub fn pulse_fg(&mut self, n: u32) {
+        let t = self.now_ps();
+        self.fan.borrow_mut().pulse_fg(t, n);
     }
 
     /// Run `ms` of virtual time with the host answering every step.
@@ -153,6 +227,7 @@ impl Board {
         let step = self.opts.host_step_ms;
         let pms_period = self.opts.pms_period_ms;
         let mut pending_rx: Vec<u8> = std::mem::take(&mut self.host_rx);
+        let devices = self.devices.clone();
         let stop = {
             let mut hook = |sys: &System, now: u64| -> Result<Option<u64>, ()> {
                 let clocks = sys.p.f4.clocks.borrow();
@@ -170,8 +245,35 @@ impl Board {
                             }
                         }
                     }
-                    for e in sys.p.f4.pin_events.borrow_mut().drain(..) {
+                    let pins: Vec<_> = sys.p.f4.pin_events.borrow_mut().drain(..).collect();
+                    let waves: Vec<_> = sys.p.f4.wave_events.borrow_mut().drain(..).collect();
+                    let io = Io::new(sys);
+                    for e in &pins {
                         trace.add(&[0x100 | e.port as u64, e.cycle, e.pin as u64, e.level as u64]);
+                        for d in &devices {
+                            d.borrow_mut().pin(&io, e);
+                        }
+                    }
+                    for e in &waves {
+                        trace.add(&wave_words(e));
+                        for d in &devices {
+                            d.borrow_mut().wave(&io, e);
+                        }
+                    }
+                }
+                // Devices due now act; the earliest next action bounds the slice.
+                let now_ps = sys.p.f4.ps(now);
+                let mut next_dev: Option<u64> = None;
+                {
+                    let io = Io::new(sys);
+                    for d in &devices {
+                        let due = d.borrow().next_ps().is_some_and(|t| t <= now_ps);
+                        if due {
+                            d.borrow_mut().act(&io, now_ps);
+                        }
+                        if let Some(t) = d.borrow().next_ps() {
+                            next_dev = Some(next_dev.map_or(t, |b: u64| b.min(t)));
+                        }
                     }
                 }
                 if step != 0 && ms_now >= next_pump {
@@ -190,10 +292,14 @@ impl Board {
                 }
                 let wish = (if step != 0 { next_pump } else { u64::MAX })
                     .min(if pms_period != 0 { next_pms } else { u64::MAX });
-                if wish == u64::MAX {
+                let mut wish_ps = if wish == u64::MAX { u128::MAX } else { wish as u128 * 1_000_000_000 };
+                if let Some(t) = next_dev {
+                    wish_ps = wish_ps.min(t as u128);
+                }
+                if wish_ps == u128::MAX {
                     return Ok(None);
                 }
-                Ok(Some(sys.p.f4.clocks.borrow().cycle_at_ps(wish as u128 * 1_000_000_000)))
+                Ok(Some(sys.p.f4.clocks.borrow().cycle_at_ps(wish_ps).max(now + 1)))
             };
             // The clock tree can change while running: aim at the target
             // time under the current clocks and go again until reached.

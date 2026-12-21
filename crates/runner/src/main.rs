@@ -30,6 +30,7 @@ fn main() {
             "--no-stop-on-strict" => stop_on_strict = false,
             // Benchmark aid: no MIIO host (nobody answers on USART1).
             "--no-host" => opts.host_step_ms = 0,
+            "--bench-fan" => opts.fan = pemu_purifier::devices::fan::FanParams::bench_3h(),
             "--watch" => {
                 i += 1;
                 watch.push(u32::from_str_radix(args[i].trim_start_matches("0x"), 16).expect("hex address"));
@@ -137,6 +138,10 @@ fn main() {
     if let Some(p) = log2 {
         let data: Vec<u8> = b.serial[2].iter().map(|x| x.1).collect();
         std::fs::write(p, data).expect("write usart2 log");
+    }
+    {
+        let f = b.fan.borrow();
+        println!("fan: clock {} Hz  episodes {}  fg pulses {}  rpm {:.0}  last start {} us stop {} us  brake edges {}", f.clock_hz(), f.run_episodes, f.fg_pulses, f.rpm(), f.last_start_us, f.last_stop_us, f.brake_edges);
     }
     println!("usart bytes: 1={} 2={} 6={}", b.serial[1].len(), b.serial[2].len(), b.serial[6].len());
 }

@@ -96,7 +96,41 @@ pub struct ChipDesc {
     /// CCR reset value (STKALIGN on Cortex-M4).
     pub ccr_reset: u32,
     pub periphs: &'static [PeriphDesc],
+    /// Timer channel outputs reachable through the GPIO alternate
+    /// functions (datasheet pin tables).
+    pub timer_pins: &'static [TimPin],
 }
+
+/// A timer channel output on a pin: `port`/`pin` with alternate function
+/// `af` carries channel `channel` (0-based) of timer `timer`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TimPin {
+    pub port: u8,
+    pub pin: u8,
+    pub af: u8,
+    pub timer: u8,
+    pub channel: u8,
+}
+
+const fn tp(port: u8, pin: u8, af: u8, timer: u8, channel: u8) -> TimPin {
+    TimPin { port, pin, af, timer, channel }
+}
+
+/// STM32F412 LQFP64 timer channel pins (DS11139 table 11, CH1-CH4 only;
+/// complementary outputs are not listed).
+pub static F412_TIMER_PINS: &[TimPin] = &[
+    tp(0, 8, 1, 1, 0), tp(0, 9, 1, 1, 1), tp(0, 10, 1, 1, 2), tp(0, 11, 1, 1, 3),
+    tp(0, 0, 1, 2, 0), tp(0, 1, 1, 2, 1), tp(0, 2, 1, 2, 2), tp(0, 3, 1, 2, 3),
+    tp(0, 5, 1, 2, 0), tp(0, 15, 1, 2, 0), tp(1, 3, 1, 2, 1), tp(1, 10, 1, 2, 2),
+    tp(0, 6, 2, 3, 0), tp(0, 7, 2, 3, 1), tp(1, 0, 2, 3, 2), tp(1, 1, 2, 3, 3),
+    tp(1, 4, 2, 3, 0), tp(1, 5, 2, 3, 1), tp(2, 6, 2, 3, 0), tp(2, 7, 2, 3, 1),
+    tp(2, 8, 2, 3, 2), tp(2, 9, 2, 3, 3),
+    tp(1, 6, 2, 4, 0), tp(1, 7, 2, 4, 1), tp(1, 8, 2, 4, 2), tp(1, 9, 2, 4, 3),
+    tp(0, 0, 2, 5, 0), tp(0, 1, 2, 5, 1), tp(0, 2, 2, 5, 2), tp(0, 3, 2, 5, 3),
+    tp(2, 6, 3, 8, 0), tp(2, 7, 3, 8, 1), tp(2, 8, 3, 8, 2), tp(2, 9, 3, 8, 3),
+    tp(0, 2, 3, 9, 0), tp(0, 3, 3, 9, 1), tp(1, 8, 3, 10, 0), tp(1, 9, 3, 11, 0),
+    tp(1, 14, 9, 12, 0), tp(1, 15, 9, 12, 1), tp(0, 6, 9, 13, 0), tp(0, 7, 9, 14, 0),
+];
 
 const fn p(name: &'static str, model: Model, base: u32, size: u32, irqs: &'static [u16]) -> PeriphDesc {
     PeriphDesc { name, model, base, size, irqs }
@@ -161,6 +195,7 @@ pub static STM32F412RE: ChipDesc = ChipDesc {
         // Cortex-M debug
         p("DBGMCU", Model::F4Dbgmcu, 0xE004_2000, 0x400, &[]),
     ],
+    timer_pins: F412_TIMER_PINS,
 };
 
 impl ChipDesc {
