@@ -6,10 +6,11 @@
 
 use crate::devices::fan::{Fan, FanParams};
 use crate::devices::switch::Switch;
-use crate::devices::{pms_frame, Device, Ee24, Io, Ssd1327, Sht3x, Touch};
+use crate::devices::{Device, Ee24, Io, Pms, Ssd1327, Sht3x, Touch};
 use crate::elf::Elf;
 use crate::miio::MiioHost;
 use pemu_core::chip::STM32F412RE;
+use pemu_core::f4::UartByte;
 use pemu_core::mcu::{Mcu, Stop};
 use pemu_core::system::System;
 use std::cell::RefCell;
@@ -30,11 +31,16 @@ pub struct Options {
     pub eeprom: Option<Vec<u8>>,
     /// Fan physics.
     pub fan: FanParams,
+    /// USART2 (the sim build's defmt channel) sends in zero time, as in
+    /// Renode. The sim logger sends each frame with interrupts masked, so
+    /// at its nominal 115200 baud a log line holds off the USART1 interrupt
+    /// for about a millisecond and MIIO replies overrun.
+    pub instant_log_uart: bool,
 }
 
 impl Default for Options {
     fn default() -> Self {
-        Options { host_step_ms: 20, pms_period_ms: 1000, eeprom: None, fan: FanParams::renode_sim() }
+        Options { host_step_ms: 20, pms_period_ms: 1000, eeprom: None, fan: FanParams::renode_sim(), instant_log_uart: true }
     }
 }
 
@@ -69,6 +75,7 @@ pub struct Board {
     pub touch: Rc<RefCell<Touch>>,
     pub oled: Rc<RefCell<Ssd1327>>,
     pub fan: Rc<RefCell<Fan>>,
+    pub pms: Rc<RefCell<Pms>>,
     pub door: Rc<RefCell<Switch>>,
     pub button: Rc<RefCell<Switch>>,
     /// Every pin/time-driven device, in the order they are served.
@@ -78,7 +85,6 @@ pub struct Board {
     pub serial: [Vec<(u64, u8)>; 7],
     pub trace: Trace,
     next_pump_ms: u64,
-    next_pms_ms: u64,
     /// MCU bytes on the MIIO line not yet seen by the host.
     host_rx: Vec<u8>,
 }
@@ -100,13 +106,14 @@ impl Board {
             mcu.load(&s.data, s.paddr);
         }
         let hub = &mcu.sys.p.f4;
+        if opts.instant_log_uart {
+            hub.uart_instant_tx.set(1 << 2);
+        }
         hub.hse_hz.set(HSE_HZ);
         let sht = Rc::new(RefCell::new(Sht3x::new()));
         let ee = Rc::new(RefCell::new(Ee24::new()));
         if let Some(img) = &opts.eeprom {
-            let mut e = ee.borrow_mut();
-            let n = img.len().min(e.memory.len());
-            e.memory[..n].copy_from_slice(&img[..n]);
+            ee.borrow_mut().load(img);
         }
         let touch = Rc::new(RefCell::new(Touch::new()));
         let oled = Rc::new(RefCell::new(Ssd1327::new()));
@@ -135,9 +142,11 @@ impl Board {
         hub.drive_pin(&sys, 2, 7, Some(false));
         hub.drive_pin(&sys, 0, 0, Some(false));
         hub.pin_events.borrow_mut().clear();
-        let devices: Vec<Rc<RefCell<dyn Device>>> = vec![fan.clone(), door.clone(), button.clone()];
+        // PM sensor on USART6, SET line PA15.
+        let pms = Rc::new(RefCell::new(Pms::new(6, USART6, (0, 15))));
+        pms.borrow_mut().period_ms = opts.pms_period_ms;
+        let devices: Vec<Rc<RefCell<dyn Device>>> = vec![fan.clone(), door.clone(), button.clone(), pms.clone()];
         mcu.start_at_vector_table(SLOT_VTOR);
-        let next_pms_ms = opts.pms_period_ms;
         Ok(Board {
             mcu,
             elf,
@@ -147,11 +156,11 @@ impl Board {
             touch,
             oled,
             fan,
+            pms,
             door,
             button,
             devices,
             next_pump_ms: opts.host_step_ms,
-            next_pms_ms,
             opts,
             serial: Default::default(),
             trace: Trace::new(),
@@ -164,16 +173,23 @@ impl Board {
     }
 
     fn collect(&mut self, sys: &System) {
-        let mut tx = sys.p.f4.uart_tx.borrow_mut();
-        for (port, bytes) in tx.iter_mut().enumerate() {
-            for b in bytes.drain(..) {
-                self.trace.add(&[port as u64, b.cycle, b.byte as u64]);
-                self.serial[port].push((b.cycle, b.byte));
+        let sent: Vec<(usize, UartByte)> = {
+            let mut tx = sys.p.f4.uart_tx.borrow_mut();
+            tx.iter_mut().enumerate().flat_map(|(p, v)| v.drain(..).map(move |b| (p, b))).collect()
+        };
+        let io = Io::new(sys);
+        for (port, b) in sent {
+            self.trace.add(&[port as u64, b.cycle, b.byte as u64]);
+            self.serial[port].push((b.cycle, b.byte));
+            if port == 1 {
+                self.host_rx.push(b.byte);
+            }
+            for d in &self.devices {
+                d.borrow_mut().uart(&io, port, b.byte, b.cycle);
             }
         }
         let pins: Vec<_> = sys.p.f4.pin_events.borrow_mut().drain(..).collect();
         let waves: Vec<_> = sys.p.f4.wave_events.borrow_mut().drain(..).collect();
-        let io = Io::new(sys);
         for e in &pins {
             self.trace.add(&[0x100 | e.port as u64, e.cycle, e.pin as u64, e.level as u64]);
             for d in &self.devices {
@@ -223,9 +239,8 @@ impl Board {
         let mut host = std::mem::replace(&mut self.host, MiioHost::new());
         let mut serial = std::mem::take(&mut self.serial);
         let mut trace = self.trace;
-        let (mut next_pump, mut next_pms) = (self.next_pump_ms, self.next_pms_ms);
+        let mut next_pump = self.next_pump_ms;
         let step = self.opts.host_step_ms;
-        let pms_period = self.opts.pms_period_ms;
         let mut pending_rx: Vec<u8> = std::mem::take(&mut self.host_rx);
         let devices = self.devices.clone();
         let stop = {
@@ -235,14 +250,19 @@ impl Board {
                 drop(clocks);
                 // Serial output and pin changes into the trace.
                 {
-                    let mut tx = sys.p.f4.uart_tx.borrow_mut();
-                    for (port, bytes) in tx.iter_mut().enumerate() {
-                        for b in bytes.drain(..) {
-                            trace.add(&[port as u64, b.cycle, b.byte as u64]);
-                            serial[port].push((b.cycle, b.byte));
-                            if port == 1 {
-                                pending_rx.push(b.byte);
-                            }
+                    let sent: Vec<(usize, UartByte)> = {
+                        let mut tx = sys.p.f4.uart_tx.borrow_mut();
+                        tx.iter_mut().enumerate().flat_map(|(p, v)| v.drain(..).map(move |b| (p, b))).collect()
+                    };
+                    let io = Io::new(sys);
+                    for (port, b) in sent {
+                        trace.add(&[port as u64, b.cycle, b.byte as u64]);
+                        serial[port].push((b.cycle, b.byte));
+                        if port == 1 {
+                            pending_rx.push(b.byte);
+                        }
+                        for d in &devices {
+                            d.borrow_mut().uart(&io, port, b.byte, b.cycle);
                         }
                     }
                     let pins: Vec<_> = sys.p.f4.pin_events.borrow_mut().drain(..).collect();
@@ -285,13 +305,7 @@ impl Board {
                     }
                     next_pump = ms_now - ms_now % step + step;
                 }
-                if pms_period != 0 && ms_now >= next_pms {
-                    sys.p.f4.uart_rx.borrow_mut()[6].extend(pms_frame(86));
-                    sys.p.rx_byte(sys, USART6, 0);
-                    next_pms = ms_now - ms_now % pms_period + pms_period;
-                }
-                let wish = (if step != 0 { next_pump } else { u64::MAX })
-                    .min(if pms_period != 0 { next_pms } else { u64::MAX });
+                let wish = if step != 0 { next_pump } else { u64::MAX };
                 let mut wish_ps = if wish == u64::MAX { u128::MAX } else { wish as u128 * 1_000_000_000 };
                 if let Some(t) = next_dev {
                     wish_ps = wish_ps.min(t as u128);
@@ -317,7 +331,6 @@ impl Board {
         self.serial = serial;
         self.trace = trace;
         self.next_pump_ms = next_pump;
-        self.next_pms_ms = next_pms;
         let sys = self.mcu.sys.clone();
         self.collect(&sys);
         stop

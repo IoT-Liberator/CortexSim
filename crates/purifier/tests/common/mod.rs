@@ -115,4 +115,102 @@ impl Sim {
         let base = self.symbol("SIM_KEY_EVENTS");
         [0, 1, 2, 3].map(|i| self.read32(base + 4 * i))
     }
+
+    // MIIO host (MiioHost.py keywords) ----------------------------------
+
+    /// "Host Run": the board answers the link every 20 ms on its own.
+    pub fn host_run(&mut self, ms: u64) {
+        self.run_ms(ms);
+    }
+    pub fn host_now(&self) -> u64 {
+        self.b.now_ms()
+    }
+    /// Answer the next poll with `line`; the `result` line that follows.
+    pub fn host_ask(&mut self, line: &str, limit: u64) -> String {
+        let start = self.b.host.results.len();
+        self.b.host.queue.push_back(line.to_string());
+        let mut waited = 0;
+        while waited < limit {
+            self.run_ms(20);
+            waited += 20;
+            if let Some(r) = self.b.host.results.get(start) {
+                return r.1.clone();
+            }
+        }
+        let tail: Vec<_> = self.b.host.lines.iter().rev().take(12).rev().collect();
+        let sent: Vec<_> = self.b.host.sent.iter().rev().take(8).rev().collect();
+        panic!("miio host: no result for {line:?} within {limit} ms; last lines {tail:?}; sent {sent:?}");
+    }
+    /// The value as text, or the code if it is not 0.
+    pub fn host_get(&mut self, siid: u32, piid: u32) -> String {
+        let line = self.host_ask(&format!("down get_properties {siid} {piid}"), 2000);
+        let words: Vec<&str> = line.split(' ').skip(1).collect();
+        let t = pemu_purifier::miio::tokens(&words);
+        if t[2] != "0" {
+            return t[2].clone();
+        }
+        t[3].clone()
+    }
+    pub fn host_set(&mut self, siid: u32, piid: u32, value: &str) -> i64 {
+        let line = self.host_ask(&format!("down set_properties {siid} {piid} {value}"), 2000);
+        line.split(' ').nth(3).unwrap().parse().unwrap()
+    }
+    pub fn host_action(&mut self, siid: u32, aiid: u32) -> i64 {
+        let line = self.host_ask(&format!("down action {siid} {aiid}"), 2000);
+        line.split(' ').nth(3).unwrap().parse().unwrap()
+    }
+    /// Read `siid piid` every `every` ms until it equals `expected`.
+    pub fn host_wait_value(&mut self, siid: u32, piid: u32, expected: &str, limit: u64, every: u64) -> Result<u64, String> {
+        let t0 = self.host_now();
+        let mut last = String::new();
+        while self.host_now() - t0 <= limit {
+            last = self.host_get(siid, piid);
+            if last == expected {
+                return Ok(self.host_now() - t0);
+            }
+            self.run_ms(every);
+        }
+        Err(format!("{siid}:{piid} is {last:?}, not {expected:?}, after {limit} ms"))
+    }
+    pub fn host_wait_event(&mut self, siid: u32, eiid: u32, limit: u64, since: Option<u64>) -> Result<u64, String> {
+        let since = since.unwrap_or(self.host_now());
+        let mut waited = 0;
+        loop {
+            if let Some(&t) = self.b.host.events_since(siid, eiid, since).first() {
+                return Ok(t);
+            }
+            if waited >= limit {
+                return Err(format!("event {siid} {eiid} missing within {limit} ms"));
+            }
+            self.run_ms(20);
+            waited += 20;
+        }
+    }
+    pub fn host_wait_line(&mut self, prefix: &str, limit: u64, since: Option<u64>) -> Result<String, String> {
+        let since = since.unwrap_or(self.host_now());
+        let mut waited = 0;
+        loop {
+            if let Some(l) = self.b.host.lines_since(prefix, since).first() {
+                return Ok(l.clone());
+            }
+            if waited >= limit {
+                return Err(format!("no {prefix:?} line within {limit} ms"));
+            }
+            self.run_ms(20);
+            waited += 20;
+        }
+    }
+    /// "Establish Link": the first poll, then the 91:1 probe.
+    pub fn establish(&mut self) {
+        self.host_wait_line("get_down", 4000, Some(0)).unwrap();
+        let v = self.host_get(91, 1);
+        assert_eq!(v, "1", "miio host: probe answered {v:?}");
+    }
+    /// Whether the 91:3 fault mask ever had `bit` (reports or reads), with
+    /// a fresh read as Renode's keyword does.
+    pub fn fault_seen(&mut self, bit: u32) -> bool {
+        let _ = self.host_get(91, 3);
+        self.b.host.values_since(91, 3, 0).iter().any(|m| m.parse::<u32>().is_ok_and(|v| v & bit != 0))
+    }
 }
+
