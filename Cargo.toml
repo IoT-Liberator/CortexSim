@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/core", "crates/machine"]
+members = ["crates/core", "crates/purifier", "crates/runner"]
 
 [profile.release]
 opt-level = 3

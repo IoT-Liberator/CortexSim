@@ -301,6 +301,9 @@ pub struct F4Hub {
     pub irq_levels: RefCell<Vec<(u16, u32)>>,
     /// Board HSE frequency (0: no crystal fitted).
     pub hse_hz: std::cell::Cell<u32>,
+    /// Timer TRGO levels by timer index, as transitions (cycle, level) in
+    /// time order, for timers whose master mode is "enable" (MMS=001).
+    pub trgo: RefCell<Vec<Vec<(u64, bool)>>>,
     /// FLASH_CR.PG: CPU stores into flash program it.
     pub flash_pg: std::cell::Cell<bool>,
     /// Number of programming accesses so far.
@@ -339,6 +342,7 @@ impl F4Hub {
             reset_request: std::cell::Cell::new(None),
             irq_levels: RefCell::new(Vec::new()),
             hse_hz: std::cell::Cell::new(0),
+            trgo: RefCell::new(vec![Vec::new(); 16]),
             flash_pg: std::cell::Cell::new(false),
             flash_programmed: std::cell::Cell::new(0),
             flash_erase_req: RefCell::new(Vec::new()),
@@ -420,6 +424,26 @@ impl F4Hub {
 
     pub fn level(&self, port: u8, pin: u8) -> bool {
         self.ports.borrow()[port as usize].level(pin)
+    }
+
+    /// TRGO level of timer `idx` at cycle `c`.
+    pub fn trgo_at(&self, idx: usize, c: u64) -> bool {
+        let t = self.trgo.borrow();
+        let v = &t[idx];
+        let i = v.partition_point(|&(at, _)| at <= c);
+        i > 0 && v[i - 1].1
+    }
+
+    /// Record a TRGO transition of timer `idx` at cycle `c`.
+    pub fn trgo_set(&self, idx: usize, c: u64, level: bool) {
+        let mut t = self.trgo.borrow_mut();
+        let v = &mut t[idx];
+        if v.last().map(|x| x.1) != Some(level) {
+            v.push((c, level));
+            if v.len() > 4096 {
+                v.drain(..2048);
+            }
+        }
     }
 
     pub fn now(sys: &System) -> u64 {

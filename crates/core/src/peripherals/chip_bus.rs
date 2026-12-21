@@ -186,3 +186,20 @@ impl Peripherals {
         self.fpexc.set(on);
     }
 }
+
+impl Peripherals {
+    /// Bring every timer that is not currently borrowed to `now` (before a
+    /// master timer changes its TRGO level).
+    pub fn f4_sync_timers(&self, sys: &System, now: u64) {
+        let Some(chip) = self.chip else { return };
+        for d in chip.periphs {
+            if let Model::Tim { .. } = d.model {
+                if let Some(raw) = self.slot_by_name(d.name) {
+                    if let Ok(mut p) = unsafe { &*raw }.try_borrow_mut() {
+                        p.service(sys, now);
+                    }
+                }
+            }
+        }
+    }
+}

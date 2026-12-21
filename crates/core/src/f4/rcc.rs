@@ -392,8 +392,10 @@ impl Peripheral for Rcc {
             0x64 => self.lpenr[APB2] = v,
             0x70 => {
                 self.bdcr = v & 0x0001_830D;
-                if v & 0x0000_8101 != 0 {
-                    // LSE / RTC.
+                if v & 0x0000_0001 != 0 {
+                    // LSE oscillator (RTCEN and RTCSEL are kept; the RTC
+                    // itself is not in the chip table, so any access to
+                    // it is reported as unmapped).
                     sys.strict_unmodelled(BASE + offset, true);
                 }
             }

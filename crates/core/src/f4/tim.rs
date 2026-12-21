@@ -47,6 +47,18 @@ pub struct Tim {
     at: u64,
 }
 
+/// Internal trigger ITR0-3 -> master timer (RM0402 tables 61, 66).
+fn itr_master(slave: u8, ts: u32) -> Option<usize> {
+    let t: [usize; 4] = match slave {
+        2 => [1, 8, 3, 4],
+        3 => [1, 2, 5, 4],
+        4 => [1, 2, 3, 8],
+        5 => [2, 3, 4, 8],
+        _ => return None,
+    };
+    t.get(ts as usize).copied()
+}
+
 impl Tim {
     pub fn new(index: u8, base: u32, bits32: bool, channels: u8, advanced: bool, irq_up: u16, irq_cc: u16) -> Self {
         let domain = if matches!(index, 1 | 8 | 9 | 10 | 11) { Domain::Tim2 } else { Domain::Tim1 };
@@ -62,6 +74,46 @@ impl Tim {
 
     fn running(&self) -> bool {
         self.cr1 & 1 != 0
+    }
+    /// Gated slave mode: the master whose TRGO gates the counter.
+    fn gate_master(&self) -> Option<usize> {
+        if self.smcr & 7 == 5 {
+            itr_master(self.index, (self.smcr >> 4) & 7)
+        } else {
+            None
+        }
+    }
+    /// Master mode "enable": TRGO follows CEN.
+    fn publish_trgo(&self, sys: &System, at: u64) {
+        if (self.cr2 >> 4) & 7 == 1 {
+            sys.p.f4.trgo_set(self.index as usize, at, self.running());
+        }
+    }
+    /// Timer-clock ticks between two cycles while the counter may count.
+    fn counting_ticks(&self, sys: &System, from: u64, to: u64) -> u64 {
+        let clocks = sys.p.f4.clocks.borrow();
+        let Some(m) = self.gate_master() else {
+            return clocks.ticks_between(self.domain, from, to);
+        };
+        let hub = &sys.p.f4;
+        let trans: Vec<(u64, bool)> = {
+            let t = hub.trgo.borrow();
+            t[m].iter().copied().filter(|&(c, _)| c > from && c < to).collect()
+        };
+        let mut level = hub.trgo_at(m, from);
+        let mut c = from;
+        let mut ticks = 0;
+        for (tc, l) in trans {
+            if level {
+                ticks += clocks.ticks_between(self.domain, c, tc);
+            }
+            c = tc;
+            level = l;
+        }
+        if level {
+            ticks += clocks.ticks_between(self.domain, c, to);
+        }
+        ticks
     }
     fn down(&self) -> bool {
         self.cr1 & (1 << 4) != 0
@@ -130,8 +182,10 @@ impl Tim {
         if !self.running() {
             return;
         }
-        let ticks = sys.p.f4.clocks.borrow().ticks_between(self.domain, from_at, now);
-        let mut total = self.psc_cnt + ticks;
+        let ticks = self.counting_ticks(sys, from_at, now);
+        let start_total = self.psc_cnt + ticks;
+        let psc0 = self.psc_cnt;
+        let mut total = start_total;
         loop {
             let div = self.psc_active as u64 + 1;
             let steps = total / div;
@@ -147,9 +201,20 @@ impl Tim {
             }
             self.compare_crossed(self.cnt, to_update);
             total -= to_update * div;
-            let urs_ok = true;
-            self.update_event(urs_ok);
+            let was = self.running();
+            self.update_event(true);
             self.cnt = if !self.down() { 0 } else { self.arr_now() };
+            if was && !self.running() {
+                // One-pulse stop at the update: its exact cycle matters to
+                // timers gated by this one.
+                let used = (start_total - total).saturating_sub(psc0);
+                let at = if self.gate_master().is_none() {
+                    sys.p.f4.clocks.borrow().cycles_for_ticks(self.domain, from_at, used)
+                } else {
+                    now
+                };
+                self.publish_trgo(sys, at.min(now));
+            }
             if !self.running() {
                 self.psc_cnt = 0;
                 break;
@@ -238,7 +303,8 @@ impl Tim {
 
     fn check_config(&self, sys: &System, offset: u32) {
         let unsupported = (self.cr1 >> 5) & 3 != 0 // center-aligned
-            || self.smcr & 0x7 != 0 // slave modes, encoder
+            || (self.smcr & 0x7 != 0 && self.gate_master().is_none()) // slave modes but gated
+            || self.smcr & 0xFF00 != 0 // external trigger
             || self.dier & 0x5F00 != 0 // DMA requests
             || (0..self.channels as u32).any(|c| (self.ccmr[(c / 2) as usize] >> (8 * (c % 2))) & 3 != 0) // input capture
             || (self.advanced && self.rcr != 0);
@@ -295,8 +361,22 @@ impl Peripheral for Tim {
                 if !was && self.running() {
                     self.psc_cnt = 0;
                 }
+                if was != self.running() {
+                    let now = F4Hub::now(sys);
+                    // Timers gated by this one catch up with the old level.
+                    sys.p.f4_sync_timers(sys, now);
+                    self.publish_trgo(sys, now);
+                }
             }
-            0x04 => self.cr2 = v & 0x7FFD,
+            0x04 => {
+                self.cr2 = v & 0x7FFD;
+                let mms = (self.cr2 >> 4) & 7;
+                if mms > 1 {
+                    // Only reset and enable master modes are modelled.
+                    sys.strict_unmodelled(self.base + offset, true);
+                }
+                self.publish_trgo(sys, F4Hub::now(sys));
+            }
             0x08 => self.smcr = v & 0xFFF7,
             0x0C => self.dier = v & 0x7FFF,
             0x10 => self.sr &= v | !0x1EFF, // rc_w0
