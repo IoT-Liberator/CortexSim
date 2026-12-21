@@ -1,8 +1,8 @@
 [package]
-name = "s50-stm32"
+name = "pemu-core"
 version = "0.1.0"
 edition = "2021"
-description = "Native Rust Cortex-M3 and STM32F1 peripherals for the S50 simulator"
+description = "Cortex-M interpreter and STM32-family peripheral models (vendored from RobotSim, derived from danish9661/STM32F1-emulator)"
 license = "MIT"
 authors = ["danish9661", "IoT Liberator"]
 publish = false
