@@ -55,10 +55,36 @@ marker instead of an erased EEPROM changes nothing (227.2 M).
 
 Model weight: Renode's CI platform runs C# models (fan, PMS pacing, OLED
 memory) that our M1 board lacks. How much of the gap that explains is
-measured again once our full models are in (see the re-run below, when
-added).
+measured again once our full models are in (see the re-run below).
 
 All runs gave the same result each time: pemu trace 97bf63a7e26fb9fe (host)
 and a52766ae09ab3651 (no host) in every run; Renode the same instruction
 count in every run. MIIO: Renode 308 lines / 300 polls answered, pemu 313 /
 300.
+
+## Re-run with the full 3H board (2026-12-22)
+
+Same machine, ELF, Renode copy and driver (one Renode run per mode as a
+drift check; tools/bench/renode_bench.py). pemu now runs every 3H model:
+fan with tach, door, EEPROM, SHT3x, PM sensor, OLED panel, touch,
+button, buzzer, LEDs, CLRC663 reader, plus the chip models added for the
+stock image (DMA, RTC, flash timing). Boot + 60 s virtual time.
+
+| run | Renode wall (s) | pemu wall (s), 5 runs | ratio |
+|---|---|---|---|
+| host | 76.1 (M1: 73.4-76.0) | 2.27-2.28 (M1: 2.26-2.32) | 33x |
+| no host | 65.9 (M1: 69.3-72.8) | 1.83-1.84 (M1: 1.91-1.92) | 36x |
+
+pemu executed 257.4 M instructions (host) / 223.4 M (no host), against
+255.5 M / 226.8 M with the M1 board: the device models cost no measurable
+wall time, because they run only at slice boundaries when an event is
+due. The no-host run got slightly faster (1.83 vs 1.91 s). Renode is
+unchanged (same 146.0 M instruction count). The answer to "how much of
+the gap do Renode's C# models explain" is: none we can see. The 33-36x
+holds with both boards complete.
+
+Determinism: trace af2852344d48f612 (host, 3904 events, 311 MIIO lines /
+300 polls answered) and 68322ef9191d2ee6 (no host) in all five runs each.
+Instruction profile, first 10 s, no host: 128.4 M in every run (M1:
+126.3 M).
+
