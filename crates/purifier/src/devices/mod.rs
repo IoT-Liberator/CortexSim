@@ -11,10 +11,16 @@ use pemu_core::f4::{PinEvent, WaveEvent};
 use pemu_core::system::System;
 
 pub mod basic;
+pub mod ee24;
+pub mod pms;
+pub mod sht3x;
 pub mod fan;
 pub mod switch;
 
 pub use basic::*;
+pub use ee24::Ee24;
+pub use pms::Pms;
+pub use sht3x::Sht3x;
 
 /// What a device can do to the chip.
 pub struct Io<'a> {
@@ -55,6 +61,8 @@ pub trait Device {
     fn pin(&mut self, _io: &Io, _e: &PinEvent) {}
     /// A timer-capable pin changed what it carries.
     fn wave(&mut self, _io: &Io, _e: &WaveEvent) {}
+    /// A byte the MCU finished sending on USART `index`.
+    fn uart(&mut self, _io: &Io, _index: usize, _byte: u8, _cycle: u64) {}
     /// Next time the device wants to act, if any.
     fn next_ps(&self) -> Option<u64> {
         None

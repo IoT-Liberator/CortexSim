@@ -339,6 +339,9 @@ pub struct F4Hub {
     /// Bytes waiting to be received, with the cycle each may start
     /// arriving (index 1..=6).
     pub uart_rx: RefCell<[VecDeque<u8>; 7]>,
+    /// Bit n: USARTn transmits in zero time (a simulator-only log
+    /// channel, as Renode's UARTs behave); otherwise at the BRR rate.
+    pub uart_instant_tx: std::cell::Cell<u8>,
     pub i2c_devs: RefCell<[Vec<(u8, I2cRef)>; 4]>,
     pub spi_devs: RefCell<[Option<SpiRef>; 6]>,
     /// AIRCR SYSRESETREQ or IWDG expiry: the board must reset the chip.
@@ -389,6 +392,7 @@ impl F4Hub {
             pin_events: RefCell::new(Vec::new()),
             uart_tx: RefCell::new(Default::default()),
             uart_rx: RefCell::new(Default::default()),
+            uart_instant_tx: std::cell::Cell::new(0),
             i2c_devs: RefCell::new(Default::default()),
             spi_devs: RefCell::new(Default::default()),
             reset_request: std::cell::Cell::new(None),

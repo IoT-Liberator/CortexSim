@@ -233,6 +233,10 @@ impl Peripheral for Usart {
                 if !self.enabled() || self.cr1 & (1 << 3) == 0 {
                     // Data written with the transmitter off is lost.
                     sys.strict_unmodelled(self.base + offset, true);
+                } else if sys.p.f4.uart_instant_tx.get() & (1 << self.index) != 0 {
+                    // Zero-time transmitter: the byte is on the wire now.
+                    sys.p.f4.uart_tx.borrow_mut()[self.index as usize].push(UartByte { cycle: now, byte: b as u8 });
+                    self.sr |= SR_TXE | SR_TC;
                 } else if self.shifting.is_none() {
                     let fc = self.frame_cycles(sys, now);
                     self.shifting = Some((b, now + fc));
