@@ -28,8 +28,35 @@ pemu 255.5 M / 226.8 M instructions plus 3.10 G / 3.13 G cycles skipped
 asleep (WFE/WFI fast-forward to the next event). Per executed instruction
 pemu is ~61x faster (8.4 ns vs 514 ns); end to end 33-36x. Both skip idle
 time, so the gain is not the idle fast-forward: it is per-instruction and
-per-MMIO cost. The instruction counts differ because busy-wait loops spin a
-different number of times against different peripheral delays.
+per-MMIO cost.
+
+Where the extra instructions go (measured, not assumed). Per-function
+instruction counts over the first 10 s, no host: Renode from an execution
+trace (`cpu CreateExecutionTracing ... PC`, 27.0 M lines = its instruction
+count), pemu from `PEMU_PROFILE=1` (126.3 M):
+
+| function (embassy_stm32 blocking I2C master unless noted) | pemu | Renode |
+|---|---|---|
+| check_and_clear_error_flags | 55.1 M | 5.0 M |
+| recv_byte | 39.4 M | 48 |
+| write_bytes | 7.6 M | 4.5 M |
+| blocking_read_timeout | 2.9 M | 85 |
+| oled Bus::send (SPI) | 2.3 M | 0.5 M |
+| UI drawing (lighten, draw_pixmap, scale, put, glyph) | 10.7 M | 9.5 M |
+| oled / supervisor task polls | 4.7 M | 4.9 M |
+
+The whole difference is the firmware polling I2C status flags while a byte
+is on the bus: our I2C takes 9 SCL periods per byte from CCR and the APB1
+clock, Renode's STM32F4 I2C completes a byte at once. It is at boot (the
+60 s totals differ by 91.5 M, the first 10 s alone by 99.3 M; afterwards
+pemu runs slightly fewer). Physically a byte at 100/400 kHz takes
+22-90 us, so the bus timing is on our side. Starting with Renode's EEPROM
+marker instead of an erased EEPROM changes nothing (227.2 M).
+
+Model weight: Renode's CI platform runs C# models (fan, PMS pacing, OLED
+memory) that our M1 board lacks. How much of the gap that explains is
+measured again once our full models are in (see the re-run below, when
+added).
 
 All runs gave the same result each time: pemu trace 97bf63a7e26fb9fe (host)
 and a52766ae09ab3651 (no host) in every run; Renode the same instruction

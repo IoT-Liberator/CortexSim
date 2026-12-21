@@ -47,6 +47,10 @@ pub struct Mcu {
     pub stats: Stats,
     /// Stop at the first strict error (default) instead of recording all.
     pub stop_on_strict: bool,
+    /// Profiling aid: when set, runs in chunks of at most 32 instructions
+    /// and adds each chunk's instruction count to the PC it started at.
+    /// Changes slice boundaries, so traces may differ from a normal run.
+    pub profile: Option<std::collections::HashMap<u32, u64>>,
     strict_seen: usize,
 }
 
@@ -69,7 +73,7 @@ impl Mcu {
         cpu.fpu = chip.core == CoreKind::M4F;
         cpu.dsp = chip.core == CoreKind::M4F;
         cpu.v6m = chip.core == CoreKind::M0;
-        Mcu { chip, sys, mem, cpu, stats: Stats::default(), stop_on_strict: true, strict_seen: 0 }
+        Mcu { chip, sys, mem, cpu, stats: Stats::default(), stop_on_strict: true, profile: None, strict_seen: 0 }
     }
 
     /// Load a memory image (an ELF PT_LOAD segment at its load address).
@@ -196,8 +200,15 @@ impl Mcu {
                 }
             }
             sys.intr.borrow_mut().reset_budget();
-            let budget = (next - now).min(u32::MAX as u64) as u32;
+            let mut budget = (next - now).min(u32::MAX as u64) as u32;
+            let pc0 = self.cpu.regs.r[15];
+            if self.profile.is_some() {
+                budget = budget.min(32);
+            }
             let n = self.cpu.run(&sys, &mut self.mem, budget);
+            if let Some(p) = self.profile.as_mut() {
+                *p.entry(pc0 & !1).or_default() += n as u64;
+            }
             sys.batch_progress_store(0);
             sys.advance_instruction_count(n as u64);
             self.stats.executed += n as u64;
