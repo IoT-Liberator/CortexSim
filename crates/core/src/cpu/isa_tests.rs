@@ -394,11 +394,12 @@ fn ldmdb_forms() {
 #[test]
 fn usat_asr_shift() {
     let _held = crate::test_util::lock();
-    // usat r0,#0x10,r0,asr #4 (F3A0 1010): r0=0x80000000 -> asr=0xF8000000
-    // saturates to 0xFFFF with Q set.
+    // usat r0,#0x10,r0,asr #4 (F3A0 1010): r0=0x80000000 -> asr=0xF8000000,
+    // a negative operand: UnsignedSatQ clamps it to 0 with Q set (the
+    // vendored test expected 0xFFFF; Unicorn and the ARM pseudocode give 0).
     let (cpu, _) = run_snippet(&[0xF3A0, 0x1010, 0xE7FE], &[(0, 0x8000_0000)]);
     assert!(cpu.fault.is_none(), "usat.asr fault: {:?}", cpu.fault);
-    assert_eq!(cpu.regs.r[0], 0xFFFF);
+    assert_eq!(cpu.regs.r[0], 0);
     assert_ne!(cpu.regs.xpsr & 0x08000000, 0);
     // No saturation: r0=0x8000 -> asr=0x0800, kept, Q clear. (Positive
     // input keeps it under the u16 max; LSL#4 would give 0x80000 and
@@ -501,11 +502,11 @@ fn sat16_forms() {
     assert!(cpu.fault.is_none(), "ssat16 fault: {:?}", cpu.fault);
     assert_eq!(cpu.regs.r[5], 0x001F_FFE0);
     assert_ne!(cpu.regs.xpsr & 0x08000000, 0);
-    // usat16 r0,#0xf,r0 (F3A0 000F): halves 0xFFFF/0x1234 -> 0xF/0x1234?
-    // sat=15 direct: max 0x7FFF; 0xFFFF saturates, 0x1234 kept, Q set.
+    // usat16 r0,#0xf,r0 (F3A0 000F): halves are signed, so 0xFFFF (-1)
+    // clamps to 0 and 0x1234 is kept (max 0x7FFF), Q set.
     let (cpu, _) = run_snippet(&[0xF3A0, 0x000F, 0xE7FE], &[(0, 0xFFFF_1234)]);
     assert!(cpu.fault.is_none(), "usat16 fault: {:?}", cpu.fault);
-    assert_eq!(cpu.regs.r[0], 0x7FFF_1234);
+    assert_eq!(cpu.regs.r[0], 0x0000_1234);
     assert_ne!(cpu.regs.xpsr & 0x08000000, 0);
 }
 

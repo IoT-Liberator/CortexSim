@@ -2903,14 +2903,12 @@ pub fn exec32(
                 let a = rr(cpu, rn, pc);
                 let mut r = 0u32;
                 let mut q = false;
+                // Each halfword is a SIGNED input: negatives clamp to 0.
                 for half in 0..2 {
-                    let v = ((a >> (half * 16)) & 0xFFFF) as u64;
-                    if v > max {
-                        r |= (max as u32) << (half * 16);
-                        q = true;
-                    } else {
-                        r |= (v as u32) << (half * 16);
-                    }
+                    let v = ((a >> (half * 16)) as u16 as i16) as i64;
+                    let c = v.clamp(0, max as i64);
+                    q |= c != v;
+                    r |= (c as u32) << (half * 16);
                 }
                 if q {
                     cpu.regs.xpsr |= 0x08000000; // Q sticky
@@ -2935,9 +2933,12 @@ pub fn exec32(
             } else {
                 ((a as i32).wrapping_shr(sh.min(31))) as u32
             };
-            let max: u64 = if sat >= 32 { 0xFFFF_FFFF } else { (1u64 << sat) - 1 };
-            let r = (v as u64).min(max) as u32;
-            if (v as u64) > max {
+            // UnsignedSatQ of the SIGNED shifted operand: negatives clamp
+            // to 0 (the unsigned compare made them saturate high).
+            let max: i64 = if sat >= 32 { 0xFFFF_FFFF } else { (1i64 << sat) - 1 };
+            let sv = v as i32 as i64;
+            let r = sv.clamp(0, max) as u32;
+            if sv < 0 || sv > max {
                 cpu.regs.xpsr |= 0x08000000; // Q sticky
             }
             cpu.regs.r[((o2 >> 8) & 0xF) as usize] = r;
@@ -3041,7 +3042,8 @@ pub fn exec32(
             let sysm = (o2 & 0xFF) as u32;
             let rd = ((o2 >> 8) & 0xF) as usize;
             cpu.regs.r[rd] = match sysm {
-                0 | 1 | 2 => cpu.regs.xpsr & 0xF8000000, // APSR/IAPSR/EAPSR
+                // APSR/IAPSR/EAPSR; GE[3:0] (19:16) exist with the DSP extension.
+                0 | 1 | 2 => cpu.regs.xpsr & if cpu.dsp { 0xF80F0000 } else { 0xF8000000 },
                 3 => cpu.regs.xpsr,                     // XPSR
                 5 => cpu.ipsr,                          // IPSR (live exception number)
                 6 | 7 => cpu.regs.xpsr & 0x0700FC00,    // EPSR/IEPSR
@@ -3065,7 +3067,16 @@ pub fn exec32(
             let v = rr(cpu, (o1 & 0xF) as usize, pc);
             match sysm {
                 0 | 1 | 2 | 3 => {
-                    cpu.regs.xpsr = (cpu.regs.xpsr & !0xF8000000) | (v & 0xF8000000)
+                    // mask<1> (o2[11]) writes NZCVQ, mask<0> (o2[10]) GE[3:0]
+                    // on cores with the DSP extension (APSR_g / _nzcvqg).
+                    let mut m = 0;
+                    if o2 & 0x0800 != 0 {
+                        m |= 0xF8000000;
+                    }
+                    if o2 & 0x0400 != 0 && cpu.dsp {
+                        m |= 0x000F0000;
+                    }
+                    cpu.regs.xpsr = (cpu.regs.xpsr & !m) | (v & m)
                 }
                 8 => cpu.write_msp(v),
                 9 => cpu.write_psp(v),

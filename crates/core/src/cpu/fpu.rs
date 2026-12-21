@@ -57,6 +57,8 @@ fn f32_inf(w: u32) -> bool {
 #[inline]
 fn fpu_flush(w: u32, fpscr: u32) -> u32 {
     if fpscr & (1 << 24) != 0 && f32_subnormal(w) {
+        // Input denormal flushed: IDC (FPSCR bit 7), folded in by exec_fp.
+        FPU_IDC.with(|c| c.set(true));
         w & 0x8000_0000
     } else {
         w
@@ -122,105 +124,103 @@ fn fpu_final(fpscr: u32, r_rne: u32, exact: f64) -> (u32, u32) {
     }
     (fpu_dn(rb, fpscr), fl)
 }
-/// f32 add/sub (sub flips b). Invalid (inf + -inf) -> NaN + IOC.
+/// f32 add/sub. Exact: a +/- b is the fused core with b x 1.0 (the product
+/// is exact), so there is one correctly rounded result and the cumulative
+/// flags follow the ARM rules (IXC on any inexact result, UFC only when
+/// the unrounded result is tiny AND inexact, none for exact infinities).
+/// VSUB does not negate a NaN operand: `sub` is an effective sign inside
+/// the core, applied after NaN propagation.
 fn fpu_add(fpscr: u32, a: u32, b: u32, sub: bool) -> (u32, u32) {
-    let a = fpu_flush(a, fpscr);
-    let b = fpu_flush(b, fpscr);
-    if let Some(n) = fpu_nan_scan(fpscr, &[a, b]) {
-        return n;
-    }
-    let af = f32::from_bits(a);
-    let bf = f32::from_bits(b);
-    if af.is_infinite() && bf.is_infinite() && (af.is_sign_negative() != bf.is_sign_negative()) == !sub {
-        return (fpu_dn(0x7FC0_0000, fpscr), FPSCR_IOC);
-    }
-    let r = if sub { af - bf } else { af + bf };
-    let exact = if sub { af as f64 - bf as f64 } else { af as f64 + bf as f64 };
-    fpu_final(fpscr, r.to_bits(), exact)
+    fpu_fma_core(fpscr, a, b, 0x3F80_0000, sub)
 }
-/// f32 multiply (neg flips an input sign up front — exact, so directed
-/// rounding sees final signs). 0*inf -> NaN + IOC.
+/// f32 multiply, exact 24x24-bit product rounded once. `neg` is VNMUL:
+/// the rounded product (NaN included) is negated afterwards, as FPNeg of
+/// FPMul in the ARM pseudocode (directed rounding sees the positive
+/// product). 0*inf -> NaN + IOC.
 fn fpu_mul(fpscr: u32, a: u32, b: u32, neg: bool) -> (u32, u32) {
+    let (r, fl) = fpu_mul_raw(fpscr, a, b);
+    (if neg { r ^ 0x8000_0000 } else { r }, fl)
+}
+fn fpu_mul_raw(fpscr: u32, a: u32, b: u32) -> (u32, u32) {
     let a = fpu_flush(a, fpscr);
     let b = fpu_flush(b, fpscr);
-    let a = if neg { a ^ 0x8000_0000 } else { a };
     if let Some(n) = fpu_nan_scan(fpscr, &[a, b]) {
         return n;
     }
-    let af = f32::from_bits(a);
-    let bf = f32::from_bits(b);
-    if (af == 0.0 && bf.is_infinite()) || (af.is_infinite() && bf == 0.0) {
+    let rs = (a ^ b) >> 31;
+    let (az, bz) = (a & 0x7FFF_FFFF == 0, b & 0x7FFF_FFFF == 0);
+    if (az && f32_inf(b)) || (f32_inf(a) && bz) {
         return (fpu_dn(0x7FC0_0000, fpscr), FPSCR_IOC);
     }
-    fpu_final(fpscr, (af * bf).to_bits(), af as f64 * bf as f64)
+    if f32_inf(a) || f32_inf(b) {
+        return (rs << 31 | 0x7F80_0000, 0);
+    }
+    if az || bz {
+        return (rs << 31, 0);
+    }
+    let (_, e1, m1) = fpu_norm(a);
+    let (_, e2, m2) = fpu_norm(b);
+    let p = m1 as u128 * m2 as u128; // value p x 2^(e1+e2-46)
+    let l = 128 - p.leading_zeros() as i32; // 47 or 48
+    let drop = (l - 25) as u32;
+    let kept = p >> drop;
+    let sticky = p & ((1u128 << drop) - 1) != 0;
+    fpu_pack(kept, sticky, e1 + e2 + drop as i32 - 22, rs, fpscr)
 }
-/// f32 divide. 0/0 and inf/inf -> NaN + IOC; x/0 -> inf + DZC.
+/// f32 divide. 0/0 and inf/inf -> NaN + IOC; x/0 -> inf + DZC. Exact long
+/// division and one rounding in every rounding mode.
 fn fpu_div(fpscr: u32, a: u32, b: u32) -> (u32, u32) {
     let a = fpu_flush(a, fpscr);
     let b = fpu_flush(b, fpscr);
     if let Some(n) = fpu_nan_scan(fpscr, &[a, b]) {
         return n;
     }
-    let af = f32::from_bits(a);
-    let bf = f32::from_bits(b);
-    if bf == 0.0 {
-        if af == 0.0 {
-            return (fpu_dn(0x7FC0_0000, fpscr), FPSCR_IOC);
-        }
-        let r = (if af.is_sign_negative() != bf.is_sign_negative() { f32::NEG_INFINITY } else { f32::INFINITY }).to_bits();
-        return (r, FPSCR_DZC);
-    }
-    if af.is_infinite() && bf.is_infinite() {
+    let rs = (a ^ b) >> 31;
+    let (az, bz) = (a & 0x7FFF_FFFF == 0, b & 0x7FFF_FFFF == 0);
+    if (az && bz) || (f32_inf(a) && f32_inf(b)) {
         return (fpu_dn(0x7FC0_0000, fpscr), FPSCR_IOC);
     }
-    if bf.is_infinite() {
-        // Finite/inf: exact zero, but the true quotient is tiny-nonzero.
-        let r = (if af.is_sign_negative() != bf.is_sign_negative() { -0.0 } else { 0.0f32 }).to_bits();
-        let fl = if af == 0.0 { 0 } else { FPSCR_UFC | FPSCR_IXC };
-        return (r, fl);
+    if f32_inf(a) {
+        return (rs << 31 | 0x7F80_0000, 0);
     }
-    if fpu_rmode(fpscr) == 0 {
-        let rb = (af / bf).to_bits();
-        fpu_final(fpscr, rb, af as f64 / bf as f64)
-    } else {
-        // Directed: exact integer long division (no f64 rounding anywhere).
-        let (kept, sticky, exp, rs) = fpu_div_exact(a, b);
-        fpu_pack(kept, sticky, exp, rs, fpu_rmode(fpscr))
+    if bz {
+        return (rs << 31 | 0x7F80_0000, FPSCR_DZC);
     }
+    if az || f32_inf(b) {
+        return (rs << 31, 0); // exact zero
+    }
+    let (kept, sticky, exp, rs) = fpu_div_exact(a, b);
+    fpu_pack(kept, sticky, exp, rs, fpscr)
 }
-/// Accumulate: acc +/- (a*b), unfused (separate f32 mul then add, like
-/// silicon — never mul_add). VNMLA/VNMLS negation is folded into the
-/// operand signs up front (exact).
+/// Unfused multiply-accumulate (VMLA/VMLS/VNMLA/VNMLS): the product is
+/// rounded, then added. Negations are FPNeg in the ARM pseudocode, applied
+/// to the rounded product and to the accumulator (NaNs included):
+/// VMLA d+p, VMLS d+(-p), VNMLA (-d)+(-p), VNMLS (-d)+p.
 fn fpu_mla(fpscr: u32, acc: u32, a: u32, b: u32, sub: bool, neg: bool) -> (u32, u32) {
-    // Negation is exact: fold it into the operand signs up front so the
-    // add's zero-sign rules and directed rounding see the final signs.
-    let (acc, a) = if neg { (acc ^ 0x8000_0000, a ^ 0x8000_0000) } else { (acc, a) };
-    let (p, f1) = fpu_mul(fpscr, a, b, false);
-    // A NaN product propagates through the add (flags OR, idempotent).
-    let (r, f2) = fpu_add(fpscr, acc, p, sub);
-    (fpu_dn(r, fpscr), f1 | f2)
+    let (p, f1) = fpu_mul_raw(fpscr, a, b);
+    let p = if sub ^ neg { p ^ 0x8000_0000 } else { p };
+    let acc = if neg { acc ^ 0x8000_0000 } else { acc };
+    let (r, f2) = fpu_add(fpscr, acc, p, false);
+    (r, f1 | f2)
 }
-/// f32 square root. Negative (nonzero) -> NaN + IOC.
+/// f32 square root. Negative (nonzero) -> NaN + IOC. Exact digit
+/// recurrence and one rounding in every rounding mode.
 fn fpu_sqrt(fpscr: u32, a: u32) -> (u32, u32) {
     let a = fpu_flush(a, fpscr);
     if let Some(n) = fpu_nan_scan(fpscr, &[a]) {
         return n;
     }
-    let af = f32::from_bits(a);
-    if af < 0.0 {
-        return (fpu_dn(0x7FC0_0000, fpscr), FPSCR_IOC);
-    }
-    if af == 0.0 {
+    if a & 0x7FFF_FFFF == 0 {
         return (a, 0); // sqrt(+-0) = +-0, exact
     }
-    if fpu_rmode(fpscr) == 0 {
-        let rb = af.sqrt().to_bits();
-        fpu_final(fpscr, rb, (af as f64).sqrt())
-    } else {
-        // Directed: exact digit-recurrence sqrt (no f64 rounding anywhere).
-        let (kept, sticky, exp, rs) = fpu_sqrt_exact(a);
-        fpu_pack(kept, sticky, exp, rs, fpu_rmode(fpscr))
+    if a >> 31 != 0 {
+        return (fpu_dn(0x7FC0_0000, fpscr), FPSCR_IOC);
     }
+    if f32_inf(a) {
+        return (a, 0);
+    }
+    let (kept, sticky, exp, rs) = fpu_sqrt_exact(a);
+    fpu_pack(kept, sticky, exp, rs, fpscr)
 }
 /// Normalize a finite nonzero f32 to (sign, unbiased exp, 24-bit mantissa
 /// with hidden 1 at bit 23). Subnormals are normalized (FZ flushing is the
@@ -243,7 +243,23 @@ fn fpu_norm(w: u32) -> (u32, i32, u32) {
 /// near f32 rounding boundaries). Negation folded into operand signs up
 /// front (exact), so zero-sign rules and directed rounding see final signs.
 fn fpu_fma(fpscr: u32, acc: u32, a: u32, b: u32, sub: bool, neg: bool) -> (u32, u32) {
-    let (acc, a) = if neg { (acc ^ 0x8000_0000, a ^ 0x8000_0000) } else { (acc, a) };
+    // ARM: VFMS/VFNMA negate op1 and VFNMA/VFNMS the addend before the
+    // fused operation, so a NaN operand propagates with its sign flipped.
+    let a = if sub ^ neg { a ^ 0x8000_0000 } else { a };
+    let acc = if neg { acc ^ 0x8000_0000 } else { acc };
+    let (r, fl) = fpu_fma_core(fpscr, acc, a, b, false);
+    // FPMulAdd: a quiet-NaN addend with an inf*0 product still signals
+    // Invalid and gives the default NaN (checked on flushed operands).
+    let (fa, fb) = (fpu_flush(a, fpscr), fpu_flush(b, fpscr));
+    let zero = |w: u32| w & 0x7FFF_FFFF == 0;
+    if f32_nan(acc) && !f32_snan(acc) && ((f32_inf(fa) && zero(fb)) || (zero(fa) && f32_inf(fb))) {
+        return (0x7FC0_0000, fl | FPSCR_IOC);
+    }
+    (r, fl)
+}
+/// acc +/- a*b with one rounding; `sub` is an effective sign (a NaN `a`
+/// propagates unchanged, as VSUB requires through fpu_add).
+fn fpu_fma_core(fpscr: u32, acc: u32, a: u32, b: u32, sub: bool) -> (u32, u32) {
     let acc = fpu_flush(acc, fpscr);
     let a = fpu_flush(a, fpscr);
     let b = fpu_flush(b, fpscr);
@@ -252,20 +268,18 @@ fn fpu_fma(fpscr: u32, acc: u32, a: u32, b: u32, sub: bool, neg: bool) -> (u32, 
     }
     let rmode = fpu_rmode(fpscr);
     // 0 * inf (either order) is invalid even fused.
-    if (a == 0 && f32_inf(b)) || (f32_inf(a) && b == 0) {
+    if (a & 0x7FFF_FFFF == 0 && f32_inf(b)) || (f32_inf(a) && b & 0x7FFF_FFFF == 0) {
         return (fpu_dn(0x7FC0_0000, fpscr), FPSCR_IOC);
     }
     // Exact-zero-product path (no inf involved): acc +/- 0 is exact.
-    if a == 0 || b == 0 {
+    if a & 0x7FFF_FFFF == 0 || b & 0x7FFF_FFFF == 0 {
         let ps = (a >> 31) ^ (b >> 31) ^ (sub as u32); // signed term sign
-        if acc == 0 {
+        if acc & 0x7FFF_FFFF == 0 {
             // Exact-zero add on effective signs (negation already folded).
+            // Same signs keep the sign; opposite signs give -0 only when
+            // rounding toward -inf (IEEE 754 6.3).
             let sa = acc >> 31;
-            let zs = match rmode {
-                2 => 1,       // toward -inf: -0
-                0 => sa & ps, // RNE: -0 only if both negative
-                _ => 0,       // toward +inf / zero: +0
-            };
+            let zs = if sa == ps { sa } else { (rmode == 2) as u32 };
             return (zs << 31, 0);
         }
         // acc +/- 0: exact, sign of acc, no flags.
@@ -288,10 +302,10 @@ fn fpu_fma(fpscr: u32, acc: u32, a: u32, b: u32, sub: bool, neg: bool) -> (u32, 
     if acc_inf {
         return (acc, 0);
     }
-    if acc == 0 {
+    if acc & 0x7FFF_FFFF == 0 {
         // Fused with a zero addend is exactly the correctly-rounded
         // product (single rounding) — and keeps fpu_norm away from zero.
-        return fpu_mul(fpscr, a, b, sub);
+        return fpu_mul_raw(fpscr, a ^ ((sub as u32) << 31), b);
     }
     // All finite nonzero: exact integer accumulation.
     let (sa, ea, ma) = fpu_norm(acc);
@@ -312,12 +326,17 @@ fn fpu_fma(fpscr: u32, acc: u32, a: u32, b: u32, sub: bool, neg: bool) -> (u32, 
             (v >> sh, (v & ((1u128 << sh) - 1)) != 0)
         }
     };
+    // Two guard bits, and the bits shifted out are jammed into the LSB
+    // of the shifted operand (not ORed in after the add): an effective
+    // subtraction then borrows correctly and rounds the right way.
+    let jam = |v: u128, sh: i32| -> u128 {
+        let (x, st) = shr_sticky(v << 2, sh);
+        x | st as u128
+    };
     let (pm, cm, base_exp, sticky0) = if p_exp >= ea {
-        let (c, st) = shr_sticky((ma as u128) << 23, p_exp - ea);
-        (p_mant, c, p_exp, st)
+        (p_mant << 2, jam((ma as u128) << 23, p_exp - ea), p_exp, false)
     } else {
-        let (p, st) = shr_sticky(p_mant, ea - p_exp);
-        (p, (ma as u128) << 23, ea, st)
+        (jam(p_mant, ea - p_exp), (ma as u128) << 25, ea, false)
     };
     // Add/sub magnitudes (A=acc/cm, B=term/pm, same scale now).
     let (mag, rs) = if sa == sb {
@@ -341,12 +360,12 @@ fn fpu_fma(fpscr: u32, acc: u32, a: u32, b: u32, sub: bool, neg: bool) -> (u32, 
     let l = 128 - mag.leading_zeros() as i32; // bit length, >= 1
     let (kept, rest, exp) = if l > 25 {
         let drop = (l - 25) as u32;
-        (mag >> drop, mag & ((1u128 << drop) - 1), base_exp + drop as i32 - 22)
+        (mag >> drop, mag & ((1u128 << drop) - 1), base_exp + drop as i32 - 24)
     } else {
-        (mag << (25 - l) as u32, 0, base_exp - (25 - l) - 22)
+        (mag << (25 - l) as u32, 0, base_exp - (25 - l) - 24)
     };
     let sticky_base = sticky0 || rest != 0;
-    fpu_pack(kept, sticky_base, exp, rs, rmode)
+    fpu_pack(kept, sticky_base, exp, rs, fpscr)
 }
 /// Round a normalized 25-bit mantissa (bit 24 set) + below-sticky to f32.
 ///
@@ -355,7 +374,13 @@ fn fpu_fma(fpscr: u32, acc: u32, a: u32, b: u32, sub: bool, neg: bool) -> (u32, 
 /// kept x 2^(exp-24) (unbiased exp), `sticky` is OR of everything below
 /// kept's bit 0. Handles overflow (inf + OFC|IXC), normals (24-bit round
 /// + IXC on inexact) and subnormals (via fpu_fma_subnormal).
-fn fpu_pack(kept: u128, sticky: bool, exp: i32, rs: u32, rmode: u32) -> (u32, u32) {
+fn fpu_pack(kept: u128, sticky: bool, exp: i32, rs: u32, fpscr: u32) -> (u32, u32) {
+    let rmode = fpu_rmode(fpscr);
+    if exp < -126 && fpscr & (1 << 24) != 0 {
+        // FZ: a result tiny before rounding is flushed to signed zero with
+        // UFC alone (ARM FPRound).
+        return (rs << 31, FPSCR_UFC);
+    }
     if exp > 127 {
         return fpu_overflow(rs, rmode);
     }
@@ -379,7 +404,10 @@ fn fpu_pack(kept: u128, sticky: bool, exp: i32, rs: u32, rmode: u32) -> (u32, u3
     // Subnormal: round kept25 to multiples of 2^-149 (sh = -125-exp >= 2).
     let sh = -125 - exp;
     if sh >= 128 {
-        return (rs << 31, FPSCR_UFC | FPSCR_IXC); // nonzero inputs -> tiny
+        // Nonzero and far below the smallest subnormal: zero, or the
+        // smallest subnormal when a directed mode rounds away from zero.
+        let away = (rmode == 1 && rs == 0) || (rmode == 2 && rs != 0);
+        return (rs << 31 | away as u32, FPSCR_UFC | FPSCR_IXC);
     }
     fpu_fma_subnormal(kept, sticky, rs, rmode, sh as u32)
 }
@@ -447,6 +475,39 @@ fn fpu_round_int(v: f64, signed: bool, rmode: u32) -> (u32, bool) {
         }
         (r as u64 as u32, false)
     }
+}
+/// FPToFixed for an exactly scaled value: round per `rmode`, saturate to a
+/// `size`-bit signed/unsigned integer (IOC on NaN or overflow, IXC when
+/// inexact and in range), result extended to 32 bits.
+fn fpu_to_fixed(x: f64, signed: bool, size: u32, rmode: u32) -> (u32, u32) {
+    if x.is_nan() {
+        return (0, FPSCR_IOC);
+    }
+    let r = match rmode {
+        0 => x.round_ties_even(),
+        1 => x.ceil(),
+        2 => x.floor(),
+        _ => x.trunc(),
+    };
+    let (lo, hi) = if signed {
+        (-(2f64.powi(size as i32 - 1)), 2f64.powi(size as i32 - 1) - 1.0)
+    } else {
+        (0.0, 2f64.powi(size as i32) - 1.0)
+    };
+    let (v, fl) = if r < lo {
+        (lo, FPSCR_IOC)
+    } else if r > hi {
+        (hi, FPSCR_IOC)
+    } else {
+        (r, if r != x { FPSCR_IXC } else { 0 })
+    };
+    let bits = if signed { v as i64 as u32 } else { v as u64 as u32 };
+    let bits = match (size, signed) {
+        (16, true) => bits as u16 as i16 as i32 as u32,
+        (16, false) => bits & 0xFFFF,
+        _ => bits,
+    };
+    (bits, fl)
 }
 /// Integer square root (floor) for u128 via Newton iteration from a
 /// power-of-two overestimate. Used by exact directed sqrt.
@@ -542,12 +603,14 @@ fn fpu_round_f32(v: f64, rmode: u32) -> (u32, bool) {
     (r2.to_bits(), true)
 }
 /// f16 (bits) -> f32 (bits), exact widening (NaN payload preserved).
-fn f16_to_f32_bits(h: u16) -> u32 {
+/// `ahp`: FPSCR.AHP alternative half precision, where exponent 31 is an
+/// ordinary normal exponent (no infinities or NaNs).
+fn f16_to_f32_bits(h: u16, ahp: bool) -> u32 {
     let s = ((h >> 15) & 1) as u32;
     let e = ((h >> 10) & 0x1F) as u32;
     let f = (h & 0x3FF) as u32;
     match e {
-        31 => {
+        31 if !ahp => {
             if f == 0 {
                 (s << 31) | 0x7F800000
             } else {
@@ -559,8 +622,8 @@ fn f16_to_f32_bits(h: u16) -> u32 {
             if f == 0 {
                 s << 31
             } else {
-                // Normalize the subnormal: f = 0x200>>sh-style value f x 2^-24
-                // with top bit p = 9-sh -> 1.xxx x 2^(p-24), exp 103+p.
+                // Normalize the subnormal: f x 2^-24 with top bit p = 9-sh
+                // -> 1.xxx x 2^(p-24), exp 103+p.
                 let sh = f.leading_zeros() - 22; // 10-bit frac in u32
                 let e32 = 112 - sh as i32;
                 let m32 = (f << (sh + 1)) & 0x3FF;
@@ -588,13 +651,20 @@ fn fpu_round_up(rest: u32, drop: u32, lsb: u32, rmode: u32, neg: bool) -> bool {
         _ => false,
     }
 }
-/// f32 (bits) -> f16 (bits) per RMode. Returns (half, flags).
-fn f32_to_f16_bits(w: u32, rmode: u32) -> (u16, u32) {
+/// f32 (bits) -> f16 (bits) per RMode. Returns (half, flags). With `ahp`
+/// (FPSCR.AHP) the format has no infinities or NaNs: NaN -> +-0 and IOC,
+/// infinity and overflow -> +-0x7FFF and IOC, exponent 31 is normal.
+/// FZ does not apply to half-precision results (ARMv7 FPRound, N == 16).
+fn f32_to_f16_bits(w: u32, rmode: u32, ahp: bool) -> (u16, u32) {
     let s = w >> 31;
     let neg = s != 0;
     let e = ((w >> 23) & 0xFF) as i32;
     let f = w & 0x7FFF_FF;
     if e == 0xFF {
+        if ahp {
+            // NaN -> zero of the same sign (as QEMU and the v8 FPConvert).
+            return if f == 0 { ((s << 15 | 0x7FFF) as u16, FPSCR_IOC) } else { ((s << 15) as u16, FPSCR_IOC) };
+        }
         if f == 0 {
             return ((s << 15 | 0x7C00) as u16, 0); // inf exact, no flag
         }
@@ -607,6 +677,21 @@ fn f32_to_f16_bits(w: u32, rmode: u32) -> (u16, u32) {
         }
         return ((s << 15) as u16 | h, 0);
     }
+    // Overflow: per RMode infinity or the largest finite value; AHP
+    // saturates with IOC instead.
+    let overflow = || -> (u16, u32) {
+        if ahp {
+            return ((s << 15 | 0x7FFF) as u16, FPSCR_IOC);
+        }
+        let to_inf = match rmode {
+            0 => true,
+            1 => !neg,
+            2 => neg,
+            _ => false,
+        };
+        ((s << 15 | if to_inf { 0x7C00 } else { 0x7BFF }) as u16, FPSCR_OFC | FPSCR_IXC)
+    };
+    let max_exp = if ahp { 31 } else { 30 };
     // Normalized (exp, 24-bit mantissa with hidden 1).
     let (exp, mant): (i32, u32) = if e == 0 {
         if f == 0 {
@@ -619,14 +704,17 @@ fn f32_to_f16_bits(w: u32, rmode: u32) -> (u16, u32) {
         (e - 127, f | 0x8000_00)
     };
     let h_exp = exp + 15;
-    if h_exp >= 31 {
-        return ((s << 15 | 0x7C00) as u16, FPSCR_OFC | FPSCR_IXC);
+    if h_exp > max_exp {
+        return overflow();
     }
     if h_exp <= 0 {
         // Subnormal (or zero): total dropped bits = 14 - h_exp.
         let drop = (14 - h_exp) as u32;
         if drop >= 32 {
-            return ((s << 15) as u16, FPSCR_UFC | FPSCR_IXC);
+            // Far below the smallest subnormal: zero, or the smallest
+            // subnormal when a directed mode rounds away from zero.
+            let away = (rmode == 1 && !neg) || (rmode == 2 && neg);
+            return ((s << 15 | away as u32) as u16, FPSCR_UFC | FPSCR_IXC);
         }
         let kept = mant >> drop;
         let rest = mant & ((1 << drop) - 1);
@@ -646,8 +734,8 @@ fn f32_to_f16_bits(w: u32, rmode: u32) -> (u16, u32) {
     let k = kept + if up { 1 } else { 0 };
     if k >= 0x800 {
         // Mantissa overflow carries into the exponent.
-        if h_exp + 1 >= 31 {
-            return ((s << 15 | 0x7C00) as u16, FPSCR_OFC | FPSCR_IXC);
+        if h_exp + 1 > max_exp {
+            return overflow();
         }
         return ((s << 15 | (((h_exp + 1) as u32) << 10)) as u16, if rest != 0 { FPSCR_IXC } else { 0 });
     }
@@ -793,6 +881,7 @@ fn dp_inf(w: u64) -> bool {
 #[inline]
 fn dp_flush(w: u64, fpscr: u32) -> u64 {
     if fpscr & (1 << 24) != 0 && dp_subn(w) {
+        FPU_IDC.with(|c| c.set(true));
         w & 0x8000_0000_0000_0000
     } else {
         w
@@ -1256,7 +1345,22 @@ fn fp_lazy_complete(cpu: &mut Cpu, sys: &WasmSystem, mem: &mut FlatMemory, pc: u
 /// Execute one instruction of the coprocessor space (hw1 0xEC00-0xEFFF or
 /// 0xFE00-0xFEFF). Returns false when the core faulted (cpu.fault set) or
 /// took a synchronous exception that failed.
+thread_local! {
+    /// Set by fpu_flush/dp flush when FZ flushed a denormal input; exec_fp
+    /// turns it into FPSCR.IDC after the instruction.
+    static FPU_IDC: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 pub(crate) fn exec_fp(cpu: &mut Cpu, sys: &WasmSystem, mem: &mut FlatMemory, op1: u16, op2: u16, pc: u32) -> bool {
+    FPU_IDC.with(|c| c.set(false));
+    let ok = exec_fp_inner(cpu, sys, mem, op1, op2, pc);
+    if FPU_IDC.with(|c| c.get()) {
+        cpu.regs.fpscr |= 1 << 7;
+    }
+    ok
+}
+
+fn exec_fp_inner(cpu: &mut Cpu, sys: &WasmSystem, mem: &mut FlatMemory, op1: u16, op2: u16, pc: u32) -> bool {
     let o1 = op1 as u32;
     let o2 = op2 as u32;
     {
@@ -1521,8 +1625,9 @@ pub(crate) fn exec_fp(cpu: &mut Cpu, sys: &WasmSystem, mem: &mut FlatMemory, op1
                 if vd4 == 13 || vd4 == 15 {
                     return fault(cpu, sys, mem, pc, op1, op2, 4);
                 }
-                cpu.regs.fpscr = (cpu.regs.fpscr & !0xFFC0_01FF)
-                    | (rr(cpu, vd4, pc) & 0xFFC0_01FF);
+                // ARMv7-M FPSCR: NZCV, AHP, DN, FZ, RMode, IDC and the
+                // cumulative flags; bits 27, 21:8 and 6:5 are reserved.
+                cpu.regs.fpscr = rr(cpu, vd4, pc) & 0xF7C0_009F;
             } else if o1 == 0xEEF8 {
                 // VMRS FPEXC: EX = live LSPACT, EN = effective enable.
                 if vd4 == 13 || vd4 == 15 {
@@ -1815,7 +1920,9 @@ pub(crate) fn exec_fp(cpu: &mut Cpu, sys: &WasmSystem, mem: &mut FlatMemory, op1
                             // rmode 4; GAS EEBD/EEBC 0B40): int dest is
                             // the S reg named by the Sd field (SP numbering).
                             let signed = dp_opc2 == 0xD;
-                            let rm = if dp_opb3 == 6 { fpu_rmode(fpscr0) } else { 4 };
+                            // op2[7] (`op`) = 1: VCVT, round toward zero;
+                            // 0: VCVTR, FPSCR RMode (round_zero = op == 1).
+                            let rm = if dp_opb3 == 6 { 3 } else { fpu_rmode(fpscr0) };
                             let (r, fl) = dp_to_int_r(cpu.regs.d_read(mm), fpscr0, signed, 0, rm);
                             cpu.regs.s[sd] = r;
                             cpu.regs.fpscr |= fl;
@@ -1935,87 +2042,53 @@ pub(crate) fn exec_fp(cpu: &mut Cpu, sys: &WasmSystem, mem: &mut FlatMemory, op1
                     }
                 }
                 (0xC, 6) | (0xD, 6) | (0xC, 2) | (0xD, 2) => {
-                    // VCVT.s32/u32.f32 (opc2[0] = signed; opb3==6 already
-                    // gates bit7=1,bit6=1,bit4=0 while M:Vm stay data).
-                    // RMode rounding, saturate + IOC on invalid/overflow.
-                    // opb3==2 is VCVTR (GAS EEFD/EEFC 7A67): forced
-                    // nearest-ties-away (rmode 4), FPSCR RMode ignored —
-                    // AE3 imlib_get_histogram faulted here.
+                    // VCVT{R}.s32/u32.f32 (opc2[0] = signed). op2[7] is
+                    // `op`: 1 = VCVT, round toward zero; 0 = VCVTR, FPSCR
+                    // RMode (ARMv7-M VCVT, round_zero = op == 1).
                     let signed = opc2 == 0xD;
                     let x = f32::from_bits(fpu_flush(cpu.regs.s[sm], fpscr0)) as f64;
-                    let rm = if opb3 == 6 { fpu_rmode(fpscr0) } else { 4 };
-                    let (r, invalid) = fpu_round_int(x, signed, rm);
-                    if invalid {
-                        let sat = if x.is_nan() {
-                            0
-                        } else if x > 0.0 {
-                            if signed { 0x7FFF_FFFF } else { 0xFFFF_FFFF }
-                        } else if signed {
-                            0x8000_0000
-                        } else {
-                            0
-                        };
-                        cpu.regs.s[sd] = sat;
-                        cpu.regs.fpscr |= FPSCR_IOC;
-                    } else {
-                        cpu.regs.s[sd] = r;
-                        // Inexact-but-valid rounding. Signed compare must go
-                        // via i32 (r=0x80000000 as f64 is +2^31, != x=-2^31).
-                        let exact = if signed { (r as i32) as f64 == x } else { r as f64 == x };
-                        if !exact {
-                            cpu.regs.fpscr |= FPSCR_IXC;
-                        }
-                    }
+                    let rm = if opb3 == 6 { 3 } else { fpu_rmode(fpscr0) };
+                    let (r, fl) = fpu_to_fixed(x, signed, 32, rm);
+                    cpu.regs.s[sd] = r;
+                    cpu.regs.fpscr |= fl;
                 }
                 (0xA, _) | (0xB, _) | (0xE, _) | (0xF, _) => {
-                    // VCVT fixed<->float. frac N = 32-2*imm4-opbit (GAS:
-                    // 0xC8->16, 0xEF->1, 0xC0->32, 0xE0->31, 0xCF->2).
+                    // VCVT fixed<->float. op2[7] = sx: size 16 or 32;
+                    // frac_bits = size - imm4:i (i = op2[5]); op2[6] = 1.
                     // opc2[2]: 0 = to-float (A/B), 1 = to-fixed (E/F);
                     // opc2[0]: 0 = signed (A/E), 1 = unsigned (B/F).
-                    let hi = (o2 >> 4) & 0xF;
-                    if hi != 0xC && hi != 0xE {
+                    // Sd == Sm: the single operand lives in sd.
+                    if o2 & 0x40 == 0 {
                         return fault(cpu, sys, mem, pc, op1, op2, 4);
                     }
-                    let imm4 = o2 & 0xF;
-                    let n = 32 - 2 * imm4 as i32 - ((o2 >> 5) & 1) as i32;
-                    if n < 1 || n > 32 {
-                        return fault(cpu, sys, mem, pc, op1, op2, 4);
+                    let size: i32 = if o2 & 0x80 != 0 { 32 } else { 16 };
+                    let n = size - (((o2 & 0xF) << 1) | ((o2 >> 5) & 1)) as i32;
+                    if n < 0 {
+                        return fault(cpu, sys, mem, pc, op1, op2, 4); // UNPREDICTABLE
                     }
                     let signed = (opc2 & 1) == 0;
                     let to_fixed = (opc2 & 4) != 0;
-                    // Fixed-point VCVT requires Sd == Sm (GAS rejects
-                    // distinct regs), so the single operand lives in sd.
                     if !to_fixed {
+                        // FixedToFP of S[d]<size-1:0>, FPSCR rounding.
                         let iv = cpu.regs.s[sd];
-                        let base: f64 = if signed { (iv as i32) as f64 } else { iv as f64 };
-                        let v = base / 2f64.powi(n);
-                        let (r, inexact) = fpu_round_f32(v, fpu_rmode(fpscr0));
+                        let base: f64 = match (size, signed) {
+                            (16, true) => (iv as u16 as i16) as f64,
+                            (16, false) => (iv as u16) as f64,
+                            (_, true) => (iv as i32) as f64,
+                            _ => iv as f64,
+                        };
+                        let (r, inexact) = fpu_round_f32(base / 2f64.powi(n), fpu_rmode(fpscr0));
                         cpu.regs.s[sd] = r;
-                        let mut fl = if inexact { FPSCR_IXC } else { 0 };
-                        fl |= fpu_ou_flags(r);
-                        cpu.regs.fpscr |= fl;
-                    } else {
-                        let x = f32::from_bits(fpu_flush(cpu.regs.s[sd], fpscr0)) as f64 * 2f64.powi(n);
-                        let (r, invalid) = fpu_round_int(x, signed, fpu_rmode(fpscr0));
-                        if invalid {
-                            let sat = if x.is_nan() {
-                                0
-                            } else if x > 0.0 {
-                                if signed { 0x7FFF_FFFF } else { 0xFFFF_FFFF }
-                            } else if signed {
-                                0x8000_0000
-                            } else {
-                                0
-                            };
-                            cpu.regs.s[sd] = sat;
-                            cpu.regs.fpscr |= FPSCR_IOC;
-                        } else {
-                            cpu.regs.s[sd] = r;
-                            let exact = if signed { (r as i32) as f64 == x } else { r as f64 == x };
-                            if !exact {
-                                cpu.regs.fpscr |= FPSCR_IXC;
-                            }
+                        if inexact {
+                            cpu.regs.fpscr |= FPSCR_IXC;
                         }
+                    } else {
+                        // FPToFixed rounds toward zero; the size-bit result
+                        // is sign/zero-extended to 32 bits.
+                        let x = f32::from_bits(fpu_flush(cpu.regs.s[sd], fpscr0)) as f64 * 2f64.powi(n);
+                        let (r, fl) = fpu_to_fixed(x, signed, size as u32, 3);
+                        cpu.regs.s[sd] = r;
+                        cpu.regs.fpscr |= fl;
                     }
                 }
                 (2, 2) | (2, 6) | (3, 2) | (3, 6) => {
@@ -2026,21 +2099,22 @@ pub(crate) fn exec_fp(cpu: &mut Cpu, sys: &WasmSystem, mem: &mut FlatMemory, op1
                     if from_half {
                         let sh = cpu.regs.s[sm];
                         let h = if top { (sh >> 16) as u16 } else { sh as u16 };
-                        if (h & 0x7C00) == 0x7C00 && (h & 0x3FF) != 0 && (h & 0x200) == 0 {
+                        let ahp = fpscr0 & (1 << 26) != 0;
+                        if !ahp && (h & 0x7C00) == 0x7C00 && (h & 0x3FF) != 0 && (h & 0x200) == 0 {
                             cpu.regs.fpscr |= FPSCR_IOC; // f16 SNaN
                         }
-                        let r = f16_to_f32_bits(h);
+                        let r = f16_to_f32_bits(h, ahp);
                         cpu.regs.s[sd] = fpu_dn(r, fpscr0);
                     } else {
                         let w = fpu_flush(cpu.regs.s[sm], fpscr0);
                         if f32_snan(w) {
                             cpu.regs.fpscr |= FPSCR_IOC;
                         }
-                        let (h, fl) = f32_to_f16_bits(w, fpu_rmode(fpscr0));
-                        // DN: a NaN narrow result becomes the default NaN
-                        // (sign preserved).
-                        let hn = if (h & 0x7C00) == 0x7C00 && (h & 0x3FF) != 0 && fpscr0 & (1 << 25) != 0 {
-                            (h & 0x8000) | 0x7E00
+                        let ahp = fpscr0 & (1 << 26) != 0;
+                        let (h, fl) = f32_to_f16_bits(w, fpu_rmode(fpscr0), ahp);
+                        // DN: a NaN narrow result becomes the default NaN.
+                        let hn = if !ahp && (h & 0x7C00) == 0x7C00 && (h & 0x3FF) != 0 && fpscr0 & (1 << 25) != 0 {
+                            0x7E00 // FPDefaultNaN is positive
                         } else {
                             h
                         };
