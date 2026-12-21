@@ -204,3 +204,56 @@ impl Peripherals {
         }
     }
 }
+
+impl Peripherals {
+    /// A system reset of the chip (RM0402 §6.1.2): every model goes back
+    /// to its reset state, except those in another reset domain (DBGMCU,
+    /// the debug blocks ITM/DWT, the backup domain). `flags` are the RCC_CSR
+    /// flags of the cause. Timers go first so their pins stop before the
+    /// GPIO ports return to inputs; RCC goes last so models see the reset
+    /// clock tree from then on. The NVIC, SysTick, SCB and FPU registers
+    /// return to their reset values; the core registers are the caller's.
+    pub fn f4_system_reset(&self, sys: &System, flags: u32) {
+        let Some(chip) = self.chip else { return };
+        sys.p.f4.reset_flags.set(flags);
+        let order = |m: &Model| match m {
+            Model::Tim { .. } => 0,
+            Model::GpioV2 { .. } => 2,
+            Model::F4Rcc => 3,
+            _ => 1,
+        };
+        let mut ds: Vec<_> = chip.periphs.iter().collect();
+        ds.sort_by_key(|d| order(&d.model));
+        for d in ds {
+            if let Some(raw) = self.slot_by_name(d.name) {
+                if let Ok(mut p) = unsafe { &*raw }.try_borrow_mut() {
+                    p.system_reset(sys);
+                }
+            }
+        }
+        {
+            let mut n = self.nvic.borrow_mut();
+            let shared = n.shared.clone();
+            *n = super::nvic::Nvic::default();
+            n.shared = shared;
+            n.strict_order = true;
+        }
+        sys.set_intr_masks(0, 0);
+        let replace = |addr: u32, p: Box<dyn Peripheral>| {
+            let bus = self.bus.borrow();
+            if let Some(s) = bus.get(addr) {
+                *s.peripheral.borrow_mut() = p;
+            }
+        };
+        if let Some(st) = super::systick::SysTick::new("SysTick") {
+            replace(0xE000_E010, st);
+        }
+        let mut scb = Scb::for_chip(chip.cpuid, chip.ccr_reset);
+        scb.set_vtor(0);
+        replace(0xE000_ED00, Box::new(scb));
+        if chip.core == crate::chip::CoreKind::M4F {
+            replace(0xE000_EF30, Box::new(FpuRegs::default()));
+        }
+        sys.request_resched();
+    }
+}

@@ -34,6 +34,12 @@ impl Iwdg {
 }
 
 impl Peripheral for Iwdg {
+    /// Any reset stops the watchdog (RM0402 §19.3.2: once started it
+    /// runs until the next reset).
+    fn reset_model(&mut self, sys: &System) {
+        *self = Iwdg::new(self.base);
+        sys.request_resched();
+    }
     fn read(&mut self, sys: &System, offset: u32) -> u32 {
         match offset {
             0x04 => self.pr,
@@ -93,6 +99,9 @@ impl Pwr {
 }
 
 impl Peripheral for Pwr {
+    fn reset_model(&mut self, _sys: &System) {
+        *self = Pwr::new(self.base);
+    }
     fn peek(&self, offset: u32) -> Option<u32> {
         match offset {
             0x00 => Some(self.cr),
@@ -154,6 +163,8 @@ impl Dbgmcu {
 }
 
 impl Peripheral for Dbgmcu {
+    /// DBGMCU is reset by power-on only (RM0402 §38.16).
+    fn system_reset(&mut self, _sys: &System) {}
     fn read(&mut self, sys: &System, offset: u32) -> u32 {
         match offset {
             0x00 => self.idcode,

@@ -52,6 +52,10 @@ pub struct Mcu {
     /// Changes slice boundaries, so traces may differ from a normal run.
     pub profile: Option<std::collections::HashMap<u32, u64>>,
     strict_seen: usize,
+    /// Held after a reset with nothing to run (see [`Mcu::system_reset`]).
+    pub halted: bool,
+    /// System resets so far.
+    pub resets: u32,
 }
 
 impl Mcu {
@@ -73,7 +77,7 @@ impl Mcu {
         cpu.fpu = chip.core == CoreKind::M4F;
         cpu.dsp = chip.core == CoreKind::M4F;
         cpu.v6m = chip.core == CoreKind::M0;
-        Mcu { chip, sys, mem, cpu, stats: Stats::default(), stop_on_strict: true, profile: None, strict_seen: 0 }
+        Mcu { chip, sys, mem, cpu, stats: Stats::default(), stop_on_strict: true, profile: None, strict_seen: 0, halted: false, resets: 0 }
     }
 
     /// Load a memory image (an ELF PT_LOAD segment at its load address).
@@ -148,6 +152,32 @@ impl Mcu {
         None
     }
 
+    /// A system reset (after [`Stop::ResetRequest`], or a board's NRST):
+    /// peripherals back to their reset state (see
+    /// `Peripherals::f4_system_reset`), memory kept. With `boot` the core
+    /// starts from the vector table at that address, as a boot loader
+    /// that hands straight over would; without, it stays halted, as
+    /// Renode 1.16.1 leaves it and as the stock loader waiting for an
+    /// update looks from outside (no code of it is in the image).
+    /// `flags` are the RCC_CSR flags of the cause.
+    pub fn system_reset(&mut self, flags: u32, boot: Option<u32>) {
+        let sys = self.sys.clone();
+        sys.p.f4_system_reset(&sys, flags);
+        self.apply_flash_erases();
+        self.cpu.reset(&sys, 0, 0);
+        match boot {
+            Some(vtor) => {
+                self.halted = false;
+                self.start_at_vector_table(vtor);
+            }
+            None => {
+                self.halted = true;
+                self.cpu.sleeping = true;
+            }
+        }
+        self.resets += 1;
+    }
+
     fn apply_flash_erases(&mut self) {
         let reqs: Vec<(u32, u32)> = self.sys.p.f4.flash_erase_req.borrow_mut().drain(..).collect();
         for (a, l) in reqs {
@@ -188,7 +218,7 @@ impl Mcu {
             sys.take_resched();
             self.stats.slices += 1;
             if self.cpu.sleeping {
-                let wake = sys.p.nvic.borrow().has_pending_masked(0, self.cpu.regs.basepri);
+                let wake = !self.halted && sys.p.nvic.borrow().has_pending_masked(0, self.cpu.regs.basepri);
                 if wake {
                     self.cpu.sleeping = false;
                     sys.cpu_sleeping.set(false);
@@ -213,5 +243,58 @@ impl Mcu {
             sys.advance_instruction_count(n as u64);
             self.stats.executed += n as u64;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::chip::STM32F412RE;
+
+    fn w(m: &Mcu, a: u32, v: u32) {
+        m.sys.p.write(&m.sys, a, 4, v);
+    }
+    fn r(m: &Mcu, a: u32) -> u32 {
+        m.sys.p.read(&m.sys, a, 4)
+    }
+
+    const FLASH_CR: u32 = 0x4002_3C10;
+
+    #[test]
+    fn an_unlocked_flash_cr_modify_does_not_lock_again() {
+        let m = Mcu::new(&STM32F412RE);
+        assert_eq!(r(&m, FLASH_CR) >> 31, 1, "locked at reset");
+        w(&m, 0x4002_3C04, 0x4567_0123);
+        w(&m, 0x4002_3C04, 0xCDEF_89AB);
+        let cr = r(&m, FLASH_CR);
+        assert_eq!(cr >> 31, 0, "unlocked");
+        // A read-modify-write sets SER without touching LOCK.
+        w(&m, FLASH_CR, cr | 2);
+        assert_eq!(r(&m, FLASH_CR), 2);
+    }
+
+    #[test]
+    fn a_system_reset_restores_peripherals_and_keeps_memory() {
+        let mut m = Mcu::new(&STM32F412RE);
+        m.mem.load(&[0x5A], 0x2000_0000);
+        // TIM5 ARR, GPIOA MODER, VTOR, RCC APB1ENR, NVIC ISER0, PRIMASK.
+        w(&m, 0x4002_3840, 1 << 3);
+        w(&m, 0x4000_0C2C, 1234);
+        w(&m, 0x4002_0000, 0x5555_5555);
+        w(&m, 0xE000_ED08, 0x0800_C000);
+        w(&m, 0xE000_E100, 1 << 6);
+        m.sys.set_intr_masks(1, 0);
+        m.system_reset(crate::f4::rcc::CSR_SFTRSTF | crate::f4::rcc::CSR_PINRSTF, None);
+        assert_eq!(r(&m, 0x4002_3840), 0, "APB1ENR");
+        assert_eq!(r(&m, 0x4000_0C2C), 0xFFFF_FFFF, "TIM5 ARR");
+        assert_eq!(r(&m, 0x4002_0000), 0xA800_0000, "GPIOA MODER (debug pins AF)");
+        assert_eq!(r(&m, 0xE000_ED08), 0, "VTOR");
+        assert_eq!(r(&m, 0xE000_E100), 0, "ISER0");
+        assert_eq!(m.sys.irq.primask.get(), 0);
+        let csr = r(&m, 0x4002_3874);
+        assert_eq!(csr & (1 << 28), 1 << 28, "SFTRSTF");
+        assert_eq!(m.mem.read8(0x2000_0000), 0x5A, "SRAM kept");
+        assert!(m.halted);
+        assert_eq!(m.resets, 1);
     }
 }
