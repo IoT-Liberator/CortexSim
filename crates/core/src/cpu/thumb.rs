@@ -4209,7 +4209,8 @@ pub fn exec32(
         if (o1 & 0x0FF0) == 0x0840 {
             let rt = ((o2 >> 12) & 0xF) as usize;
             let rdv = ((o2 >> 8) & 0xF) as usize;
-            let addr = rr(cpu, rn, pc).wrapping_add(o2 & 0xFF);
+            // imm32 = ZeroExtend(imm8:'00') (ARMv7-M A7.7.167).
+            let addr = rr(cpu, rn, pc).wrapping_add((o2 & 0xFF) << 2);
             if cpu.exclusive == Some(addr & !3) {
                 mem.write32(addr, rr(cpu, rt, pc));
                 cpu.regs.r[rdv] = 0;
@@ -4225,7 +4226,8 @@ pub fn exec32(
                 return fault(cpu, pc, op1, op2, 4);
             }
             let rt = ((o2 >> 12) & 0xF) as usize;
-            let addr = rr(cpu, rn, pc).wrapping_add(o2 & 0xFF);
+            // imm32 = ZeroExtend(imm8:'00') (ARMv7-M A7.7.52).
+            let addr = rr(cpu, rn, pc).wrapping_add((o2 & 0xFF) << 2);
             cpu.exclusive = Some(addr & !3);
             cpu.regs.r[rt] = mem.read32(addr);
             adv(cpu, pc, 4);
