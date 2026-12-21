@@ -180,11 +180,11 @@ impl Table {
             "bool" => (r.u8()? != 0).to_string(),
             "f32" => f32::from_bits(r.u32()?).to_string(),
             "str" | "__internal_Display" => {
-                let n = r.leb()? as usize;
+                let n = r.u32()? as usize;
                 String::from_utf8_lossy(r.take(n)?).into_owned()
             }
             "[u8]" => {
-                let n = r.leb()? as usize;
+                let n = r.u32()? as usize;
                 bytes_hint(r.take(n)?, hint)
             }
             t if t.starts_with("[u8;") => {
@@ -192,10 +192,19 @@ impl Table {
                 bytes_hint(r.take(n)?, hint)
             }
             "[?]" => {
-                let n = r.leb()? as usize;
+                // Length (usize, 4 bytes), the element format once, then
+                // the elements' data.
+                let n = r.u32()? as usize;
+                let idx = r.u16()?;
+                let f = self.entries.get(&idx)?.1.clone();
+                let f = if !hint.is_empty() && f.starts_with("{=") && !f.contains(':') {
+                    format!("{}:{}}}", &f[..f.len() - 1], hint)
+                } else {
+                    f
+                };
                 let mut parts = vec![];
                 for _ in 0..n {
-                    parts.push(self.param("?", r)?);
+                    parts.push(self.format(&f, r).ok()?);
                 }
                 format!("[{}]", parts.join(", "))
             }
@@ -275,17 +284,6 @@ impl<'a> Reader<'a> {
     fn u64(&mut self) -> Option<u64> {
         self.take(8).map(|s| u64::from_le_bytes(s.try_into().unwrap()))
     }
-    fn leb(&mut self) -> Option<u64> {
-        let mut v = 0u64;
-        for shift in (0..64).step_by(7) {
-            let b = self.u8()?;
-            v |= u64::from(b & 0x7F) << shift;
-            if b & 0x80 == 0 {
-                return Some(v);
-            }
-        }
-        None
-    }
 }
 
 /// rzCOBS decoding of one frame (without its 0x00 separator).
@@ -341,6 +339,14 @@ mod tests {
         }
     }
 
+    fn entries_slice(t: &Table) {
+        let mut t2 = Table { entries: t.entries.clone(), timestamp: None };
+        t2.entries.insert(5, ("defmt_info".into(), "s {}".into()));
+        t2.entries.insert(6, ("defmt_prim".into(), "{=[?]}".into()));
+        let f = [5, 0, 6, 0, 2, 0, 0, 0, 2, 0, 1, 0, 0x34, 0x12];
+        assert_eq!(t2.decode_frame(&f), "INFO s [1, 4660]");
+    }
+
     #[test]
     fn formats_with_hints_and_enums() {
         let mut entries = HashMap::new();
@@ -349,8 +355,10 @@ mod tests {
         entries.insert(3, ("defmt_prim".into(), "None|Some({=?})".into()));
         entries.insert(4, ("defmt_warn".into(), "opt {}".into()));
         let t = Table { entries, timestamp: None };
-        let f = [1, 0, 2, 0, 7, 0, 0xEF, 0xBE, 0, 0, 2, 0xA, 0xB];
+        let f = [1, 0, 2, 0, 7, 0, 0xEF, 0xBE, 0, 0, 2, 0, 0, 0, 0xA, 0xB];
         assert_eq!(t.decode_frame(&f), "INFO a=7 b=0000beef c=[0a, 0b]");
+        // A slice of a Format type: length, the element format once, data.
+        entries_slice(&t);
         let f = [4, 0, 3, 0, 1, 2, 0, 9, 0];
         assert_eq!(t.decode_frame(&f), "WARN opt Some(9)");
     }

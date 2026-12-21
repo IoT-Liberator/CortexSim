@@ -111,7 +111,7 @@ impl Board {
         }
         hub.hse_hz.set(HSE_HZ);
         let sht = Rc::new(RefCell::new(Sht3x::new()));
-        let ee = Rc::new(RefCell::new(Ee24::new()));
+        let ee = Rc::new(RefCell::new(Ee24::renode_default()));
         if let Some(img) = &opts.eeprom {
             ee.borrow_mut().load(img);
         }

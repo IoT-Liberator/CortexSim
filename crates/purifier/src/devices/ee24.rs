@@ -13,8 +13,9 @@
 //! [`Ee24::image`]/[`Ee24::load`] carry them across power cycles.
 //!
 //! Fault injection as in the firmware repository's Renode model:
-//! `glitch_on_read` inverts the first byte of the n-th read transfer,
-//! `noisy` changes the first byte of every read transfer.
+//! `glitch_on_read = n` inverts the first byte of the n-th read transfer
+//! from now, `noisy` changes the first byte of every read transfer.
+//! [`Ee24::renode_default`] holds what that model holds after reset.
 
 use pemu_core::f4::{F4Hub, I2cDevice};
 use pemu_core::system::System;
@@ -65,6 +66,14 @@ impl Ee24 {
             busy_nacks: 0,
             aborted_writes: 0,
         }
+    }
+    /// Erased, with the ASCII marker `smartmi_air_ma4` at 0x20 (the Renode
+    /// model's contents after reset).
+    pub fn renode_default() -> Self {
+        let mut e = Self::new();
+        e.memory[0x20..0x2F].copy_from_slice(b"smartmi_air_ma4");
+        e.memory[0x2F] = 0;
+        e
     }
     pub fn blank(&mut self) {
         self.memory.fill(0xFF);
@@ -165,8 +174,11 @@ impl I2cDevice for Ee24 {
         self.read_bytes += 1;
         if self.first_read_byte {
             self.first_read_byte = false;
-            if self.glitch_on_read > 0 && self.reads == self.glitch_on_read {
-                b ^= 0xFF;
+            if self.glitch_on_read > 0 {
+                self.glitch_on_read -= 1;
+                if self.glitch_on_read == 0 {
+                    b ^= 0xFF;
+                }
             }
             if self.noisy {
                 b ^= ((self.reads % 255) + 1) as u8;
@@ -270,6 +282,7 @@ mod tests {
         e.poke(0, 0x12);
         e.glitch_on_read = 2;
         assert_eq!(read(&mut e, &m.sys, 0, 1)[0], 0x12);
+        assert_eq!(e.glitch_on_read, 1);
         assert_eq!(read(&mut e, &m.sys, 0, 1)[0], 0xED);
         assert_eq!(read(&mut e, &m.sys, 0, 1)[0], 0x12);
         e.noisy = true;
