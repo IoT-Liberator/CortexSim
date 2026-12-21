@@ -2,6 +2,7 @@
 //! MIIO host used by the headless runner and the tests.
 
 pub mod board;
+pub mod defmt;
 pub mod devices;
 pub mod elf;
 pub mod miio;
