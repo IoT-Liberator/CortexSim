@@ -1,9 +1,10 @@
 //! USART of the STM32F1/F2/F4 layout (RM0402 §24.6): SR, DR, BRR, CR1-3,
 //! GTPR. Asynchronous 8N1/9-bit framing with byte times from BRR and the
 //! APB clock; TX through TDR and the shift register (TXE/TC), RX from the
-//! host queue paced at the frame time (RXNE, ORE, IDLE). Synchronous,
-//! LIN, smartcard, IrDA, hardware flow control and DMA requests are not
-//! modelled: enabling them is reported.
+//! host queue paced at the frame time (RXNE, ORE, IDLE). DMA requests:
+//! RX while RXNE with DMAR, TX while TXE with DMAT. Synchronous, LIN,
+//! smartcard, IrDA and hardware flow control are not modelled: enabling
+//! them is reported.
 
 use super::{Domain, F4Hub, UartByte};
 use crate::peripherals::Peripheral;
@@ -103,6 +104,13 @@ impl Usart {
             || (cr1 & (1 << 8) != 0 && sr & SR_PE != 0)
             || (self.cr3 & 1 != 0 && self.cr3 & (1 << 6) != 0 && sr & (SR_FE | SR_NF | SR_ORE) != 0);
         sys.p.f4.irq_level(sys, self.irq, self.base, level && self.enabled());
+        let on = self.enabled();
+        if let Some(r) = super::dma::Request::usart(self.index, false) {
+            sys.p.f4.dma_request(sys, r, on && self.cr3 & (1 << 6) != 0 && sr & SR_RXNE != 0);
+        }
+        if let Some(r) = super::dma::Request::usart(self.index, true) {
+            sys.p.f4.dma_request(sys, r, on && self.cr3 & (1 << 7) != 0 && sr & SR_TXE != 0);
+        }
     }
 
     /// Advance the transmitter and receiver to `now`.
@@ -289,8 +297,8 @@ impl Peripheral for Usart {
             }
             0x14 => {
                 self.cr3 = v & 0x0FFF;
-                if v & 0x0FBE != 0 {
-                    // DMA, flow control, IrDA, smartcard, half duplex.
+                if v & 0x0F3E != 0 {
+                    // Flow control, IrDA, smartcard, half duplex.
                     sys.strict_unmodelled(self.base + offset, true);
                 }
             }

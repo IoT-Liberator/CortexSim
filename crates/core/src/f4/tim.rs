@@ -393,6 +393,9 @@ impl Tim {
     fn check_config(&self, sys: &System, offset: u32) {
         let unsupported = (self.cr1 >> 5) & 3 != 0 // center-aligned
             || (self.smcr & 0x7 != 0 && self.gate_master().is_none()) // slave modes but gated
+            // Gated by a master whose TRGO is not "enable" (only reset and
+            // enable master modes are modelled).
+            || self.gate_master().is_some_and(|m| sys.p.f4.tim_mms.get()[m] > 1)
             || self.smcr & 0xFF00 != 0 // external trigger
             || self.dier & 0x5F00 != 0 // DMA requests
             || (0..self.channels as u32).any(|c| (self.ccmr[(c / 2) as usize] >> (8 * (c % 2))) & 3 != 0) // input capture
@@ -459,11 +462,11 @@ impl Peripheral for Tim {
             }
             0x04 => {
                 self.cr2 = v & 0x7FFD;
-                let mms = (self.cr2 >> 4) & 7;
-                if mms > 1 {
-                    // Only reset and enable master modes are modelled.
-                    sys.strict_unmodelled(self.base + offset, true);
-                }
+                // Master mode: TRGO only matters to a slave timer that
+                // uses it; the slave checks the mode (`check_config`).
+                let mut mms = sys.p.f4.tim_mms.get();
+                mms[self.index as usize] = ((self.cr2 >> 4) & 7) as u8;
+                sys.p.f4.tim_mms.set(mms);
                 self.publish_trgo(sys, F4Hub::now(sys));
             }
             0x08 => self.smcr = v & 0xFFF7,
@@ -556,6 +559,9 @@ impl Peripheral for Tim {
 
     fn reset_model(&mut self, sys: &System) {
         *self = Tim::new(self.index, self.base, self.bits32, self.channels, self.advanced, self.irq_up, self.irq_cc);
+        let mut mms = sys.p.f4.tim_mms.get();
+        mms[self.index as usize] = 0;
+        sys.p.f4.tim_mms.set(mms);
         self.update_irq(sys);
         self.publish_waves(sys, F4Hub::now(sys));
     }

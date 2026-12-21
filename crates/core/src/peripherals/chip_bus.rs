@@ -77,6 +77,8 @@ impl Peripherals {
                 }
                 Model::Iwdg => Box::new(f4::misc::Iwdg::new(d.base)),
                 Model::F4Pwr => Box::new(f4::misc::Pwr::new(d.base)),
+                Model::F4Rtc => Box::new(f4::rtc::Rtc::new(d.base, irq(0), irq(1))),
+                Model::F4Dma { index } => Box::new(f4::dma::Dma::new(index, d.base, d.irqs)),
                 Model::F4Dbgmcu => Box::new(f4::misc::Dbgmcu::new(d.base, chip.idcode)),
             };
             bus.register(d.base, d.base + d.size, false, p);
@@ -257,3 +259,35 @@ impl Peripherals {
         sys.request_resched();
     }
 }
+
+impl Peripherals {
+    /// The next DMA item any controller can move now: (controller slot
+    /// name, item).
+    pub fn f4_dma_next(&self, sys: &System) -> Option<(&'static str, f4::dma::Beat)> {
+        let req = sys.p.f4.dma_requests.get();
+        for name in ["DMA1", "DMA2"] {
+            if let Some(raw) = self.slot_by_name(name) {
+                if let Ok(mut p) = unsafe { &*raw }.try_borrow_mut() {
+                    if let Some(d) = p.any_mut().and_then(|a| a.downcast_mut::<f4::dma::Dma>()) {
+                        if let Some(b) = d.next_beat(req) {
+                            return Some((name, b));
+                        }
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    /// An item of `stream` on controller `name` moved.
+    pub fn f4_dma_done(&self, sys: &System, name: &str, stream: u8) {
+        if let Some(raw) = self.slot_by_name(name) {
+            if let Ok(mut p) = unsafe { &*raw }.try_borrow_mut() {
+                if let Some(d) = p.any_mut().and_then(|a| a.downcast_mut::<f4::dma::Dma>()) {
+                    d.beat_done(sys, stream as usize);
+                }
+            }
+        }
+    }
+}
+

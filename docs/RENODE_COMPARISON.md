@@ -26,6 +26,7 @@ evidence in the firmware repository supports, or that there is none.
 | (none) | tests/leds.rs | 2 new | 2 |
 | (none; Renode has no reader) | tests/rfid.rs | 8 new | 8 |
 | nv.robot (extension) | tests/nv.rs | +1 new (tag fitted) | 1 |
+| (none; stock image) | tests/stock_v17.rs | 3 new | 3 |
 
 ## Disagreements
 
@@ -152,4 +153,28 @@ at start (DRIVER_RFID.md), so nv.robot's "never written" holds only
 without a tag, which is how the suites run and the board's default
 (`Options::filter_tag` false). `a_fitted_filter_tag_is_recorded_in_the_eeprom`
 covers the other case.
+
+### The stock v17 image (no Renode counterpart)
+
+The suites run only the project's firmware. `tests/stock_v17.rs` boots
+the stock v17 flash read-out (loader plus application, private, named by
+`PEMU_V17_FLASH`, never vendored) through its own loader, strict. It
+needed models the project's build never touches: the DMA streams (MIIO
+receive on DMA2 stream 2, transmit on stream 7, the particle sensor on
+stream 1), the RTC on the LSI, the backup domain (DBP, BDRST), the
+independent watchdog it starts and feeds, TIM1/TIM8 master modes nobody
+listens to, and the flash alias at address 0, which it reads through a
+null pointer about 4.5 s after start. With those it runs 0 unmapped and
+0 unmodelled for 40 s, answers the link, turns the fan on from
+`set_properties 2 2 true` and reports a corrected PM2.5 from the sensor.
+
+Two observations, no hardware evidence either way:
+
+- A `set_properties 2 2 true` that arrives during the display start-up
+  (first ~3 s) is acknowledged with result 0 and has no effect. The test
+  waits 12 s.
+- The stock image never addresses the CLRC663 (no I2C start at 0x28) and
+  logs that enabling the reader's interrupt failed. Whether the stock
+  reader path needs a line this board does not model (an IRQ pin) is
+  open.
 

@@ -99,8 +99,9 @@ impl Pwr {
 }
 
 impl Peripheral for Pwr {
-    fn reset_model(&mut self, _sys: &System) {
+    fn reset_model(&mut self, sys: &System) {
         *self = Pwr::new(self.base);
+        sys.p.f4.backup_writable.set(false);
     }
     fn peek(&self, offset: u32) -> Option<u32> {
         match offset {
@@ -123,6 +124,7 @@ impl Peripheral for Pwr {
         match offset {
             0x00 => {
                 self.cr = v & 0x000F_FFFF;
+                sys.p.f4.backup_writable.set(v & (1 << 8) != 0);
                 // CWUF/CSBF are strobes clearing CSR flags.
                 if v & 4 != 0 {
                     self.csr &= !1;

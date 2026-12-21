@@ -1,6 +1,6 @@
 //! pemu-run: boot app-3h on the AC-M6-B01 board model and report.
 //!
-//! pemu-run <elf> [--ms N] [--eeprom FILE] [--no-stop-on-strict] [--no-host]
+//! pemu-run <elf | --flash-image bin> [--ms N] [--eeprom FILE] [--no-stop-on-strict] [--no-host]
 //!          [--log-usart2 FILE] [--watch HEXADDR]
 
 use pemu_core::cpu::Memory;
@@ -16,6 +16,7 @@ fn main() {
     let mut stop_on_strict = true;
     let mut log2 = None;
     let mut defmt = false;
+    let mut flash_image = false;
     let mut watch: Vec<u32> = Vec::new();
     let mut i = 1;
     while i < args.len() {
@@ -31,6 +32,7 @@ fn main() {
             "--no-stop-on-strict" => stop_on_strict = false,
             // Benchmark aid: no MIIO host (nobody answers on USART1).
             "--no-host" => opts.host_step_ms = 0,
+            "--flash-image" => flash_image = true,
             "--defmt" => defmt = true,
             "--bench-fan" => opts.fan = pemu_purifier::devices::fan::FanParams::bench_3h(),
             "--watch" => {
@@ -47,7 +49,7 @@ fn main() {
     }
     let elf = elf.expect("usage: pemu-run <elf> [--ms N]");
     let bytes = std::fs::read(&elf).expect("read elf");
-    let mut b = Board::new(&bytes, opts).expect("board");
+    let mut b = if flash_image { Board::from_flash_image(&bytes, opts) } else { Board::new(&bytes, opts) }.expect("board");
     b.mcu.stop_on_strict = stop_on_strict;
     for w in &watch {
         b.mcu.sys.swd.add_watch(1, *w, 4);
@@ -68,6 +70,10 @@ fn main() {
         }
         return;
     }
+    let rfid_log = std::env::var("PEMU_RFID_LOG").is_ok();
+    if rfid_log {
+        b.rfid.borrow_mut().reg_log = Some(Vec::new());
+    }
     if std::env::var("PEMU_PROFILE").is_ok() {
         b.mcu.profile = Some(Default::default());
     }
@@ -86,7 +92,7 @@ fn main() {
     println!("stop: {:?}", stop);
     match &stop {
         Stop::Fault { pc, .. } => println!("  at {}", b.describe(*pc)),
-        Stop::Strict(e) => println!("  pc {}", b.describe(b.mcu.cpu.regs.r[15] & !1)),
+        Stop::Strict(_) => println!("  pc {}", b.describe(b.mcu.cpu.regs.r[15] & !1)),
         _ => {}
     }
     println!("virtual: {} ms   wall: {:.3} s   ratio: {:.2}x real time", b.now_ms(), wall.as_secs_f64(), b.now_ms() as f64 / 1000.0 / wall.as_secs_f64());
@@ -110,16 +116,48 @@ fn main() {
     let rd = |a: u32| sys.p.read(&sys, a, 4);
     println!("RCC CR {:#010x} PLLCFGR {:#010x} CFGR {:#010x} APB1ENR {:#010x} APB2ENR {:#010x} clocks {:?}", rd(0x40023800), rd(0x40023804), rd(0x40023808), rd(0x40023840), rd(0x40023844), sys.p.f4.clocks.borrow().current());
     println!("NVIC ISER {:#010x} {:#010x} {:#010x} ISPR {:#010x} {:#010x} {:#010x} primask {} basepri {:#x}", rd(0xE000E100), rd(0xE000E104), rd(0xE000E108), rd(0xE000E200), rd(0xE000E204), rd(0xE000E208), b.mcu.cpu.regs.primask, b.mcu.cpu.regs.basepri);
+    for (name, base) in [("DMA1", 0x4002_6000u32), ("DMA2", 0x4002_6400)] {
+        print!("{name} LISR {:#x} HISR {:#x}", rd(base), rd(base + 4));
+        for n in 0..8 {
+            let sb = base + 0x10 + 0x18 * n;
+            if rd(sb) != 0 {
+                print!("  S{n} CR {:#x} NDTR {} PAR {:#x} M0AR {:#x}", rd(sb), rd(sb + 4), rd(sb + 8), rd(sb + 12));
+            }
+        }
+        println!();
+    }
     println!("TIM2 CR1 {:#x} DIER {:#x} SR {:#x} CNT {:#x} PSC {} ARR {:#x} CCR1 {:#x} CCR2 {:#x}", rd(0x40000000), rd(0x4000000C), rd(0x40000010), rd(0x40000024), rd(0x40000028), rd(0x4000002C), rd(0x40000034), rd(0x40000038));
     println!("strict errors: {}", errs.len());
     for e in errs.iter().take(20) {
         println!("  {:?} {} {:#010x} at cycle {}", e.kind, if e.write { "write" } else { "read" }, e.addr, e.at);
+    }
+    if errs.len() > 20 {
+        // Distinct addresses, by 1 KiB block (one peripheral each on the F4).
+        let mut by: std::collections::BTreeMap<u32, std::collections::BTreeSet<u32>> = Default::default();
+        for e in errs.iter() {
+            by.entry(e.addr & !0x3FF).or_default().insert(e.addr);
+        }
+        for (block, addrs) in by {
+            let list: Vec<String> = addrs.iter().take(12).map(|a| format!("{:#x}", a - block)).collect();
+            println!("  block {block:#010x}: {} addresses, offsets {}", addrs.len(), list.join(" "));
+        }
+    }
+    for (ns, why) in &b.reset_log {
+        println!("reset at {:.3} ms: {why}", *ns as f64 / 1e6);
     }
     drop(errs);
     println!("trace: {:016x} ({} events)", b.trace.hash, b.trace.events);
     println!("miio lines: {}  polls answered: {}", b.host.lines.len(), b.host.polls);
     for (t, l) in b.host.lines.iter().take(12) {
         println!("  {t:>6} ms  {l}");
+    }
+    if rfid_log {
+        let r = b.rfid.borrow();
+        println!("rfid nacked starts {} resets {} transceives {}", r.nacked_starts, r.resets, r.transceives);
+        drop(r);
+        for (ps, w, r, v) in b.rfid.borrow().reg_log.as_ref().unwrap().iter().take(400) {
+            println!("rfid {:>10.3} ms {} {:#04x} {:#04x}", *ps as f64 / 1e9, if *w { "W" } else { "R" }, r, v);
+        }
     }
     if let Some(p) = b.mcu.profile.take() {
         // Instructions per function (symbol of the chunk's first PC).
