@@ -6,7 +6,7 @@
 
 use crate::devices::fan::{Fan, FanParams};
 use crate::devices::switch::Switch;
-use crate::devices::{Device, Ee24, Io, Pms, Ssd1327, Sht3x, Touch};
+use crate::devices::{Device, Ee24, Io, Pms, PwmOut, Ssd1327, Sht3x, Touch};
 use crate::elf::Elf;
 use crate::miio::MiioHost;
 use pemu_core::chip::STM32F412RE;
@@ -36,11 +36,25 @@ pub struct Options {
     /// at its nominal 115200 baud a log line holds off the USART1 interrupt
     /// for about a millisecond and MIIO replies overrun.
     pub instant_log_uart: bool,
+    /// What runs after a system reset (SYSRESETREQ, the watchdog).
+    pub after_reset: AfterReset,
+}
+
+/// The image holds the application only; the stock loader is not in it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AfterReset {
+    /// The core stays halted with every peripheral at its reset value: how
+    /// Renode 1.16.1 leaves it, and how the stock loader looks from
+    /// outside while it waits for an update (fan clock off, pins inputs).
+    Halt,
+    /// The application starts again from its vector table, as the stock
+    /// loader does when there is no update to take.
+    Boot,
 }
 
 impl Default for Options {
     fn default() -> Self {
-        Options { host_step_ms: 20, pms_period_ms: 1000, eeprom: None, fan: FanParams::renode_sim(), instant_log_uart: true }
+        Options { host_step_ms: 20, pms_period_ms: 1000, eeprom: None, fan: FanParams::renode_sim(), instant_log_uart: true, after_reset: AfterReset::Halt }
     }
 }
 
@@ -76,6 +90,11 @@ pub struct Board {
     pub oled: Rc<RefCell<Ssd1327>>,
     pub fan: Rc<RefCell<Fan>>,
     pub pms: Rc<RefCell<Pms>>,
+    /// Buzzer (PC8) and the three LED lines (PA6, PA7, PB0), observed.
+    pub buzzer: Rc<RefCell<PwmOut>>,
+    pub leds: [Rc<RefCell<PwmOut>>; 3],
+    /// System resets: (virtual ns, cause).
+    pub reset_log: Vec<(u64, &'static str)>,
     pub door: Rc<RefCell<Switch>>,
     pub button: Rc<RefCell<Switch>>,
     /// Every pin/time-driven device, in the order they are served.
@@ -115,8 +134,9 @@ impl Board {
         if let Some(img) = &opts.eeprom {
             ee.borrow_mut().load(img);
         }
-        let touch = Rc::new(RefCell::new(Touch::new()));
-        let oled = Rc::new(RefCell::new(Ssd1327::new()));
+        let touch = Rc::new(RefCell::new(Touch::new((2, 7))));
+        // OLED: CS PB12, D/C PB14, RES# PC6.
+        let oled = Rc::new(RefCell::new(Ssd1327::new((1, 12), (1, 14), (2, 6))));
         {
             let mut i2c = hub.i2c_devs.borrow_mut();
             i2c[1].push((0x44, sht.clone()));
@@ -145,7 +165,13 @@ impl Board {
         // PM sensor on USART6, SET line PA15.
         let pms = Rc::new(RefCell::new(Pms::new(6, USART6, (0, 15))));
         pms.borrow_mut().period_ms = opts.pms_period_ms;
-        let devices: Vec<Rc<RefCell<dyn Device>>> = vec![fan.clone(), door.clone(), button.clone(), pms.clone()];
+        let buzzer = Rc::new(RefCell::new(PwmOut::new(2, 8)));
+        let leds = [(0, 6), (0, 7), (1, 0)].map(|(p, n)| Rc::new(RefCell::new(PwmOut::new(p, n))));
+        let mut devices: Vec<Rc<RefCell<dyn Device>>> =
+            vec![fan.clone(), door.clone(), button.clone(), pms.clone(), oled.clone(), touch.clone(), buzzer.clone()];
+        for l in &leds {
+            devices.push(l.clone());
+        }
         mcu.start_at_vector_table(SLOT_VTOR);
         Ok(Board {
             mcu,
@@ -157,6 +183,9 @@ impl Board {
             oled,
             fan,
             pms,
+            buzzer,
+            reset_log: Vec::new(),
+            leds,
             door,
             button,
             devices,
@@ -216,6 +245,11 @@ impl Board {
     pub fn set_door(&mut self, open: bool) {
         let t = self.now_ps();
         self.door.borrow_mut().set_at(t, open);
+    }
+    /// Touch (true) or release the touch key now.
+    pub fn set_touch(&mut self, touched: bool) {
+        let t = self.now_ps();
+        self.touch.borrow_mut().set_at(t, touched);
     }
     /// Press (true) or release the rear button now.
     pub fn set_button(&mut self, pressed: bool) {
@@ -320,6 +354,15 @@ impl Board {
             loop {
                 let until = self.mcu.cycle_at_ns(target_ns);
                 let st = self.mcu.run_until(until, &mut hook);
+                if let Stop::ResetRequest(why) = st {
+                    use pemu_core::f4::rcc::{CSR_IWDGRSTF, CSR_PINRSTF, CSR_SFTRSTF};
+                    // An internal reset also drives NRST low (PINRSTF).
+                    let cause = if why == "IWDG" { CSR_IWDGRSTF } else { CSR_SFTRSTF };
+                    let boot = (self.opts.after_reset == AfterReset::Boot).then_some(SLOT_VTOR);
+                    self.mcu.system_reset(cause | CSR_PINRSTF, boot);
+                    self.reset_log.push((self.mcu.ns(), why));
+                    continue;
+                }
                 if st != Stop::Reached || self.mcu.ns() >= target_ns {
                     break st;
                 }

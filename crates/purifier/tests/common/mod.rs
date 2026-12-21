@@ -212,5 +212,79 @@ impl Sim {
         let _ = self.host_get(91, 3);
         self.b.host.values_since(91, 3, 0).iter().any(|m| m.parse::<u32>().is_ok_and(|v| v & bit != 0))
     }
+
+    /// The host stops (or resumes) answering.
+    pub fn host_silent(&mut self, silent: bool) {
+        self.b.host.silent = silent;
+    }
+    /// Write `text` and a CR to the MCU outside the exchange.
+    pub fn host_write_raw(&mut self, text: &str) {
+        let sys = self.b.mcu.sys.clone();
+        sys.p.f4.uart_rx.borrow_mut()[1].extend(text.bytes().chain([b'\r']));
+        sys.p.rx_byte(&sys, 0x4001_1000, 0);
+    }
+
+    // Keys -----------------------------------------------------------------
+
+    /// Presses recognised over `ms` (host running), as (key, long).
+    pub fn observe_keys(&mut self, ms: u64) -> Vec<(u32, bool)> {
+        let before = self.key_counts();
+        self.host_run(ms);
+        key_events_between(before, self.key_counts())
+    }
+    pub fn touch(&mut self, on: bool) {
+        self.b.set_touch(on);
+    }
+    pub fn button(&mut self, pressed: bool) {
+        self.b.set_button(pressed);
+    }
+
+    // Outputs ----------------------------------------------------------------
+
+    /// The buzzer pin toggles (TIM8_CH3 on PC8 carries a tone).
+    pub fn buzzer_sounding(&self) -> bool {
+        self.b.buzzer.borrow().toggling()
+    }
+    /// A sample every `step` ms over `ms`.
+    pub fn sample_buzzer(&mut self, ms: u64, step: u64) -> Vec<bool> {
+        let mut v = vec![];
+        let mut t = 0;
+        while t < ms {
+            self.run_ms(step);
+            t += step;
+            v.push(self.buzzer_sounding());
+        }
+        v
+    }
+    pub fn pin_out(&self, port: u8, pin: u8) -> bool {
+        (self.read32(0x4002_0000 + 0x400 * port as u32 + 0x14) >> pin) & 1 != 0
+    }
+}
+
+pub fn key_events_between(before: [u32; 4], after: [u32; 4]) -> Vec<(u32, bool)> {
+    let mut v = vec![];
+    for i in 0..4 {
+        for _ in 0..after[i].saturating_sub(before[i]) {
+            v.push(((i / 2) as u32, i % 2 == 1));
+        }
+    }
+    v
+}
+
+/// A golden screen of the firmware repository (sim/renode/golden/ui), from
+/// PEMU_GOLDEN_UI; None when unset.
+pub fn golden(name: &str) -> Option<Vec<u8>> {
+    let dir = std::env::var("PEMU_GOLDEN_UI").ok()?;
+    let data = std::fs::read(format!("{dir}/{name}.png")).unwrap_or_else(|e| panic!("golden {name}: {e}"));
+    let (w, h, px) = pemu_purifier::devices::ssd1327::read_png_gray8(&data).expect("golden: unexpected PNG encoding");
+    assert_eq!((w, h), (128, 96), "golden {name}: size");
+    Some(px)
+}
+
+/// Where frames are written for review (scratch, outside the repository).
+pub fn frame_dir() -> std::path::PathBuf {
+    let d = std::env::var("PEMU_FRAME_DIR").map(Into::into).unwrap_or_else(|_| std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("frames"));
+    std::fs::create_dir_all(&d).unwrap();
+    d
 }
 
