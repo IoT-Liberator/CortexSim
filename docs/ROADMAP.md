@@ -25,8 +25,6 @@ SwiftUI, WinUI and GTK4 interfaces may follow.
 - A board for the Air Purifier 3C (STM32F030C8).
 - The exact chip of the Smartmi, and what BOARDS.md marks as inferred.
 - Use in the CI of the firmware repositories. They still use Renode.
-- A way for a test harness outside this repository to drive a board step by
-  step, for runs together with an ESP32 emulator.
 - Moving RobotSim's Bosch IMU and bq24773 out of `cortexsim-core`, behind the
   device interface the purifier board uses.
 - RTL8762CMF: running a real application to its main loop. What the ROM does is
