@@ -5,8 +5,12 @@ Renode 1.16.1 (`sim/renode/tests/*.robot`). Each suite listed here has a
 Rust port in `crates/purifier/tests/`, step for step, against the same
 firmware image. The images are not vendored: the tests read them from the
 environment (`PEMU_APP3H_SIM_ELF`, `PEMU_APP3H_ELF`,
-`PEMU_APP3H_BRAKE_ELF`, `PEMU_APP3H_PARAMS_UNKNOWN_ELF`) and are skipped
-when unset.
+`PEMU_APP3H_BRAKE_ELF`, `PEMU_APP3H_PARAMS_UNKNOWN_ELF`, and the builds
+the firmware's `cargo xtask sim` makes for two suites:
+`PEMU_APP3H_FAULT_ELF` = features `sim,sim-fault-inject`,
+`PEMU_APP3H_BRAKE_FAULT_ELF` = `sim,sim-fault-inject,fan-brake`,
+`PEMU_APP3H_CURVE_ELF` = `sim,sim-curve-forced`) and are skipped when
+unset. Test names are the Robot scenario names in snake case.
 
 Where the two emulators disagree, the table says which one the hardware
 evidence in the firmware repository supports, or that there is none.
@@ -28,6 +32,34 @@ evidence in the firmware repository supports, or that there is none.
 | nv.robot (extension) | tests/nv.rs | +1 new (tag fitted) | 1 |
 | (none; stock image) | tests/stock_v17.rs | 3 new | 3 |
 | (none; Renode erases at once) | tests/flash.rs | 3 new | 3 |
+| smoke.robot | tests/smoke.rs | 4 | 4 (erased loader sectors, see below) |
+| handoff.robot | tests/handoff.rs | 3 | 3 |
+| update.robot | tests/update.rs | 3 | 3 (one wait plus the flag erase time) |
+| bootattempt.robot | tests/bootattempt.rs | 5 | 5 |
+| link.robot | tests/link.rs | 5 | 5 (3 with longer first waits) |
+| events.robot | tests/events.rs | 6 | 6 |
+| filter.robot | tests/filter.rs | 8 | 8 |
+| fault.robot | tests/fault.rs | 24 | 24 (UDF log and HardFault entry differ, see below) |
+| curve.robot | tests/curve.rs | 2 | 2 (wait for the EEPROM read-out first) |
+| (none; Renode has no reader) | tests/rfid.rs | +1 new (fixed password) | 1 |
+| e2e_update.robot | not yet | 7 | - |
+| e2e_emu.robot | not applicable | 7 | - |
+
+All 20 suites of `sim/renode/tests` at bd01619 hold 143 scenarios: 129
+are ported here, `e2e_update.robot` (7) is still to port (all its inputs
+are the firmware repository's own: the stand-in loader and stock
+application of `sim/standin`, the packed and signed slot, and the
+ESP32-side process `sim/e2e/build-host.sh` builds), and `e2e_emu.robot`
+(7) runs the real ESP32 image in Espressif's esp-emu: a second emulator
+that this repository does not drive.
+
+Four suites check things that exist only in Renode's fan model and have
+no counterpart here: the teardown "Model Shadow Should Match Timer"
+compares the model's copy of the TIM5 registers with the registers; this
+fan follows the timer's output waves and keeps no copy. The fault suite's
+gate observations (feeds, writes to the stopped deadline count, gate
+stops) come from a write watch on TIM4/TIM5 and TIM4's TRGO history
+(`System::watch_writes`) instead of the fan model.
 
 ## Disagreements
 
@@ -194,4 +226,42 @@ choices for fault-injection tests, not measurements. `tests/flash.rs`
 resets the board through NRST 100 ms into the hand-over erase: a quarter
 of the sector is erased, the flag byte is never programmed and the core
 waits.
+
+### The remaining suites (smoke to curve)
+
+Ported scenario for scenario; no assertion is weaker. Where a value
+differs it is listed here with the reason.
+
+| Scenario | Renode | Here | Evidence |
+|---|---|---|---|
+| smoke: Boots From The Primary Slot | `0x08000000` reads 0 | reads `0xFFFFFFFF` | Renode's flash starts zero-filled; erased flash reads all ones. Both say the image wrote nothing below the slot. |
+| update: The Same Path Works For A Host That Never Probed Service 91 | flag programmed within 1500 ms | at 1530 ms; the port allows 1500 ms + the sector-2 erase time (400 ms) | Renode erases at once; the part takes up to 400 ms (16 KiB sector, x8; the datasheet's erase times, `flash::erase_us`). Stop 130 ms, standstill, erase, flag. |
+| link: S5, S4, S1 (first clock) | within 1000 ms | up to 3000 ms (`FIRST_START_MS`) | the EEPROM read-out, as for safety above |
+| curve: both | caps bit 2 1000 ms after the link is up | after the EEPROM read-out (~1.98 s), then 1000 ms | same cause: the curve is qualified once the EEPROM is read |
+| fault: S3a Undefined Instruction | log `unexpected interrupt -10` | log `fault: HardFault` | Renode delivers the disabled UsageFault through DefaultHandler. The core escalates it to HardFault (ARMv7-M priority escalation: UsageFault is off at reset, SHCSR.USGFAULTENA), as the scenario's own documentation says hardware does. |
+| fault: S3a HardFault Entry With An Exhausted Stack | PC and SP set in thread mode | PC and SP set at the HardFault's level (IPSR 3, priority -1), no frame pushed | In thread mode a pending interrupt can enter before the handler's first instruction and stack below SRAM (it did here: the deadline tick). In a real HardFault nothing at a programmable priority preempts. The scenario's checks are the same. |
+| fault: Three Faulting Starts End In The Loader Window | RunEpisodes is 0 | no new episode since the fourth entry | Renode resets its fan model with the machine; this fan counts from power-on. |
+
+Porting the fault suite found five emulator bugs, all fixed with unit
+tests:
+
+- the defmt decoder read `Display2Format` arguments (`{=__internal_Display}`)
+  as length-prefixed strings; they are text ended by 0xFF, so every panic
+  message decoded as `<?>`;
+- ICSR.VECTACTIVE returned the low bits last written to ICSR, not the
+  active exception: the firmware's DefaultHandler reported "unexpected
+  interrupt -16" for line 85;
+- a byte store to an NVIC IPR word at a 4-byte boundary (as CMSIS and
+  embassy `set_priority` do) was written as a whole word and cleared the
+  priorities of the next three lines: line 85 ended at 0, above the
+  critical-section mask;
+- NMI and HardFault ranked 0 and 1 in the same space as programmable
+  priorities, so a priority-0 interrupt preempted HardFault and tied with
+  NMI; they now rank -2 and -1;
+- UDF stopped the core even with exception delivery on; it now raises
+  UsageFault or, disabled or masked, HardFault with the UDF's address
+  stacked (CFSR.UNDEFINSTR, HFSR.FORCED).
+
+The hw and sim images' 30 s traces are unchanged by these fixes
+(b37c95e6d1261bbe, d7e23abd7edd1218).
 

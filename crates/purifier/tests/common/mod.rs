@@ -99,16 +99,38 @@ impl Sim {
     }
     pub fn read32(&self, addr: u32) -> u32 {
         let sys = &self.b.mcu.sys;
-        if addr >= 0x2000_0000 && addr < 0x2004_0000 || addr < 0x1000_0000 {
+        // Code space (flash, its alias) and SRAM: memory; the rest: the bus.
+        if addr < 0x4000_0000 {
             use pemu_core::cpu::Memory;
             self.b.mcu.mem.read32(addr)
         } else {
             sys.p.read(sys, addr, 4)
         }
     }
-    pub fn write32(&self, addr: u32, v: u32) {
-        let sys = &self.b.mcu.sys;
-        sys.p.write(sys, addr, 4, v);
+    /// A debugger write: SRAM directly, flash as a debug load (the
+    /// interface's program sequence is bypassed), the rest through the bus.
+    pub fn write32(&mut self, addr: u32, v: u32) {
+        if (0x2000_0000..0x4000_0000).contains(&addr) {
+            use pemu_core::cpu::Memory;
+            self.b.mcu.mem.write32(addr, v);
+        } else if addr < 0x2000_0000 {
+            self.b.mcu.load(&v.to_le_bytes(), addr);
+        } else {
+            let sys = &self.b.mcu.sys;
+            sys.p.write(sys, addr, 4, v);
+        }
+    }
+    pub fn write8(&mut self, addr: u32, v: u8) {
+        if addr < 0x2000_0000 {
+            self.b.mcu.load(&[v], addr);
+        } else {
+            use pemu_core::cpu::Memory;
+            self.b.mcu.mem.write8(addr, v);
+        }
+    }
+    pub fn read8(&self, addr: u32) -> u8 {
+        use pemu_core::cpu::Memory;
+        self.b.mcu.mem.read8(addr)
     }
     pub fn symbol(&self, name: &str) -> u32 {
         self.b.elf.symbol(name).unwrap_or_else(|| panic!("no symbol {name}"))
@@ -229,6 +251,16 @@ impl Sim {
     pub fn host_silent(&mut self, silent: bool) {
         self.b.host.silent = silent;
     }
+    /// Bytes into USART1 as they are ("sysbus.usart1 WriteChar").
+    pub fn usart1_write(&mut self, bytes: &[u8]) {
+        let sys = self.b.mcu.sys.clone();
+        sys.p.f4.uart_rx.borrow_mut()[1].extend(bytes.iter().copied());
+        sys.p.rx_byte(&sys, 0x4001_1000, 0);
+    }
+    /// MiioHost.py "Host Text": every line since `since`, joined by CR.
+    pub fn host_text(&self, since: u64) -> String {
+        self.b.host.lines_since("", since).join("\r")
+    }
     /// Write `text` and a CR to the MCU outside the exchange.
     pub fn host_write_raw(&mut self, text: &str) {
         let sys = self.b.mcu.sys.clone();
@@ -271,6 +303,87 @@ impl Sim {
     pub fn pin_out(&self, port: u8, pin: u8) -> bool {
         (self.read32(0x4002_0000 + 0x400 * port as u32 + 0x14) >> pin) & 1 != 0
     }
+
+    /// common.resource "Preset Stock Hand-Off State" (STOCK_BOOTLOADER.md
+    /// 4.3): interrupt lines 15, 57, 58, 70 enabled plus the unused line
+    /// 5, SysTick counting with its interrupt off, both USARTs enabled.
+    pub fn preset_stock_handoff(&mut self) {
+        self.write32(0xE000_E100, 0x0000_8020);
+        self.write32(0xE000_E104, 0x0600_0000);
+        self.write32(0xE000_E108, 0x0000_0040);
+        self.write32(0xE000_E014, 0x3E7F);
+        self.write32(0xE000_E010, 0x5);
+        self.write32(0x4001_100C, 0x200C);
+        self.write32(0x4000_440C, 0x200C);
+    }
+
+    /// common.resource "Install Loader Epilogue": four no-ops at
+    /// 0x08000100, then load the slot's reset entry and call it, on the
+    /// loader's stack; the core starts there.
+    pub fn install_loader_epilogue(&mut self) {
+        let vector = self.read32(0x0800_C204);
+        for a in [0x0800_0100u32, 0x0800_0102, 0x0800_0104, 0x0800_0106] {
+            self.b.mcu.load(&0xBF00u16.to_le_bytes(), a);
+        }
+        // ldr r0, [pc, #4]; blx r0; b .; literal: the reset entry.
+        for (a, h) in [(0x0800_0108u32, 0x4801u16), (0x0800_010A, 0x4780), (0x0800_010C, 0xE7FE)] {
+            self.b.mcu.load(&h.to_le_bytes(), a);
+        }
+        self.b.mcu.load(&vector.to_le_bytes(), 0x0800_0110);
+        let regs = &mut self.b.mcu.cpu.regs;
+        regs.r[13] = 0x2000_1000;
+        regs.msp = 0x2000_1000;
+        regs.r[15] = 0x0800_0100 | 1;
+        self.b.mcu.cpu.sleeping = false;
+    }
+
+    /// Renode "nvic OnGPIO line level": an interrupt request line held
+    /// asserted or released from outside.
+    pub fn irq_line(&self, line: u16, level: bool) {
+        let sys = &self.b.mcu.sys;
+        sys.p.f4.irq_level(sys, line, 0xF000_0000 | line as u32, level);
+    }
+
+    /// Execute one instruction (with any exception entry it leads to).
+    pub fn step(&mut self) {
+        self.b.mcu.step();
+    }
+
+    /// The core's PC (without the Thumb bit).
+    pub fn pc(&self) -> u32 {
+        self.b.mcu.cpu.regs.r[15] & !1
+    }
+
+    /// The firmware asked for a system reset since the start.
+    pub fn reset_requested(&self) -> bool {
+        !self.b.reset_log.is_empty()
+    }
+
+    /// common.resource "Reset Should Have Been Requested": the core was
+    /// reset (VTOR and TIM5 ARR back at their reset values), and the
+    /// reset log here says it was the firmware's request.
+    pub fn reset_should_have_been_requested(&self, msg: &str) {
+        assert!(self.reset_requested(), "{msg} (no reset in the log)");
+        assert_eq!(self.read32(0xE000_ED08), 0, "{msg} (VTOR)");
+        assert_eq!(self.read32(0x4000_0C2C), 0xFFFF_FFFF, "{msg} (TIM5 ARR)");
+    }
+
+    /// MiioHost.py "Host Start" + "Host Skip" on a machine prepared
+    /// without a host: answer from now on, ignoring what was sent before.
+    pub fn host_start(&mut self) {
+        if self.b.opts.host_step_ms == 0 {
+            self.b.opts.host_step_ms = 20;
+        }
+        self.host_silent(false);
+        self.b.host_skip();
+    }
+
+    /// "Wait For Link Clock": as wait_for_clock with the host answering.
+    pub fn wait_for_link_clock(&mut self, hz: u32, max_ms: u64, msg: &str) {
+        if let Err(e) = self.wait_for_clock(hz, max_ms) {
+            panic!("{msg}: {e}");
+        }
+    }
 }
 
 pub fn key_events_between(before: [u32; 4], after: [u32; 4]) -> Vec<(u32, bool)> {
@@ -300,3 +413,22 @@ pub fn frame_dir() -> std::path::PathBuf {
     d
 }
 
+
+/// 91:5 spelling: ^"\d+\.\d+\.\d+\+[0-9a-f]{8}"$
+pub fn is_version(v: &str) -> bool {
+    // ^"\d+\.\d+\.\d+\+[0-9a-f]{8}"$
+    let Some(v) = v.strip_prefix('"').and_then(|v| v.strip_suffix('"')) else { return false };
+    let Some((ver, build)) = v.split_once('+') else { return false };
+    let parts: Vec<_> = ver.split('.').collect();
+    parts.len() == 3
+        && parts.iter().all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
+        && build.len() == 8
+        && build.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+/// The first fan start may take up to 3000 ms where a robot allows 1000:
+/// the firmware reads the 8 KiB EEPROM twice before it runs the motor, at
+/// 100 kHz here (about 1.9 s, as on the board) and at once in Renode
+/// (RENODE_COMPARISON.md, safety.rs). Only waits for the first start use
+/// it; the robot's own limit is kept when it is larger.
+pub const FIRST_START_MS: u64 = 3000;
