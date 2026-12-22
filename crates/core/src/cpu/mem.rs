@@ -618,30 +618,13 @@ impl FlatMemory {
         self.sys.strict_record(addr, write, crate::system::StrictKind::Unmapped);
     }
 
-    /// A CPU store into flash. With programming enabled (FLASH_CR.PG on the
-    /// STM32F4) it programs: bits can only go from 1 to 0, like silicon.
-    /// Otherwise silicon raises a programming-sequence error and changes
-    /// nothing; strict mode reports it.
+    /// A CPU store into flash: the chip's flash controller applies its
+    /// programming rules.
     #[cold]
     #[inline(never)]
     fn flash_store(&mut self, addr: u32, size: u32, v: u32) {
-        let own_rules = self.sys.p.chip.is_some_and(|c| c.family != crate::chip::Family::Stm32F4);
-        if own_rules {
-            let o = (addr - self.flash_base) as usize;
-            self.sys.p.chip_flash_store(&self.sys, addr, size, v, &self.flash[o..]);
-        } else if self.sys.p.f4.flash_pg.get() {
-            for k in 0..size {
-                let o = (addr + k - self.flash_base) as usize;
-                if o < self.flash.len() {
-                    let c = &self.flash[o];
-                    c.set(c.get() & (v >> (8 * k)) as u8);
-                }
-            }
-            self.sys.p.f4.flash_programmed.set(self.sys.p.f4.flash_programmed.get() + 1);
-            self.sys.p.f4_flash_program_started(&self.sys, size);
-        } else {
-            self.sys.strict_record(addr, true, crate::system::StrictKind::Unmodelled);
-        }
+        let o = (addr - self.flash_base) as usize;
+        self.sys.p.chip_flash_store(&self.sys, addr, size, v, &self.flash[o..]);
     }
 
     /// Erase `len` bytes of flash at `addr` to 0xFF (applied by the driver

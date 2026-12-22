@@ -73,6 +73,8 @@ pub struct Signals {
     /// OR of all of them.
     listeners: RefCell<Vec<(u32, u128)>>,
     any: Cell<u128>,
+    /// Counts changes of `any`.
+    version: Cell<u32>,
     queue: RefCell<VecDeque<(u64, HwEvent)>>,
     /// DMA requests that are pulses, latched until a stream takes them (bit
     /// per [`super::dma::TimReq`]).
@@ -83,6 +85,9 @@ pub struct Signals {
     /// Peripheral requests whose stream moved its last item (NDTR reached
     /// 0), bit per [`super::dma::Request`]; the ADC stops requesting there.
     pub dma_last: Cell<u32>,
+    /// Bus slots the scheduler asks for events: clocked, and able to have
+    /// one. Emptied when a clock gate changes.
+    pub scheduled: RefCell<Vec<usize>>,
     /// Voltage at the ADC inputs IN0..IN15 in millivolts (default 0).
     pub adc_mv: RefCell<[u32; 16]>,
     /// VDDA/VREF+ and VBAT in millivolts, die temperature in 0.1 deg C.
@@ -93,7 +98,14 @@ pub struct Signals {
     pub rng_seed: Cell<u64>,
     /// PLL48 clock in Hz as RCC makes it (0: off).
     pub pll48_hz: Cell<u32>,
-    /// PWR_CR.PVDE-independent supply level for the PVD, millivolts.
+    /// Frequency on MCO1 (PA8, AF0) and MCO2 (PC9, AF0) as RCC makes it,
+    /// Hz (0: off). For inspection; no waveform is put on the pins.
+    pub mco_hz: Cell<[u32; 2]>,
+    /// The next item is the last one of the stream's buffer (NDTR reached
+    /// 1), bit per [`super::dma::Request`]; I2C NACKs that byte.
+    pub dma_ending: Cell<u32>,
+    /// Supply voltage for the PVD, millivolts (change it with
+    /// `F4Hub::set_vdd`).
     pub vdd_mv: Cell<u32>,
     /// An EXTI line in event mode (EMR) saw its edge: wakes WFE.
     pub cpu_event: Cell<bool>,
@@ -121,16 +133,20 @@ impl Default for Signals {
         Signals {
             listeners: RefCell::default(),
             any: Cell::new(0),
+            version: Cell::new(0),
             queue: RefCell::default(),
             tim_dma: Cell::new(0),
             dma_work: Cell::new(0),
             dma_last: Cell::new(0),
+            scheduled: RefCell::default(),
             adc_mv: RefCell::new([0; 16]),
             vref_mv: Cell::new(3300),
             vbat_mv: Cell::new(3300),
             temp_dc: Cell::new(250),
             rng_seed: Cell::new(0x0412_0412_0412_0412),
             pll48_hz: Cell::new(0),
+            mco_hz: Cell::new([0; 2]),
+            dma_ending: Cell::new(0),
             vdd_mv: Cell::new(3300),
             cpu_event: Cell::new(false),
             wfe: Cell::new(false),
@@ -157,6 +173,11 @@ impl Signals {
             None => l.push((base, bits)),
         }
         self.any.set(l.iter().fold(0, |a, e| a | e.1));
+        self.version.set(self.version.get().wrapping_add(1));
+    }
+
+    pub fn version(&self) -> u32 {
+        self.version.get()
     }
 
     #[inline]
@@ -175,6 +196,11 @@ impl Signals {
         self.queue.borrow_mut().pop_front()
     }
 
+    /// Drop everything queued: the models are stopped.
+    pub fn discard(&self) {
+        self.queue.borrow_mut().clear();
+    }
+
     /// Listener `i` (base address, interest).
     pub fn listener(&self, i: usize) -> Option<(u32, u128)> {
         self.listeners.borrow().get(i).copied()
@@ -187,7 +213,45 @@ impl Signals {
     }
 }
 
+/// PVD threshold in millivolts for PWR_CR.PLS (RM0402 §5.4.1).
+fn pvd_mv(pls: u32) -> u32 {
+    2200 + 100 * pls
+}
+
 impl F4Hub {
+    /// PVDO: the PVD is on and VDD is below its threshold. The hysteresis
+    /// (about 100 mV) is left out.
+    pub fn pvdo(&self) -> bool {
+        let cr = self.sig.pwr_cr.get();
+        cr & (1 << 4) != 0 && self.sig.vdd_mv.get() < pvd_mv((cr >> 5) & 7)
+    }
+
+    /// Change the supply voltage; a crossing of the PVD threshold is an
+    /// edge on EXTI line 16 (rising when the supply drops below it).
+    pub fn set_vdd(&self, sys: &System, mv: u32) {
+        let old = self.pvdo();
+        self.sig.vdd_mv.set(mv);
+        self.pvd_changed(sys, old);
+    }
+
+    pub(crate) fn pvd_changed(&self, sys: &System, old: bool) {
+        let new = self.pvdo();
+        if new != old {
+            self.exti_level(sys, 16, new);
+        }
+    }
+
+    /// An internal EXTI input changed to `level`.
+    fn exti_level(&self, sys: &System, line: u8, level: bool) {
+        let sel = {
+            let e = self.exti.borrow();
+            if level { e.rtsr } else { e.ftsr }
+        };
+        if sel & (1 << line) != 0 {
+            self.exti_raise(sys, line);
+        }
+    }
+
     /// Pin of a timer signal (channel 0-3 CHx, 4-6 CHxN, 8 ETR, 9 BKIN) as
     /// the alternate functions route it now: its level, None if no pin
     /// carries it.

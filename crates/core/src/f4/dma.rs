@@ -469,6 +469,16 @@ impl Dma {
         best.map(|b| (b.1, b.2))
     }
 
+    /// Tell the requesting peripheral whether the next item is the last.
+    fn note_ending(&self, sys: &System, n: usize) {
+        if let Some(Line::P(r)) = self.request_of(n, !0, 0) {
+            let s = &self.s[n];
+            let e = &sys.p.f4.sig.dma_ending;
+            let bit = 1 << r as u8;
+            e.set(if s.enabled() && s.ndtr == 1 { e.get() | bit } else { e.get() & !bit });
+        }
+    }
+
     /// Tell the driver whether a stream has something to do by itself.
     fn update_work(&self, sys: &System) {
         let w = &sys.p.f4.sig.dma_work;
@@ -513,6 +523,7 @@ impl Dma {
         }
         self.update_irq(sys, n);
         self.update_work(sys);
+        self.note_ending(sys, n);
     }
 
     fn fifo_done(&mut self, sys: &System, op: FifoOp, value: u32) {
@@ -578,6 +589,7 @@ impl Dma {
         }
         self.update_irq(sys, n);
         self.update_work(sys);
+        self.note_ending(sys, n);
     }
 
     fn read_isr(&self, high: bool) -> u32 {
@@ -691,6 +703,7 @@ impl Dma {
         }
         self.update_irq(sys, n);
         self.update_work(sys);
+        self.note_ending(sys, n);
     }
 
     fn read_stream(&self, n: usize, reg: u32) -> u32 {
@@ -719,6 +732,9 @@ impl Stream {
 }
 
 impl Peripheral for Dma {
+    fn schedules(&self) -> bool {
+        false
+    }
     fn read(&mut self, sys: &System, offset: u32) -> u32 {
         match offset {
             0x00 => self.read_isr(false),

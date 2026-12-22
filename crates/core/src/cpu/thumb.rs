@@ -2323,6 +2323,7 @@ pub fn exec16(
                 if !wake {
                     cpu.sleeping = true;
                     sys.cpu_sleeping.set(true);
+                    sys.p.f4.sig.wfe.set(op == 0xBF20);
                 } else if op == 0xBF20 {
                     cpu.event = false;
                 }

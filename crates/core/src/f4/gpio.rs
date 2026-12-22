@@ -40,15 +40,14 @@ impl GpioPort {
     /// EXTI edges).
     fn change(&self, sys: &System, f: impl FnOnce(&mut PortState)) {
         let hub: &F4Hub = &sys.p.f4;
-        let tpins: Vec<(u8, Wave)> = hub
+        // Pins with a CH1-CH4 output always count as timer pins, those with
+        // only a complementary output, ETR or BKIN while routed there.
+        let tpins: Vec<(u8, bool, Wave)> = hub
             .timer_pins
             .get()
             .iter()
             .filter(|t| t.port == self.port)
-            // Pins that only carry a complementary output, ETR or BKIN count
-            // as timer pins while they are routed there.
-            .filter(|t| t.channel < 4 || hub.pin_timer(self.port, t.pin).is_some())
-            .map(|t| (t.pin, hub.pin_wave(self.port, t.pin)))
+            .map(|t| (t.pin, t.channel < 4 || hub.pin_timer(self.port, t.pin).is_some(), hub.pin_wave(self.port, t.pin)))
             .collect();
         let (before, after) = {
             let mut ports = hub.ports.borrow_mut();
@@ -59,8 +58,8 @@ impl GpioPort {
         };
         let now = F4Hub::now(sys);
         let mut seen = 0u32;
-        for (pin, old) in tpins {
-            if seen & (1 << pin) != 0 {
+        for (pin, counts, old) in tpins {
+            if seen & (1 << pin) != 0 || !(counts || hub.pin_timer(self.port, pin).is_some()) {
                 continue;
             }
             seen |= 1 << pin;
@@ -84,6 +83,9 @@ impl GpioPort {
 }
 
 impl Peripheral for GpioPort {
+    fn schedules(&self) -> bool {
+        false
+    }
     fn peek(&self, _offset: u32) -> Option<u32> {
         None
     }
@@ -123,6 +125,10 @@ impl Peripheral for GpioPort {
             }
             (old & m) | (new & !m)
         };
+        let keep4 = |old: u32, new: u32, lck: u32| {
+            let m = (0..8).fold(0u32, |m, p| if lck & (1 << p) != 0 { m | 0xF << (4 * p) } else { m });
+            (old & m) | (new & !m)
+        };
         match offset {
             0x00 => self.change(sys, |s| s.moder = keep2(s.moder, v)),
             0x04 => self.change(sys, |s| s.otyper = (s.otyper & lck) | (v & 0xFFFF & !lck)),
@@ -136,16 +142,27 @@ impl Peripheral for GpioPort {
                 s.odr &= 0xFFFF;
             }),
             0x1C => {
-                // LCKK write sequence 1,0,1 then a read locks; modelled as a
-                // direct lock on the final write of the sequence.
+                // The key sequence (RM0402 §7.4.8): LCKK 1, 0, 1 with the
+                // same LCK bits, then a read. LCKK reads 1 and the pins are
+                // locked from the last write on; the read only confirms.
                 let mut ports = sys.p.f4.ports.borrow_mut();
                 let s = &mut ports[self.port as usize];
-                if s.lckr & (1 << 16) == 0 {
-                    s.lckr = v & 0x1_FFFF;
+                if s.lckr & (1 << 16) != 0 {
+                    return;
                 }
+                let key = v & (1 << 16) != 0;
+                let same = v & 0xFFFF == s.lckr;
+                s.lock_step = match (s.lock_step, key) {
+                    (0, true) => 1,
+                    (1, false) if same => 2,
+                    (2, true) if same => 3,
+                    (_, true) => 1,
+                    _ => 0,
+                };
+                s.lckr = v & 0xFFFF | if s.lock_step == 3 { 1 << 16 } else { 0 };
             }
-            0x20 => self.change(sys, |s| s.afr[0] = v),
-            0x24 => self.change(sys, |s| s.afr[1] = v),
+            0x20 => self.change(sys, |s| s.afr[0] = keep4(s.afr[0], v, lck)),
+            0x24 => self.change(sys, |s| s.afr[1] = keep4(s.afr[1], v, lck >> 8)),
             _ => sys.strict_unmodelled(self.base + offset, true),
         }
     }

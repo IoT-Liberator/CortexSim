@@ -81,15 +81,137 @@ impl Peripherals {
                 Model::F4Pwr => Box::new(f4::misc::Pwr::new(d.base)),
                 Model::F4Rtc => Box::new(f4::rtc::Rtc::new(d.base, irq(0), irq(1))),
                 Model::F4Dma { index } => Box::new(f4::dma::Dma::new(index, d.base, d.irqs)),
+                Model::F4Adc => Box::new(f4::adc::Adc::new(d.base, irq(0))),
+                Model::F4Crc => Box::new(f4::extra::Crc::new(d.base)),
+                Model::F4Wwdg => Box::new(f4::extra::Wwdg::new(d.base, irq(0))),
+                Model::F4Rng => Box::new(f4::extra::Rng::new(d.base, irq(0))),
                 Model::F4Dbgmcu => Box::new(f4::misc::Dbgmcu::new(d.base, chip.idcode)),
             };
             bus.register(d.base, d.base + d.size, false, p);
         }
         bus.finish_assert_no_overlap();
+        if chip.family == crate::chip::Family::Stm32F4 {
+            let enr = f4::rcc::Rcc::new();
+            for i in 0..5 {
+                ps.chip_gates(0, i, enr.enr(i as usize));
+            }
+        }
         ps
     }
 
-    /// Run `f` on every bus slot without holding the bus borrow across the
+    /// The clock enable register `idx` of the RCC now reads `enr`: mark
+    /// the peripherals it gates. An RCC model that never calls this leaves
+    /// every peripheral clocked. A model without its clock stands still.
+    pub fn chip_gates(&self, now: u64, idx: u8, enr: u32) {
+        let Some(chip) = self.chip else { return };
+        self.f4.sig.scheduled.borrow_mut().clear();
+        let bus = self.bus.borrow();
+        for g in chip.gates.iter().filter(|g| g.reg == idx) {
+            if let Some(s) = chip.find(g.name).and_then(|d| bus.get(d.base)) {
+                let off = enr & (1 << g.bit) == 0;
+                let was = s.unclocked.replace(off);
+                if off && !was {
+                    s.unclocked_at.set(now);
+                } else if was && !off {
+                    if let Ok(mut p) = s.peripheral.try_borrow_mut() {
+                        p.shift_time(now - s.unclocked_at.get());
+                    }
+                }
+            }
+        }
+    }
+
+    /// A model reset now starts from now, also without its clock.
+    fn restart_off_time(&self, name: &str, now: u64) {
+        let bus = self.bus.borrow();
+        if let Some(s) = self.chip.and_then(|c| c.find(name)).and_then(|d| bus.get(d.base)) {
+            s.unclocked_at.set(now);
+        }
+    }
+
+    /// Bring one model of the chip to now.
+    pub fn f4_service(&self, sys: &System, name: &str) {
+        if let Some(raw) = self.slot_by_name(name) {
+            if let Ok(mut p) = unsafe { &*raw }.try_borrow_mut() {
+                p.service(sys, f4::F4Hub::now(sys));
+            }
+        }
+    }
+
+    /// In stop and standby only the RTC and the IWDG run: their earliest
+    /// event.
+    pub fn f4_stopped_next_event(&self, sys: &System) -> Option<u64> {
+        let next = |n| self.slot_by_name(n).and_then(|raw| unsafe { &*raw }.borrow().next_event(sys));
+        [next("RTC"), next("IWDG")].into_iter().flatten().min()
+    }
+
+    /// Service them at `now`; signals to stopped models are lost.
+    pub fn f4_stopped_service(&self, sys: &System, now: u64) {
+        for n in ["RTC", "IWDG"] {
+            if let Some(raw) = self.slot_by_name(n) {
+                let mut p = unsafe { &*raw }.borrow_mut();
+                if p.next_event(sys).is_some_and(|t| t <= now) {
+                    p.service(sys, now);
+                }
+            }
+        }
+        self.f4.sig.discard();
+    }
+
+    /// PWR_CSR as software would read it.
+    pub fn f4_pwr_csr(&self, sys: &System) -> u32 {
+        self.slot_by_name("PWR").map_or(0, |raw| unsafe { &*raw }.borrow_mut().read(sys, 4))
+    }
+
+    /// Leave stop mode after `cycles`: everything clocked from the system
+    /// clock stood still for that long, and the HSI is the clock now.
+    pub fn f4_leave_stop(&self, sys: &System, cycles: u64) {
+        let running: Vec<u32> = ["RTC", "IWDG", "FLASH"].iter().filter_map(|n| self.chip?.find(n)).map(|d| d.base).collect();
+        self.each_slot(|base, p| {
+            if !running.contains(&base) {
+                p.borrow_mut().shift_time(cycles);
+            }
+        });
+        self.nvic.borrow_mut().last_systick_trigger += cycles;
+        if let Some(raw) = self.slot_by_name("RCC") {
+            unsafe { &*raw }.borrow_mut().rcc_wake_from_stop(sys);
+        }
+    }
+
+    /// The HSE crystal of the board stops (see `Rcc::fail_hse`).
+    pub fn f4_fail_hse(&self, sys: &System) -> bool {
+        self.slot_by_name("RCC").is_some_and(|raw| unsafe { &*raw }.borrow_mut().rcc_fail_hse(sys))
+    }
+
+    /// The RTC runs on RTCCLK; its gate only covers the register access.
+    fn is_running(&self, s: &super::PeripheralSlot<RefCell<Box<dyn Peripheral>>>) -> bool {
+        !s.unclocked.get() || self.chip.and_then(|c| c.find("RTC")).is_some_and(|d| d.base == s.start)
+    }
+
+    /// Run `f` on every slot that may have events (see `Signals::scheduled`).
+    fn each_scheduled(&self, mut f: impl FnMut(&RefCell<Box<dyn Peripheral>>)) {
+        if self.f4.sig.scheduled.borrow().is_empty() {
+            let bus = self.bus.borrow();
+            let on = |i: &usize| {
+                let s = bus.slot_at(*i);
+                self.is_running(s) && s.start < 0xE000_0000 && s.peripheral.borrow().schedules()
+            };
+            *self.f4.sig.scheduled.borrow_mut() = (0..bus.len()).filter(on).collect();
+        }
+        let mut k = 0;
+        loop {
+            // Not held across `f`: a model may change a clock gate.
+            let raw: *const RefCell<Box<dyn Peripheral>> = match self.f4.sig.scheduled.borrow().get(k) {
+                Some(&i) => &self.bus.borrow().slot_at(i).peripheral,
+                None => return,
+            };
+            // SAFETY: as in `each_slot`.
+            f(unsafe { &*raw });
+            k += 1;
+        }
+    }
+
+    /// Run `f` on every clocked bus slot without holding the bus borrow across the
     /// call (models reach sibling state through `sys`).
     fn each_slot(&self, mut f: impl FnMut(u32, &RefCell<Box<dyn Peripheral>>)) {
         let n = self.bus.borrow().len();
@@ -97,6 +219,9 @@ impl Peripherals {
             let (start, raw): (u32, *const RefCell<Box<dyn Peripheral>>) = {
                 let bus = self.bus.borrow();
                 let s = bus.slot_at(i);
+                if s.unclocked.get() && !self.is_running(s) {
+                    continue;
+                }
                 (s.start, &s.peripheral as *const _)
             };
             // SAFETY: slots are never removed after construction; the
@@ -114,7 +239,7 @@ impl Peripherals {
     /// Earliest event of any model (SysTick included), if any.
     pub fn next_event(&self, sys: &System) -> Option<u64> {
         let mut best: Option<u64> = None;
-        self.each_slot(|_, p| {
+        self.each_scheduled(|p| {
             if let Ok(p) = p.try_borrow() {
                 if let Some(t) = p.next_event(sys) {
                     best = Some(best.map_or(t, |b| b.min(t)));
@@ -131,7 +256,7 @@ impl Peripherals {
 
     /// Service every model whose event is due at `now`, then SysTick.
     pub fn service_due(&self, sys: &System, now: u64) {
-        self.each_slot(|_, p| {
+        self.each_scheduled(|p| {
             let due = p.borrow().next_event(sys).is_some_and(|t| t <= now);
             if due {
                 p.borrow_mut().service(sys, now);
@@ -153,7 +278,7 @@ impl Peripherals {
                 if bits & ev.bit() == 0 {
                     continue;
                 }
-                let raw = self.bus.borrow().get(base).map(|s| &s.peripheral as *const RefCell<Box<dyn Peripheral>>);
+                let raw = self.bus.borrow().get(base).filter(|s| self.is_running(s)).map(|s| &s.peripheral as *const RefCell<Box<dyn Peripheral>>);
                 if let Some(raw) = raw {
                     // SAFETY: as in `each_slot`.
                     if let Ok(mut p) = unsafe { &*raw }.try_borrow_mut() {
@@ -171,16 +296,8 @@ impl Peripherals {
             if let Some(raw) = self.slot_by_name(g.name) {
                 if let Ok(mut p) = unsafe { &*raw }.try_borrow_mut() {
                     p.reset_model(sys);
+                    self.restart_off_time(g.name, f4::F4Hub::now(sys));
                 }
-            }
-        }
-    }
-
-    /// A CPU store programmed flash: the FLASH model goes busy.
-    pub fn f4_flash_program_started(&self, sys: &System, size: u32) {
-        if let Some(raw) = self.slot_by_name("FLASH") {
-            if let Ok(mut p) = unsafe { &*raw }.try_borrow_mut() {
-                p.flash_program(sys, size);
             }
         }
     }
@@ -255,6 +372,7 @@ impl Peripherals {
             if let Some(raw) = self.slot_by_name(d.name) {
                 if let Ok(mut p) = unsafe { &*raw }.try_borrow_mut() {
                     p.system_reset(sys);
+                    self.restart_off_time(d.name, f4::F4Hub::now(sys));
                 }
             }
         }

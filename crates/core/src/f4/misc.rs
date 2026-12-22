@@ -1,8 +1,11 @@
 //! Independent watchdog, F4 PWR and DBGMCU.
 //!
 //! The IWDG counts LSI ticks (32 kHz nominal) and requests a chip reset at
-//! zero. PWR keeps CR/CSR (VOS, backup-domain access); low-power modes are
-//! reported. DBGMCU returns the chip's IDCODE and keeps its freeze bits.
+//! zero; it keeps running in stop and standby. PWR keeps CR/CSR: backup
+//! domain access, the voltage detector, the low-power mode selection the
+//! core's SLEEPDEEP entry uses (`Mcu`), wake-up pins and flags. DBGMCU
+//! returns the chip's IDCODE and keeps its freeze bits (stored only: there
+//! is no debugger that halts the core for them).
 
 use super::F4Hub;
 use crate::peripherals::Peripheral;
@@ -16,8 +19,9 @@ pub struct Iwdg {
     pr: u32,
     rlr: u32,
     running: bool,
-    /// Cycle at which the counter reaches 0.
-    expires: u64,
+    /// Virtual time (ps) at which the counter reaches 0: the LSI does not
+    /// follow the core clock.
+    expires: u128,
 }
 
 impl Iwdg {
@@ -27,17 +31,21 @@ impl Iwdg {
     fn reload(&mut self, sys: &System, now: u64) {
         let div = 4u64 << self.pr.min(6);
         let ticks = div * (self.rlr as u64 + 1);
-        let hclk = sys.p.f4.clocks.borrow().current().hclk as u64;
-        self.expires = now + ticks * hclk / LSI_HZ;
+        self.expires = sys.p.f4.clocks.borrow().ps(now) + ticks as u128 * 1_000_000_000_000 / LSI_HZ as u128;
         sys.request_resched();
     }
 }
 
 impl Peripheral for Iwdg {
-    /// Any reset stops the watchdog (RM0402 §19.3.2: once started it
+    /// Any reset stops the watchdog (RM0402 §20.3: once started it
     /// runs until the next reset).
     fn reset_model(&mut self, sys: &System) {
         *self = Iwdg::new(self.base);
+        if sys.p.f4.sig.hw_watchdog.get() {
+            // Option byte WDG_SW = 0: it starts by itself.
+            self.running = true;
+            self.reload(sys, F4Hub::now(sys));
+        }
         sys.request_resched();
     }
     fn read(&mut self, sys: &System, offset: u32) -> u32 {
@@ -75,11 +83,11 @@ impl Peripheral for Iwdg {
             _ => sys.strict_unmodelled(self.base + offset, true),
         }
     }
-    fn next_event(&self, _sys: &System) -> Option<u64> {
-        if self.running { Some(self.expires) } else { None }
+    fn next_event(&self, sys: &System) -> Option<u64> {
+        self.running.then(|| sys.p.f4.clocks.borrow().cycle_at_ps(self.expires))
     }
     fn service(&mut self, sys: &System, now: u64) {
-        if self.running && now >= self.expires {
+        if self.running && sys.p.f4.clocks.borrow().ps(now) >= self.expires {
             sys.p.f4.reset_request.set(Some("IWDG"));
             self.running = false;
         }
@@ -99,9 +107,29 @@ impl Pwr {
 }
 
 impl Peripheral for Pwr {
+    fn schedules(&self) -> bool {
+        false
+    }
     fn reset_model(&mut self, sys: &System) {
         *self = Pwr::new(self.base);
         sys.p.f4.backup_writable.set(false);
+        let sig = &sys.p.f4.sig;
+        sig.pwr_cr.set(self.cr);
+        sig.wkup_pins.set(0);
+        sig.wkup_edge.set(false);
+    }
+    /// SBF is cleared by a power-on reset or CSBF only; WUF and the wake-up
+    /// pin enables by any system reset, except the one that ends standby.
+    fn system_reset(&mut self, sys: &System) {
+        let sbf = self.csr & 2;
+        let ewup = self.csr & 0x1C0;
+        self.reset_model(sys);
+        self.csr = sbf;
+        let wake = sys.p.f4.sig.standby_flags.take();
+        if wake != 0 {
+            self.csr |= wake | ewup;
+            self.publish_pins(sys);
+        }
     }
     fn peek(&self, offset: u32) -> Option<u32> {
         match offset {
@@ -112,8 +140,11 @@ impl Peripheral for Pwr {
     fn read(&mut self, sys: &System, offset: u32) -> u32 {
         match offset {
             0x00 => self.cr,
-            // VOSRDY follows at once.
-            0x04 => self.csr | (1 << 14),
+            // VOSRDY and BRR follow at once.
+            0x04 => {
+                self.latch_wakeup(sys);
+                self.csr | (1 << 14) | (self.csr >> 9 & 1) << 3 | u32::from(sys.p.f4.pvdo()) << 2
+            }
             _ => {
                 sys.strict_unmodelled(self.base + offset, false);
                 0
@@ -123,7 +154,9 @@ impl Peripheral for Pwr {
     fn write(&mut self, sys: &System, offset: u32, v: u32) {
         match offset {
             0x00 => {
-                self.cr = v & 0x000F_FFFF;
+                self.latch_wakeup(sys);
+                let pvdo = sys.p.f4.pvdo();
+                self.cr = v & 0x0030_EFFF;
                 sys.p.f4.backup_writable.set(v & (1 << 8) != 0);
                 // CWUF/CSBF are strobes clearing CSR flags.
                 if v & 4 != 0 {
@@ -133,19 +166,43 @@ impl Peripheral for Pwr {
                     self.csr &= !2;
                 }
                 self.cr &= !0xC;
-                if v & 0x0000_0013 != 0 {
-                    // Low-power deep-sleep, power-down, PVD.
-                    sys.strict_unmodelled(self.base + offset, true);
-                }
+                sys.p.f4.sig.pwr_cr.set(self.cr);
+                sys.p.f4.pvd_changed(sys, pvdo);
             }
             0x04 => {
-                self.csr = (self.csr & !0x0300) | (v & 0x0300);
-                if v & 0x0300 != 0 {
-                    // Wake-up pins, backup regulator.
-                    sys.strict_unmodelled(self.base + offset, true);
+                self.latch_wakeup(sys);
+                let rising = v & !self.csr;
+                self.csr = (self.csr & !0x03C0) | (v & 0x03C0);
+                // Enabling a pin that is already high is a wake-up event.
+                let hub = &sys.p.f4;
+                for (bit, port, pin) in WKUP {
+                    if rising & (1 << bit) != 0 && hub.level(port, pin) {
+                        hub.sig.wkup_edge.set(true);
+                    }
                 }
+                self.publish_pins(sys);
+                self.latch_wakeup(sys);
             }
             _ => sys.strict_unmodelled(self.base + offset, true),
+        }
+    }
+}
+
+/// Wake-up pins: enable bit in PWR_CSR, port, pin (RM0402 §5.4.2).
+const WKUP: [(u32, u8, u8); 3] = [(8, 0, 0), (7, 2, 0), (6, 2, 1)];
+
+impl Pwr {
+    fn publish_pins(&self, sys: &System) {
+        let m = WKUP.iter().enumerate().fold(0u8, |m, (i, w)| m | (((self.csr >> w.0) & 1) as u8) << i);
+        sys.p.f4.sig.wkup_pins.set(m);
+    }
+    /// A wake-up event since the last look sets WUF.
+    fn latch_wakeup(&mut self, sys: &System) {
+        let sig = &sys.p.f4.sig;
+        if sig.wkup_edge.get() || sig.rtc_edge.get() {
+            self.csr |= 1;
+            sig.wkup_edge.set(false);
+            sig.rtc_edge.set(false);
         }
     }
 }
@@ -165,7 +222,10 @@ impl Dbgmcu {
 }
 
 impl Peripheral for Dbgmcu {
-    /// DBGMCU is reset by power-on only (RM0402 §38.16).
+    fn schedules(&self) -> bool {
+        false
+    }
+    /// DBGMCU is reset by power-on only (RM0402 §30.16).
     fn system_reset(&mut self, _sys: &System) {}
     fn read(&mut self, sys: &System, offset: u32) -> u32 {
         match offset {
@@ -184,9 +244,9 @@ impl Peripheral for Dbgmcu {
             0x00 => {}
             // Debug-in-low-power and freeze bits have no effect without a
             // debugger halting the core.
-            0x04 => self.cr = v,
-            0x08 => self.apb1_fz = v,
-            0x0C => self.apb2_fz = v,
+            0x04 => self.cr = v & 0xE7,
+            0x08 => self.apb1_fz = v & 0x07E0_1DFF,
+            0x0C => self.apb2_fz = v & 0x0007_0003,
             _ => sys.strict_unmodelled(self.base + offset, true),
         }
     }

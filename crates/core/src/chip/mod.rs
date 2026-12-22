@@ -60,6 +60,12 @@ pub enum Model {
     /// DMA controller with eight streams; controller number.
     F4Dma { index: u8 },
     F4Dbgmcu,
+    /// ADC1 with its common registers (F4 layout).
+    F4Adc,
+    F4Crc,
+    F4Wwdg,
+    /// Random number generator (deterministic).
+    F4Rng,
 }
 
 impl Model {

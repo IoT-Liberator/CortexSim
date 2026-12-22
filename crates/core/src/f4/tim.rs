@@ -56,6 +56,9 @@ struct Input {
 }
 
 pub struct Tim {
+    /// Cached `next_event`, with the clock tree and listener version it holds for;
+    /// None after any change.
+    next: std::cell::Cell<Option<(u64, Option<u64>)>>,
     pub index: u8,
     base: u32,
     bits32: bool,
@@ -160,6 +163,7 @@ impl Tim {
         let domain = if matches!(index, 1 | 8 | 9 | 10 | 11) { Domain::Tim2 } else { Domain::Tim1 };
         let max = if bits32 { 0xFFFF_FFFF } else { 0xFFFF };
         Tim {
+            next: Default::default(),
             index, base, bits32, channels, advanced, domain, irq_up, irq_cc,
             irq_brk: 0xFFFF, irq_trg: 0xFFFF,
             cr1: 0, cr2: 0, smcr: 0, dier: 0, sr: 0, ccmr: [0; 2], ccer: 0, cnt: 0,
@@ -210,6 +214,13 @@ impl Tim {
     fn ccer_mask(&self) -> u32 {
         self.pick(0x3FFF, 0xBBBB, 0xBB, 0xB, 0)
     }
+    /// A register other timers have at `offset` and this one lacks (say CR2
+    /// of TIM13): reserved, reads 0 and ignores writes. Generic drivers
+    /// clear bits there on every timer, so only setting bits is reported.
+    fn reserved(&self, offset: u32) -> bool {
+        offset <= 0x50 && offset & 3 == 0 && !self.has_reg(offset)
+    }
+
     fn has_reg(&self, offset: u32) -> bool {
         match offset {
             0x00 | 0x0C | 0x10 | 0x14 | 0x24 | 0x28 | 0x2C => true,
@@ -550,6 +561,10 @@ impl Tim {
     fn advance(&mut self, sys: &System, now: u64) {
         self.filters(sys, now);
         if now <= self.at {
+            if !self.running() {
+                // It may start in this very cycle, at today's clocks.
+                self.set_anchor(sys, self.at);
+            }
             return;
         }
         let from_at = self.at;
@@ -970,10 +985,10 @@ impl Tim {
             }
         } else {
             match (self.ts(), t) {
-                (4, 0) => self.trigger(sys, true, true),
+                (4, 0) => self.trigger(sys, true),
                 (5, 0) | (6, 1) => {
                     let l = level ^ self.inverted(t);
-                    self.trigger(sys, l, !l);
+                    self.trigger(sys, l);
                 }
                 _ => {}
             }
@@ -999,7 +1014,7 @@ impl Tim {
             }
         }
         if self.ts() == 7 {
-            self.trigger(sys, level, !level && div == 1);
+            self.trigger(sys, level);
         }
         self.update_irq(sys);
     }
@@ -1028,8 +1043,8 @@ impl Tim {
         }
     }
 
-    /// TRGI (the selected trigger) rose and/or fell.
-    fn trigger(&mut self, sys: &System, rise: bool, fall: bool) {
+    /// TRGI (the selected trigger) changed; `rise`: with a rising edge.
+    fn trigger(&mut self, sys: &System, rise: bool) {
         // TRC captures: TI1F_ED or an internal trigger.
         if rise && self.ts() <= 4 {
             for c in 0..self.channels as usize {
@@ -1164,7 +1179,9 @@ impl Tim {
 
     fn read_reg(&mut self, sys: &System, offset: u32) -> u32 {
         if !self.has_reg(offset) {
-            sys.strict_unmodelled(self.base + offset, false);
+            if !self.reserved(offset) {
+                sys.strict_unmodelled(self.base + offset, false);
+            }
             return 0;
         }
         match offset {
@@ -1226,7 +1243,9 @@ impl Tim {
 
     fn write_reg(&mut self, sys: &System, offset: u32, v: u32) {
         if !self.has_reg(offset) {
-            sys.strict_unmodelled(self.base + offset, true);
+            if v != 0 || !self.reserved(offset) {
+                sys.strict_unmodelled(self.base + offset, true);
+            }
             return;
         }
         match offset {
@@ -1393,6 +1412,29 @@ fn delay_rise(w: Wave, dt: u64) -> Wave {
     }
 }
 
+impl Tim {
+    fn find_event(&self, sys: &System) -> Option<u64> {
+        let gate = self.gate_change(sys);
+        let ev = self.steps_to_event(sys).and_then(|steps| {
+            if self.gate_input() == Some(false) {
+                return None;
+            }
+            let div = self.psc_active as u64 + 1;
+            let ticks = (steps * div).saturating_sub(self.psc_cnt).max(1);
+            let at = sys.p.f4.clocks.borrow().cycles_for_ticks(self.domain, self.anchor, self.taken + ticks);
+            Some(at.max(self.at + 1))
+        });
+        let mut t = match (gate, ev) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        };
+        for d in self.ti.iter().chain(std::iter::once(&self.etr)).filter_map(|i| i.due) {
+            t = Some(t.map_or(d, |x| x.min(d)));
+        }
+        t
+    }
+}
+
 impl Peripheral for Tim {
     fn peek(&self, offset: u32) -> Option<u32> {
         match offset {
@@ -1406,6 +1448,7 @@ impl Peripheral for Tim {
     }
 
     fn read(&mut self, sys: &System, offset: u32) -> u32 {
+        self.next.set(None);
         self.sync(sys);
         if offset == 0x4C && self.has_reg(offset) {
             return self.read_dmar(sys);
@@ -1414,6 +1457,7 @@ impl Peripheral for Tim {
     }
 
     fn write(&mut self, sys: &System, offset: u32, v: u32) {
+        self.next.set(None);
         self.sync(sys);
         let inputs = self.uses_inputs();
         let mut offset = offset;
@@ -1436,33 +1480,31 @@ impl Peripheral for Tim {
         sys.request_resched();
     }
 
+    /// The scheduler asks at every slice; the answer only changes with the
+    /// timer's own state, the clocks, or who listens to its outputs (or,
+    /// gated, with the master).
     fn next_event(&self, sys: &System) -> Option<u64> {
-        let gate = self.gate_change(sys);
-        let ev = self.steps_to_event(sys).and_then(|steps| {
-            if self.gate_input() == Some(false) {
-                return None;
+        let version = sys.p.f4.clocks.borrow().version() << 32 | sys.p.f4.sig.version() as u64;
+        if let Some((v, t)) = self.next.get() {
+            if v == version {
+                return t;
             }
-            let div = self.psc_active as u64 + 1;
-            let ticks = (steps * div).saturating_sub(self.psc_cnt).max(1);
-            let at = sys.p.f4.clocks.borrow().cycles_for_ticks(self.domain, self.anchor, self.taken + ticks);
-            Some(at.max(self.at + 1))
-        });
-        let mut t = match (gate, ev) {
-            (Some(a), Some(b)) => Some(a.min(b)),
-            (a, b) => a.or(b),
-        };
-        for d in self.ti.iter().chain(std::iter::once(&self.etr)).filter_map(|i| i.due) {
-            t = Some(t.map_or(d, |x| x.min(d)));
+        }
+        let t = self.find_event(sys);
+        if self.gate_master().is_none() {
+            self.next.set(Some((version, t)));
         }
         t
     }
 
     fn service(&mut self, sys: &System, now: u64) {
+        self.next.set(None);
         self.advance(sys, now);
         self.publish_waves(sys, now);
     }
 
     fn hw_event(&mut self, sys: &System, cycle: u64, ev: HwEvent) {
+        self.next.set(None);
         self.advance(sys, cycle);
         match ev {
             HwEvent::Pin { port, pin, level } => {
@@ -1504,7 +1546,7 @@ impl Peripheral for Tim {
                     _ => return,
                 }
             }
-            HwEvent::Trgo { edge, .. } | HwEvent::Oc { edge, .. } => self.trigger(sys, edge.rises(), edge.falls()),
+            HwEvent::Trgo { edge, .. } | HwEvent::Oc { edge, .. } => self.trigger(sys, edge.rises()),
             HwEvent::ClockFail if self.bdtr & BKE != 0 => self.do_break(),
             _ => return,
         }
@@ -1513,6 +1555,7 @@ impl Peripheral for Tim {
     }
 
     fn shift_time(&mut self, cycles: u64) {
+        self.next.set(None);
         self.at += cycles;
         self.anchor += cycles;
         for i in self.ti.iter_mut().chain(std::iter::once(&mut self.etr)) {

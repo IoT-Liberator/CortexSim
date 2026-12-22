@@ -6,7 +6,7 @@
 //!
 //! New code of this repository.
 
-use crate::chip::{ChipDesc, CoreKind};
+use crate::chip::{ChipDesc, CoreKind, Family};
 use crate::cpu::{Cpu, FlatMemory, Memory};
 use crate::f4::dma::Step;
 use crate::system::{StrictError, System};
@@ -23,7 +23,9 @@ pub enum Stop {
     Fault { pc: u32, op: u32 },
     /// Strict mode recorded an unmapped or unmodelled access.
     Strict(StrictError),
-    /// SYSRESETREQ or the independent watchdog requested a chip reset.
+    /// A chip reset was requested: "SYSRESETREQ", "IWDG", "WWDG",
+    /// "LPWR" (entering stop or standby with the option byte that forbids
+    /// it) or "STANDBY" (a wake-up from standby, which ends in a reset).
     ResetRequest(&'static str),
     /// A data watchpoint tripped (address, 1 write / 2 read); the access
     /// completed and the CPU stands behind it. `resume_watch` continues.
@@ -62,7 +64,21 @@ pub struct Mcu {
     /// Sector erases a reset interrupted so far.
     pub torn_erases: u32,
     erasing: Option<Erasing>,
+    /// Stop or standby mode, entered at a cycle.
+    low_power: Option<(LowPower, u64)>,
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LowPower {
+    /// Clocks of the core domain off, registers and SRAM kept.
+    Stop,
+    /// Core domain off: SRAM and registers lost.
+    Standby,
+}
+
+/// What SRAM holds after standby. Undefined on silicon; a fixed pattern
+/// that is neither zero nor erased flash, so software relying on it fails.
+const LOST_RAM: u8 = 0xA5;
 
 /// The state of a sector whose erase a reset interrupts. On silicon it is
 /// undefined (neither erased nor intact); these are deterministic choices
@@ -105,7 +121,7 @@ impl Mcu {
         cpu.fpu = chip.core == CoreKind::M4F;
         cpu.dsp = chip.core == CoreKind::M4F;
         cpu.v6m = chip.core == CoreKind::M0;
-        Mcu { chip, sys, mem, cpu, stats: Stats::default(), stop_on_strict: true, profile: None, strict_seen: 0, halted: false, resets: 0, torn_erase: TornErase::default(), torn_erases: 0, erasing: None }
+        Mcu { chip, sys, mem, cpu, stats: Stats::default(), stop_on_strict: true, profile: None, strict_seen: 0, halted: false, resets: 0, torn_erase: TornErase::default(), torn_erases: 0, erasing: None, low_power: None }
     }
 
     /// Load a memory image (an ELF PT_LOAD segment at its load address).
@@ -195,6 +211,7 @@ impl Mcu {
         sys.p.f4_system_reset(&sys, flags);
         self.apply_flash_erases();
         self.cpu.reset(&sys, 0, 0);
+        self.low_power = None;
         match boot {
             Some(vtor) => {
                 self.halted = false;
@@ -279,6 +296,74 @@ impl Mcu {
         self.torn_erases += 1;
     }
 
+    /// The low-power mode the core is in now, if any (sleep excluded).
+    pub fn low_power(&self) -> Option<LowPower> {
+        self.low_power.map(|l| l.0)
+    }
+
+    /// The core sleeps: enter stop or standby if SLEEPDEEP asks for it
+    /// (RM0402 §5.3.5, §5.3.6). Returns false when the entry is ignored
+    /// and the core goes on.
+    fn enter_low_power(&mut self, now: u64) -> bool {
+        let sys = self.sys.clone();
+        if self.low_power.is_some() || self.halted || self.chip.family != Family::Stm32F4 || !sys.p.in_deep_sleep() {
+            return true;
+        }
+        let hub = &sys.p.f4;
+        let standby = hub.sig.pwr_cr.get() & 2 != 0;
+        // A pending EXTI line, or the wake-up flag, blocks the entry.
+        if hub.exti.borrow().pr != 0 || (standby && sys.p.f4_pwr_csr(&sys) & 1 != 0) {
+            return false;
+        }
+        if if standby { hub.sig.rst_on_standby.get() } else { hub.sig.rst_on_stop.get() } {
+            hub.reset_request.set(Some("LPWR"));
+        }
+        self.low_power = Some((if standby { LowPower::Standby } else { LowPower::Stop }, now));
+        true
+    }
+
+    /// Whether standby ends now. SRAM and all registers outside the backup
+    /// domain are lost; the reset request that follows shows SBF (and WUF).
+    fn leave_standby(&mut self) -> bool {
+        let sys = self.sys.clone();
+        let sig = &sys.p.f4.sig;
+        let woken = sig.wkup_edge.get() || sig.rtc_edge.get();
+        let reset = sys.p.f4.reset_request.get().is_some();
+        if !woken && !reset {
+            return false;
+        }
+        sig.wkup_edge.set(false);
+        sig.rtc_edge.set(false);
+        sig.standby_flags.set(2 | u32::from(woken));
+        for i in 0..self.chip.ram_size {
+            self.mem.write8_raw(self.chip.ram_base + i, LOST_RAM);
+        }
+        if !reset {
+            sys.p.f4.reset_request.set(Some("STANDBY"));
+        }
+        true
+    }
+
+    /// Leave stop mode: the clocks restart on the HSI after the regulator
+    /// and flash wake-up time (DS11139, low-power mode wake-up timings).
+    fn leave_stop(&mut self, since: u64) {
+        let sys = self.sys.clone();
+        let now = sys.instruction_count();
+        self.low_power = None;
+        sys.p.f4_leave_stop(&sys, now - since);
+        let cr = sys.p.f4.sig.pwr_cr.get();
+        let tenth_us = match (cr & 1 != 0, cr & (1 << 9) != 0) {
+            (false, false) => 129,
+            (false, true) => 1049,
+            (true, false) => 208,
+            (true, true) => 1129,
+        };
+        let hclk = sys.p.f4.clocks.borrow().current().hclk as u64;
+        let wait = tenth_us * hclk / 10_000_000;
+        sys.advance_instruction_count(wait);
+        self.stats.slept += wait;
+    }
+
     /// Run until cycle `until`, a stop condition, or `host` returns false.
     /// `host(mcu_now)` is called at every slice boundary and returns the
     /// next cycle it wants to be called at (None: no wish) or Err to stop.
@@ -290,13 +375,21 @@ impl Mcu {
         let sys = self.sys.clone();
         loop {
             let now = sys.instruction_count();
-            sys.p.service_due(&sys, now);
+            let low_power = self.low_power.is_some();
+            if low_power {
+                sys.p.f4_stopped_service(&sys, now);
+            } else {
+                sys.p.service_due(&sys, now);
+            }
             self.apply_flash_erases();
-            let dma_more = sys.p.f4.dma_busy() && self.apply_dma();
+            let dma_more = !low_power && sys.p.f4.dma_busy() && self.apply_dma();
             let host_next = match host(&sys, now) {
                 Ok(t) => t,
                 Err(()) => return Stop::Host,
             };
+            if matches!(self.low_power, Some((LowPower::Standby, _))) {
+                self.leave_standby();
+            }
             if let Some(s) = self.check() {
                 return s;
             }
@@ -304,7 +397,12 @@ impl Mcu {
                 return Stop::Reached;
             }
             let mut next = if dma_more { until.min(now + 1024) } else { until };
-            if let Some(t) = sys.p.next_event(&sys) {
+            if self.cpu.sleeping && !self.enter_low_power(now) {
+                self.cpu.sleeping = false;
+                sys.cpu_sleeping.set(false);
+            }
+            let event = if self.low_power.is_some() { sys.p.f4_stopped_next_event(&sys) } else { sys.p.next_event(&sys) };
+            if let Some(t) = event {
                 next = next.min(t.max(now + 1));
             }
             if let Some(t) = host_next {
@@ -312,11 +410,28 @@ impl Mcu {
             }
             sys.take_resched();
             self.stats.slices += 1;
+            // An EXTI line in event mode sets the event register; that ends
+            // a sleep entered with WFE.
+            let event = sys.p.f4.sig.cpu_event.take();
+            if event {
+                self.cpu.event = true;
+            }
             if self.cpu.sleeping {
-                let wake = !self.halted && sys.p.nvic.borrow().has_pending_masked(0, self.cpu.regs.basepri);
+                let by_event = event && sys.p.f4.sig.wfe.get();
+                let wake = !self.halted
+                    && !matches!(self.low_power, Some((LowPower::Standby, _)))
+                    && (by_event || sys.p.nvic.borrow().has_pending_masked(0, self.cpu.regs.basepri));
                 if wake {
                     self.cpu.sleeping = false;
                     sys.cpu_sleeping.set(false);
+                    if by_event {
+                        self.cpu.event = false;
+                    }
+                    if let Some((_, since)) = self.low_power {
+                        self.leave_stop(since);
+                        // The clocks changed: look at the events again.
+                        continue;
+                    }
                 } else {
                     // Nothing can happen before the next event.
                     sys.advance_instruction_count(next - now);
@@ -380,7 +495,11 @@ mod tests {
         w(&m, 0xE000_E100, 1 << 6);
         m.sys.set_intr_masks(1, 0);
         m.system_reset(crate::f4::rcc::CSR_SFTRSTF | crate::f4::rcc::CSR_PINRSTF, None);
-        assert_eq!(r(&m, 0x4002_3840), 0, "APB1ENR");
+        assert_eq!(r(&m, 0x4002_3840), 0x400, "APB1ENR: RTCAPBEN is set out of reset");
+        // Its clock is off again: nothing answers until it is enabled.
+        assert_eq!(r(&m, 0x4000_0C2C), 0);
+        w(&m, 0x4002_3840, 1 << 3 | 1 << 10);
+        w(&m, 0x4002_3830, 1);
         assert_eq!(r(&m, 0x4000_0C2C), 0xFFFF_FFFF, "TIM5 ARR");
         assert_eq!(r(&m, 0x4002_0000), 0xA800_0000, "GPIOA MODER (debug pins AF)");
         assert_eq!(r(&m, 0xE000_ED08), 0, "VTOR");
@@ -510,7 +629,7 @@ mod tests {
     fn the_rtc_counts_on_the_lsi_and_survives_a_system_reset() {
         let mut m = spinning();
         // PWR clock, DBP, LSI on, RTCSEL = LSI, RTCEN.
-        w(&m, 0x4002_3840, 1 << 28);
+        w(&m, 0x4002_3840, 1 << 28 | 1 << 10);
         w(&m, 0x4000_7000, 1 << 8);
         w(&m, 0x4002_3874, 1);
         w(&m, 0x4002_3870, (2 << 8) | (1 << 15));
