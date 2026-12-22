@@ -2,6 +2,9 @@
 //!
 //! cortexsim-run <elf | --flash-image bin> [--ms N] [--eeprom FILE] [--no-stop-on-strict] [--no-host]
 //!          [--log-usart2 FILE] [--watch HEXADDR]
+//! cortexsim-run --board <meb1|mb5|vb4|za1> <elf | transfer file> ...: see product.rs
+
+mod product;
 
 use cortexsim_core::cpu::Memory;
 use cortexsim_core::mcu::Stop;
@@ -10,6 +13,9 @@ use std::time::Instant;
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
+    if args.iter().any(|a| a == "--board") {
+        return product::run(&args[1..]);
+    }
     let mut elf = None;
     let mut ms = 5000u64;
     let mut opts = Options::default();

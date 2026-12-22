@@ -15,10 +15,13 @@
 //! | ISO/IEC 14443-3 A states, cascade levels, BCC, CRC_A | ISO/IEC 14443-3 |
 //! | NTAG READ / WRITE / PWD_AUTH, AUTH0, PROT, PWD/PACK read as 0, NAK codes | NTAG213 datasheet only |
 //! | Air times: 128/fc per bit, 9 bits per byte, FDT 1172/fc; WRITE 4.1 ms | ISO/IEC 14443-2/3, NTAG213 datasheet; not measured |
+//! | Timers T0-T3: control 0x0F + 5n (StopRx, start after Tx, AutoRestart, clock 13.56 MHz, 211.875 kHz or another timer), reload, start and stop by TControl 0x0E, underflow flag n in IRQ1 | datasheet only |
+//! | IRQ1 bit 6 (GlobalIRQ) reads as the OR of the enabled flags | INFERRED |
 //! | LoadProtocol and SoftReset durations | placeholders (`load_us`, 0) |
 //!
 //! Not modelled: the reader's own CRC units (the firmware turns them off
-//! and computes CRC_A itself), timers, collisions, AUTHLIM, the
+//! and computes CRC_A itself), the timers' counter values and other start
+//! conditions, collisions, AUTHLIM, the
 //! originality signature, a combined write-read (the bench saw wrong
 //! values; the firmware never does it).
 //!
@@ -46,6 +49,9 @@ const IRQ0_TX: u8 = 0x08;
 const IRQ0_RX: u8 = 0x04;
 const IRQ0_ERR: u8 = 0x02;
 const MIN_FRAME_ERR: u8 = 0x10;
+
+/// Cycle of the 13.56 MHz carrier (ps, times 339 to stay whole).
+const CARRIER_PS_339: u64 = 25_000_000;
 
 /// ISO/IEC 14443-3 CRC_A, low byte first.
 pub fn crc_a(data: &[u8]) -> [u8; 2] {
@@ -277,6 +283,8 @@ pub struct Clrc663 {
     fifo: VecDeque<u8>,
     /// Command result due at a time: (ps, IRQ0 bits, error, FIFO bytes).
     due: Option<(u64, u8, u8, Vec<u8>)>,
+    /// When each running timer was last loaded (ps).
+    timers: [Option<u64>; 4],
     was_in_reset: bool,
     // Observations.
     pub nacked_starts: u64,
@@ -298,6 +306,7 @@ impl Clrc663 {
             pointer_set: false,
             fifo: VecDeque::new(),
             due: None,
+            timers: [None; 4],
             was_in_reset: true,
             nacked_starts: 0,
             transceives: 0,
@@ -313,8 +322,38 @@ impl Clrc663 {
         self.regs[0x7F] = VERSION;
         self.fifo.clear();
         self.due = None;
+        self.timers = [None; 4];
         if let Some(t) = self.tag.as_mut() {
             t.power_off();
+        }
+    }
+    fn timer_control(&self, n: usize) -> u8 {
+        self.regs[0x0F + 5 * n]
+    }
+    /// From load to underflow of timer `n` (ps). `None`: clocked by a
+    /// timer that is itself clocked that way.
+    fn timer_period(&self, n: usize, nested: bool) -> Option<u64> {
+        let r = 0x10 + 5 * n;
+        let ticks = u64::from(u16::from_be_bytes([self.regs[r], self.regs[r + 1]])) + 1;
+        // Clock 2 and 3 are the underflows of the lower and the higher
+        // numbered of the two other timers among T0 to T2 (T3 as T2).
+        let source = |upper: bool| [[1, 2], [0, 2], [0, 1], [0, 1]][n][usize::from(upper)];
+        match self.timer_control(n) & 3 {
+            0 => Some(ticks * CARRIER_PS_339 / 339),
+            1 => Some(ticks * 64 * CARRIER_PS_339 / 339),
+            _ if nested => None,
+            c => Some(ticks * self.timer_period(source(c == 3), true)?),
+        }
+    }
+    /// Underflows up to `now`.
+    fn run_timers(&mut self, now: u64) {
+        for n in 0..4 {
+            let (Some(loaded), Some(period)) = (self.timers[n], self.timer_period(n, false)) else { continue };
+            if now >= loaded + period {
+                self.regs[0x07] |= 1 << n;
+                let again = self.timer_control(n) & 8 != 0;
+                self.timers[n] = again.then(|| now - (now - loaded) % period);
+            }
         }
     }
     pub fn field_on(&self) -> bool {
@@ -324,6 +363,18 @@ impl Clrc663 {
         sys.p.f4.ps(F4Hub::now(sys))
     }
     fn settle(&mut self, now: u64) {
+        if let Some((t, irq, ..)) = self.due {
+            if now >= t && irq & (IRQ0_RX | IRQ0_ERR) != 0 {
+                // StopRx: those still running at the answer stop there.
+                self.run_timers(t);
+                for n in 0..4 {
+                    if self.timer_control(n) & 0x80 != 0 {
+                        self.timers[n] = None;
+                    }
+                }
+            }
+        }
+        self.run_timers(now);
         if let Some((t, irq, err, bytes)) = &self.due {
             if now >= *t {
                 self.regs[0x06] |= *irq;
@@ -360,6 +411,11 @@ impl Clrc663 {
                 let bits = self.regs[0x2E] & 7;
                 let tx_bits = if tx.is_empty() { 0 } else { (tx.len() as u64 - 1) * 9 + if bits == 0 { 9 } else { bits as u64 } };
                 let sent = now + tx_bits * BIT_PS;
+                for n in 0..4 {
+                    if self.timer_control(n) & 0x30 == 0x10 {
+                        self.timers[n] = Some(sent);
+                    }
+                }
                 let field = self.field_on();
                 let answer = match self.tag.as_mut() {
                     Some(t) if field => t.frame(&tx, bits),
@@ -375,7 +431,7 @@ impl Clrc663 {
                         let t = sent + FDT_PS + if write { WRITE_PS } else { 0 } + 4 * BIT_PS;
                         self.due = Some((t, IRQ0_TX | IRQ0_ERR | IRQ0_IDLE, MIN_FRAME_ERR, vec![n & 0x0F]));
                     }
-                    // No answer: the receiver waits (no timer is started).
+                    // No answer: the receiver waits; only a timer ends it.
                     None => self.regs[0x06] |= IRQ0_TX,
                 }
             }
@@ -401,6 +457,13 @@ impl Clrc663 {
                     self.regs[r] &= !(v & 0x7F);
                 }
             }
+            0x0E => {
+                // StartStopNow (low half) puts a timer in the state its
+                // running bit (high half) names.
+                for n in (0..4).filter(|n| v >> n & 1 != 0) {
+                    self.timers[n] = (v >> (4 + n) & 1 != 0).then_some(now);
+                }
+            }
             0x28 => {
                 let was = self.field_on();
                 self.regs[0x28] = v;
@@ -422,6 +485,11 @@ impl Clrc663 {
         match r {
             0x04 => self.fifo.len().min(255) as u8,
             0x05 => self.fifo.pop_front().unwrap_or(0),
+            0x07 => {
+                let enabled = self.regs[6] & self.regs[8] & 0x7F != 0 || self.regs[7] & self.regs[9] & 0x3F != 0;
+                self.regs[7] | u8::from(enabled) << 6
+            }
+            0x0E => (0..4).fold(0, |v, n| v | u8::from(self.timers[n].is_some()) << (4 + n)),
             _ => self.regs[r as usize & 0x7F],
         }
     }
@@ -568,6 +636,31 @@ mod tests {
         r.stop(sys);
         assert!(r.start(sys, true));
         assert_eq!(r.read(sys), VERSION);
+    }
+
+    #[test]
+    fn a_chain_of_timers_ends_a_transceive_without_answer() {
+        let mut r = Clrc663::new((1, 8));
+        r.was_in_reset = false;
+        // T2: 13.56 MHz / 13560 = 1 ms, restarting; T1: 20 of those.
+        for (reg, v) in [(0x14, 0x93), (0x15, 0), (0x16, 19), (0x19, 0x98), (0x1A, 0x34), (0x1B, 0xF7), (0x09, 0x02)] {
+            r.write_reg(0, reg, v);
+        }
+        r.write_reg(0, 0x0E, 0x66);
+        assert_eq!(r.read_reg(1, 0x0E), 0x60);
+        assert_eq!(r.read_reg(19_990 * PS_PER_US, 0x07), 0x04, "only T2 so far");
+        assert_eq!(r.read_reg(20_010 * PS_PER_US, 0x07), 0x46);
+        assert_eq!(r.read_reg(20_010 * PS_PER_US, 0x0E), 0x40, "T1 ran once");
+        // Started again by the end of a frame, stopped by its answer.
+        r.tag = Some(Ntag::new(UID, Password::Any));
+        r.write_reg(0, 0x07, 0x7F);
+        let t = 30_000 * PS_PER_US;
+        for (reg, v) in [(0x28, 0x08), (0x2E, 0x0F), (0x05, 0x26), (0x00, 0x07)] {
+            r.write_reg(t, reg, v);
+        }
+        assert_eq!(r.read_reg(t + 100 * PS_PER_US, 0x0E), 0x60);
+        assert_eq!(r.read_reg(t + 900 * PS_PER_US, 0x0E), 0);
+        assert_eq!(r.read_reg(t + 900 * PS_PER_US, 0x07) & 2, 0);
     }
 
     #[test]

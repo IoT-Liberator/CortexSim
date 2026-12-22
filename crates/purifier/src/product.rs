@@ -1,0 +1,720 @@
+//! The boards of the other four purifiers: Elite (meb1), 4 (mb5), 4 Pro
+//! (vb4) and Smartmi (za1). One [`Product`] table each says which chip,
+//! pins and buses it has; [`ProductBoard`] wires the device models to them
+//! and runs, as [`crate::board::Board`] does for the 3H.
+//!
+//! The wiring is what the firmware repository's pin maps read out of the
+//! stock images (docs/PINMAP_MEB1.md, MB5, VB4, ZA1 there): none of it was
+//! traced on a board. docs/BOARDS.md lists what is inferred.
+//!
+//! Peripheral names are the STM32 ones the pin maps use: USART1, I2C1 and
+//! TIM2 are USART0, I2C0 and TIMER1 of the GD32.
+
+use crate::board::{wave_words, AfterReset, Trace, SYNTHETIC_TAG_UID};
+use crate::devices::fan::{Fan, FanParams};
+use crate::devices::switch::Switch;
+use crate::devices::{
+    clrc663, touch_keys, Clrc663, Device, Ee24, Io, Ntag, Password, Pms, PwmOut, Sgp30, Sht3x, Sht4x, Ssd1320, Ssd1327, TouchKeys, UartFeed,
+};
+use crate::elf::{Elf, Segment};
+use crate::miio::MiioHost;
+use cortexsim_core::chip::{ChipDesc, Model, GD32F303RC, GD32F303RE, STM32F412RE};
+use cortexsim_core::f4::rcc::{CSR_IWDGRSTF, CSR_PINRSTF, CSR_SFTRSTF};
+use cortexsim_core::mcu::{Mcu, Stop};
+use cortexsim_core::system::System;
+use std::cell::RefCell;
+use std::rc::Rc;
+
+/// (port, pin): port 0 is A.
+pub type Pin = (u8, u8);
+const A: u8 = 0;
+const B: u8 = 1;
+const C: u8 = 2;
+const D: u8 = 3;
+/// No such line.
+const NONE: Pin = (0xFF, 0xFF);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Climate {
+    /// One-shot, SHT4x commands.
+    Sht4x,
+    /// Periodic, SHT3x commands.
+    Sht3x,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Panel {
+    Ssd1327,
+    Ssd1320,
+}
+
+/// How the layout of a controller transfer file wraps the program.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Transfer {
+    /// CRC of the program and its length, the program, CRC of all.
+    Header,
+    /// The program padded to this many bytes, a byte sum and a byte XOR of
+    /// it, CRC of all.
+    Padded(usize),
+}
+
+#[derive(Debug)]
+pub struct Product {
+    /// Model suffix: `meb1`, `mb5`, `vb4`, `za1`.
+    pub id: &'static str,
+    pub name: &'static str,
+    pub chip: &'static ChipDesc,
+    /// The application's vector table.
+    pub vectors: u32,
+    pub transfer: Transfer,
+    /// Crystal, where the firmware uses one (0: none known).
+    pub hse_hz: u32,
+    /// UARTs by number: MIIO link, particle sensor, gesture sensor.
+    pub miio: usize,
+    pub particles: usize,
+    pub gestures: Option<usize>,
+    /// I2C buses: EEPROM and tag reader; climate (gas, touch keys).
+    pub storage: usize,
+    pub climate_bus: usize,
+    pub climate: Climate,
+    pub gas: bool,
+    /// Interrupt line of the touch key controller.
+    pub touch: Option<Pin>,
+    pub panel: Panel,
+    pub oled_dc: Pin,
+    pub oled_reset: Pin,
+    pub reader_reset: Pin,
+    pub fan_clock: Pin,
+    pub fan_fg: Pin,
+    /// Contacts: high while open.
+    pub guard: Pin,
+    pub lid: Option<Pin>,
+    /// Keys in the order of their IDs: (pin, level while pressed).
+    pub keys: &'static [(Pin, bool)],
+    /// Particle sensor control: low on the simulator firmware, raised by
+    /// the stock one; its effect on the sensor is not known.
+    pub particle_control: Pin,
+    pub buzzer: Pin,
+    pub indicators: &'static [Pin],
+    /// Text at 0x20 that marks the EEPROM as this family's.
+    pub eeprom_marker: Option<&'static [u8]>,
+}
+
+const FAMILY_4: Option<&[u8]> = Some(b"smartmi_air_va2\0");
+
+pub static MEB1: Product = Product {
+    id: "meb1",
+    name: "Air Purifier Elite",
+    chip: &STM32F412RE,
+    vectors: 0x0800_8000,
+    transfer: Transfer::Header,
+    hse_hz: 0,
+    miio: 1,
+    particles: 2,
+    gestures: None,
+    storage: 1,
+    climate_bus: 3,
+    climate: Climate::Sht4x,
+    gas: false,
+    touch: Some((A, 10)),
+    panel: Panel::Ssd1327,
+    oled_dc: (C, 6),
+    oled_reset: (B, 14),
+    reader_reset: (C, 12),
+    fan_clock: (B, 5),
+    fan_fg: (B, 4),
+    guard: (A, 5),
+    lid: None,
+    keys: &[],
+    particle_control: (A, 0),
+    buzzer: (A, 7),
+    // Air quality, then the backlight pair.
+    indicators: &[(A, 9), (C, 7), (C, 8), (A, 15), (B, 10)],
+    eeprom_marker: None,
+};
+
+pub static MB5: Product = Product {
+    id: "mb5",
+    name: "Air Purifier 4",
+    chip: &GD32F303RC,
+    vectors: 0x0800_8000,
+    transfer: Transfer::Padded(227_324),
+    hse_hz: 16_000_000,
+    miio: 1,
+    particles: 4,
+    gestures: None,
+    storage: 1,
+    climate_bus: 1,
+    climate: Climate::Sht4x,
+    gas: false,
+    touch: None,
+    panel: Panel::Ssd1327,
+    oled_dc: (B, 14),
+    oled_reset: (C, 6),
+    reader_reset: (B, 8),
+    fan_clock: (A, 1),
+    fan_fg: (A, 0),
+    guard: (B, 4),
+    lid: Some((D, 2)),
+    keys: &[((B, 10), false), ((B, 11), false), ((C, 12), false)],
+    particle_control: (A, 15),
+    buzzer: (C, 8),
+    indicators: &[(A, 6), (A, 7), (B, 0)],
+    eeprom_marker: FAMILY_4,
+};
+
+pub static VB4: Product = Product {
+    id: "vb4",
+    name: "Air Purifier 4 Pro",
+    chip: &GD32F303RC,
+    vectors: 0x0800_8000,
+    transfer: Transfer::Padded(227_324),
+    hse_hz: 0,
+    miio: 4,
+    particles: 2,
+    gestures: None,
+    storage: 2,
+    climate_bus: 2,
+    climate: Climate::Sht4x,
+    gas: false,
+    touch: None,
+    panel: Panel::Ssd1327,
+    oled_dc: (C, 6),
+    oled_reset: (C, 7),
+    reader_reset: (B, 2),
+    fan_clock: (B, 8),
+    fan_fg: (B, 9),
+    guard: (C, 4),
+    lid: Some((A, 5)),
+    keys: &[((B, 7), false), ((B, 6), false), ((B, 0), false)],
+    particle_control: (A, 1),
+    buzzer: (C, 9),
+    indicators: &[(A, 9), (A, 10), (A, 11)],
+    eeprom_marker: FAMILY_4,
+};
+
+pub static ZA1: Product = Product {
+    id: "za1",
+    name: "Smartmi Air Purifier",
+    chip: &GD32F303RE,
+    vectors: 0x0800_2000,
+    transfer: Transfer::Padded(236_689),
+    hse_hz: 0,
+    miio: 2,
+    particles: 4,
+    gestures: Some(1),
+    storage: 1,
+    climate_bus: 2,
+    climate: Climate::Sht3x,
+    gas: true,
+    touch: None,
+    panel: Panel::Ssd1320,
+    oled_dc: (B, 14),
+    oled_reset: (C, 6),
+    reader_reset: (B, 8),
+    fan_clock: (A, 1),
+    fan_fg: (A, 0),
+    guard: (B, 4),
+    lid: None,
+    keys: &[((C, 7), true), ((C, 15), false)],
+    particle_control: (A, 15),
+    buzzer: (C, 8),
+    indicators: &[(A, 6), (A, 7), (B, 0), (B, 1)],
+    eeprom_marker: None,
+};
+
+pub static PRODUCTS: [&Product; 4] = [&MEB1, &MB5, &VB4, &ZA1];
+
+/// CRC-32 with the reflected polynomial 0xEDB88320, initial value 0 and no
+/// final inversion.
+fn crc(data: &[u8]) -> u32 {
+    data.iter().fold(0, |c, &b| (0..8).fold(c ^ u32::from(b), |c, _| if c & 1 != 0 { c >> 1 ^ 0xEDB8_8320 } else { c >> 1 }))
+}
+
+fn word(b: &[u8], at: usize) -> u32 {
+    u32::from_le_bytes([b[at], b[at + 1], b[at + 2], b[at + 3]])
+}
+
+impl Product {
+    pub fn by_id(id: &str) -> Option<&'static Product> {
+        PRODUCTS.into_iter().find(|p| p.id == id)
+    }
+
+    /// The program in a transfer file, once its checksums hold.
+    pub fn payload<'a>(&self, file: &'a [u8]) -> Result<&'a [u8], String> {
+        let end = file.len().checked_sub(4).filter(|&e| e >= 16).ok_or("transfer too short")?;
+        if word(file, end) != crc(&file[..end]) {
+            return Err("transfer checksum".into());
+        }
+        let program = match self.transfer {
+            Transfer::Header => {
+                let p = &file[8..end];
+                (word(file, 4) as usize == p.len() && word(file, 0) == crc(p)).then_some(p)
+            }
+            Transfer::Padded(n) => file.get(..n).filter(|p| {
+                let (sum, xor) = p.iter().fold((0u8, 0u8), |(s, x), &b| (s.wrapping_add(b), x ^ b));
+                end == n + 2 && file[n..end] == [sum, xor]
+            }),
+        };
+        program.ok_or_else(|| "program length or checksum".into())
+    }
+
+    /// Base address of a UART by its number.
+    fn uart_base(&self, index: usize) -> u32 {
+        let found = self.chip.periphs.iter().find(|d| matches!(d.model, Model::UsartV1 { index: i } if i as usize == index));
+        found.expect("a UART of the chip").base
+    }
+}
+
+pub struct ProductOptions {
+    /// The host answers in chunks of this many ms (0: no host).
+    pub host_step_ms: u64,
+    /// Particle sensor frame period (0: only what a test sends).
+    pub pms_period_ms: u64,
+    /// The control line puts the particle sensor to sleep while low. Off
+    /// by default: the simulator firmware never raises the line.
+    pub pms_control: bool,
+    /// EEPROM contents at power-on (None: erased, with the family marker
+    /// where the product has one).
+    pub eeprom: Option<Vec<u8>>,
+    pub fan: FanParams,
+    pub after_reset: AfterReset,
+    /// Whether the board has a tag reader, and a tag in its field.
+    pub reader: bool,
+    pub filter_tag: bool,
+}
+
+impl Default for ProductOptions {
+    fn default() -> Self {
+        ProductOptions {
+            host_step_ms: 20,
+            pms_period_ms: 1000,
+            pms_control: false,
+            eeprom: None,
+            // Tach rate equal to the clock and 15 pulses a turn, as the
+            // speed formulas of the four stock images imply; the inertia
+            // is the 3H profile's placeholder.
+            fan: FanParams::bench_3h(),
+            after_reset: AfterReset::Halt,
+            reader: true,
+            filter_tag: false,
+        }
+    }
+}
+
+/// The display of a board.
+#[derive(Clone)]
+pub enum Display {
+    Ssd1327(Rc<RefCell<Ssd1327>>),
+    Ssd1320(Rc<RefCell<Ssd1320>>),
+}
+
+impl Display {
+    /// (data bytes, unknown commands, bytes ignored while deselected).
+    pub fn counts(&self) -> (u64, u64, u64) {
+        match self {
+            Display::Ssd1327(d) => { let d = d.borrow(); (d.data_bytes, d.unknown_commands, d.ignored_bytes) }
+            Display::Ssd1320(d) => { let d = d.borrow(); (d.data_bytes, d.unknown_commands, d.ignored_bytes) }
+        }
+    }
+    pub fn on(&self) -> bool {
+        match self {
+            Display::Ssd1327(d) => d.borrow().on,
+            Display::Ssd1320(d) => d.borrow().on,
+        }
+    }
+    /// The 128x96 picture in the display RAM, 8-bit gray.
+    pub fn frame(&self) -> Vec<u8> {
+        match self {
+            Display::Ssd1327(d) => d.borrow().ram_frame(96),
+            Display::Ssd1320(d) => d.borrow().ram_frame(16, 96),
+        }
+    }
+}
+
+pub struct ProductBoard {
+    pub product: &'static Product,
+    pub mcu: Mcu,
+    pub elf: Elf,
+    pub host: MiioHost,
+    /// The climate sensor, whichever the product has.
+    pub sht3x: Option<Rc<RefCell<Sht3x>>>,
+    pub sht4x: Option<Rc<RefCell<Sht4x>>>,
+    pub gas: Option<Rc<RefCell<Sgp30>>>,
+    pub ee: Rc<RefCell<Ee24>>,
+    pub rfid: Option<Rc<RefCell<Clrc663>>>,
+    pub touch: Option<Rc<RefCell<TouchKeys>>>,
+    pub gestures: Option<Rc<RefCell<UartFeed>>>,
+    pub oled: Display,
+    pub fan: Rc<RefCell<Fan>>,
+    pub pms: Rc<RefCell<Pms>>,
+    pub guard: Rc<RefCell<Switch>>,
+    pub lid: Option<Rc<RefCell<Switch>>>,
+    pub keys: Vec<Rc<RefCell<Switch>>>,
+    pub buzzer: Rc<RefCell<PwmOut>>,
+    pub indicators: Vec<Rc<RefCell<PwmOut>>>,
+    /// Every pin/time-driven device, in the order they are served.
+    pub devices: Vec<Rc<RefCell<dyn Device>>>,
+    pub opts: ProductOptions,
+    /// System resets: (virtual ns, cause).
+    pub reset_log: Vec<(u64, &'static str)>,
+    /// Bytes each UART sent (index 1..=6), with their cycle.
+    pub serial: [Vec<(u64, u8)>; 7],
+    pub trace: Trace,
+    next_pump_ms: u64,
+    host_rx: Vec<u8>,
+}
+
+/// Hand what the chip sent and drove since the last time to the devices.
+fn deliver(sys: &System, link: usize, devices: &[Rc<RefCell<dyn Device>>], serial: &mut [Vec<(u64, u8)>; 7], trace: &mut Trace, host_rx: &mut Vec<u8>) {
+    let hub = &sys.p.f4;
+    let io = Io::new(sys);
+    let sent: Vec<_> = hub.uart_tx.borrow_mut().iter_mut().enumerate().flat_map(|(p, v)| v.drain(..).map(move |b| (p, b))).collect();
+    for (port, b) in sent {
+        trace.add(&[port as u64, b.cycle, b.byte as u64]);
+        serial[port].push((b.cycle, b.byte));
+        if port == link {
+            host_rx.push(b.byte);
+        }
+        for d in devices {
+            d.borrow_mut().uart(&io, port, b.byte, b.cycle);
+        }
+    }
+    let pins: Vec<_> = hub.pin_events.borrow_mut().drain(..).collect();
+    let waves: Vec<_> = hub.wave_events.borrow_mut().drain(..).collect();
+    for e in &pins {
+        trace.add(&[0x100 | e.port as u64, e.cycle, e.pin as u64, e.level as u64]);
+        for d in devices {
+            d.borrow_mut().pin(&io, e);
+        }
+    }
+    for e in &waves {
+        trace.add(&wave_words(e));
+        for d in devices {
+            d.borrow_mut().wave(&io, e);
+        }
+    }
+}
+
+impl ProductBoard {
+    /// An application ELF, started from its vector table.
+    pub fn new(product: &'static Product, elf_bytes: &[u8], opts: ProductOptions) -> Result<Self, String> {
+        Self::build(product, Elf::parse(elf_bytes)?, opts)
+    }
+
+    /// The bare program, placed at the application's address. No symbols.
+    pub fn from_payload(product: &'static Product, program: &[u8], opts: ProductOptions) -> Result<Self, String> {
+        let elf = Elf { entry: 0, segments: vec![Segment { paddr: product.vectors, data: program.to_vec() }], symbols: Vec::new(), markers: Vec::new() };
+        Self::build(product, elf, opts)
+    }
+
+    /// The program of a transfer file, once its checksums hold.
+    pub fn from_transfer(product: &'static Product, file: &[u8], opts: ProductOptions) -> Result<Self, String> {
+        Self::from_payload(product, product.payload(file)?, opts)
+    }
+
+    fn build(p: &'static Product, elf: Elf, opts: ProductOptions) -> Result<Self, String> {
+        let chip = p.chip;
+        let mut mcu = Mcu::new(chip);
+        // The vector table a boot loader leaves at the start of the flash:
+        // a null pointer reads it through the boot alias. Made up here (a
+        // stack in the RAM, a reset handler that loops).
+        for (o, v) in [(0, chip.ram_base + 0x1000), (4, chip.flash_base + 0x101), (0x100, 0xE7FE_E7FE)] {
+            mcu.load(&v.to_le_bytes(), chip.flash_base + o);
+        }
+        for s in &elf.segments {
+            let at = s.paddr.wrapping_sub(chip.flash_base) as usize;
+            if at + s.data.len() > chip.flash_size as usize {
+                return Err(format!("{:#010x}+{:#x} is outside the flash of the {}", s.paddr, s.data.len(), chip.name));
+            }
+            mcu.load(&s.data, s.paddr);
+        }
+        let sys = mcu.sys.clone();
+        let hub = &sys.p.f4;
+        hub.hse_hz.set(p.hse_hz);
+
+        let mut memory = Ee24::new();
+        if let Some(m) = p.eeprom_marker {
+            memory.memory[0x20..0x20 + m.len()].copy_from_slice(m);
+        }
+        if let Some(img) = &opts.eeprom {
+            memory.load(img);
+        }
+        let ee = Rc::new(RefCell::new(memory));
+        let rfid = opts.reader.then(|| Rc::new(RefCell::new(Clrc663::new(p.reader_reset))));
+        if let (Some(r), true) = (&rfid, opts.filter_tag) {
+            r.borrow_mut().tag = Some(Ntag::new(SYNTHETIC_TAG_UID, Password::Any));
+        }
+        let sht3x = (p.climate == Climate::Sht3x).then(|| Rc::new(RefCell::new(Sht3x::new())));
+        let sht4x = (p.climate == Climate::Sht4x).then(|| Rc::new(RefCell::new(Sht4x::new())));
+        let gas = p.gas.then(|| Rc::new(RefCell::new(Sgp30::new())));
+        let touch = p.touch.map(|irq| Rc::new(RefCell::new(TouchKeys::new(irq))));
+        {
+            let mut i2c = hub.i2c_devs.borrow_mut();
+            i2c[p.storage].push((0x50, ee.clone()));
+            if let Some(d) = &rfid {
+                i2c[p.storage].push((clrc663::ADDRESS, d.clone()));
+            }
+            let bus = &mut i2c[p.climate_bus];
+            if let Some(d) = &sht3x {
+                bus.push((0x44, d.clone()));
+            }
+            if let Some(d) = &sht4x {
+                bus.push((0x44, d.clone()));
+            }
+            if let Some(d) = &gas {
+                bus.push((0x58, d.clone()));
+            }
+            if let Some(d) = &touch {
+                bus.push((touch_keys::ADDRESS, d.clone()));
+            }
+        }
+        const CS: Pin = (B, 12);
+        let oled = match p.panel {
+            Panel::Ssd1327 => {
+                let d = Rc::new(RefCell::new(Ssd1327::new(CS, p.oled_dc, p.oled_reset)));
+                hub.spi_devs.borrow_mut()[2] = Some(d.clone());
+                Display::Ssd1327(d)
+            }
+            Panel::Ssd1320 => {
+                let d = Rc::new(RefCell::new(Ssd1320::new(CS, p.oled_dc, p.oled_reset)));
+                hub.spi_devs.borrow_mut()[2] = Some(d.clone());
+                Display::Ssd1320(d)
+            }
+        };
+
+        let fan = Rc::new(RefCell::new(Fan::new(opts.fan, p.fan_clock, p.fan_fg, NONE)));
+        let switch = |pin: Pin, high: bool| Rc::new(RefCell::new(Switch::new(pin.0, pin.1, high)));
+        let guard = switch(p.guard, true);
+        let lid = p.lid.map(|l| switch(l, true));
+        let keys: Vec<_> = p.keys.iter().map(|&(pin, high)| switch(pin, high)).collect();
+        // At rest: closed, released, no touch, tach low.
+        {
+            let io = Io::new(&sys);
+            for s in [&guard].into_iter().chain(&lid).chain(&keys) {
+                s.borrow_mut().apply(&io, false);
+            }
+            if let Some(t) = p.touch {
+                io.drive(t.0, t.1, Some(true));
+            }
+            io.drive(p.fan_fg.0, p.fan_fg.1, Some(false));
+        }
+        hub.pin_events.borrow_mut().clear();
+
+        let set = if opts.pms_control { p.particle_control } else { NONE };
+        let pms = Rc::new(RefCell::new(Pms::new(p.particles, p.uart_base(p.particles), set)));
+        {
+            let mut s = pms.borrow_mut();
+            s.header = 0x44;
+            s.period_ms = opts.pms_period_ms;
+        }
+        let gestures = p.gestures.map(|u| Rc::new(RefCell::new(UartFeed::new(u, p.uart_base(u), 9600))));
+        let output = |pin: Pin| Rc::new(RefCell::new(PwmOut::new(pin.0, pin.1)));
+        let buzzer = output(p.buzzer);
+        let indicators: Vec<_> = p.indicators.iter().map(|&i| output(i)).collect();
+
+        let mut devices: Vec<Rc<RefCell<dyn Device>>> = vec![fan.clone(), guard.clone()];
+        devices.extend(lid.iter().chain(&keys).map(|s| s.clone() as _));
+        devices.push(pms.clone());
+        match &oled {
+            Display::Ssd1327(d) => devices.push(d.clone()),
+            Display::Ssd1320(d) => devices.push(d.clone()),
+        }
+        devices.extend(touch.iter().map(|d| d.clone() as _));
+        devices.extend(gestures.iter().map(|d| d.clone() as _));
+        devices.push(buzzer.clone());
+        devices.extend(indicators.iter().map(|d| d.clone() as _));
+
+        mcu.start_at_vector_table(p.vectors);
+        Ok(ProductBoard {
+            product: p,
+            mcu,
+            elf,
+            host: MiioHost::new(),
+            sht3x,
+            sht4x,
+            gas,
+            ee,
+            rfid,
+            touch,
+            gestures,
+            oled,
+            fan,
+            pms,
+            guard,
+            lid,
+            keys,
+            buzzer,
+            indicators,
+            devices,
+            reset_log: Vec::new(),
+            serial: Default::default(),
+            trace: Trace::new(),
+            next_pump_ms: opts.host_step_ms,
+            opts,
+            host_rx: Vec::new(),
+        })
+    }
+
+    pub fn now_ms(&self) -> u64 {
+        self.mcu.ns() / 1_000_000
+    }
+    /// Virtual time now (ps).
+    pub fn now_ps(&self) -> u64 {
+        self.mcu.sys.p.f4.ps(self.mcu.now())
+    }
+
+    /// Open (true) or close the filter door.
+    pub fn set_guard(&mut self, open: bool) {
+        self.guard.borrow_mut().set_at(self.now_ps(), open);
+    }
+    /// Open (true) or close the upper lid (4 and 4 Pro).
+    pub fn set_lid(&mut self, open: bool) {
+        self.lid.as_ref().expect("a board with a lid contact").borrow_mut().set_at(self.now_ps(), open);
+    }
+    /// Press (true) or release key `id` (not on the Elite: `set_touch`).
+    pub fn set_key(&mut self, id: usize, pressed: bool) {
+        self.keys[id].borrow_mut().set_at(self.now_ps(), pressed);
+    }
+    /// The touched keys of the Elite, a bit each.
+    pub fn set_touch(&mut self, keys: u8) {
+        self.touch.as_ref().expect("a board with touch keys").borrow_mut().set_at(self.now_ps(), keys);
+    }
+    /// A gesture packet of the Smartmi's sensor.
+    pub fn gesture(&mut self, packet: &[u8]) {
+        self.gestures.as_ref().expect("a board with a gesture sensor").borrow_mut().send(self.now_ps(), packet);
+    }
+    /// One particle frame now, whatever the sensor's own schedule.
+    pub fn send_particles(&mut self) {
+        let t = self.now_ps();
+        let mut s = self.pms.borrow_mut();
+        let f = s.frame();
+        s.send(t, &f);
+    }
+
+    fn reset(&mut self, flags: u32, why: &'static str) {
+        let boot = (self.opts.after_reset == AfterReset::Boot).then_some(self.product.vectors);
+        self.mcu.system_reset(flags, boot);
+        self.reset_log.push((self.mcu.ns(), why));
+    }
+    /// A reset from the NRST pin.
+    pub fn pin_reset(&mut self) {
+        self.reset(CSR_PINRSTF, "NRST");
+    }
+
+    /// Run `ms` of virtual time with the host answering every step.
+    pub fn run_ms(&mut self, ms: u64) -> Stop {
+        let target_ns = self.mcu.ns() + ms * 1_000_000;
+        let step = self.opts.host_step_ms;
+        let link = self.product.miio;
+        let link_base = self.product.uart_base(link);
+        let stop = loop {
+            // The clock tree can change while running: aim at the target
+            // time under the current clocks and go again until reached.
+            let until = self.mcu.cycle_at_ns(target_ns);
+            let mut hook = |sys: &System, now: u64| -> Result<Option<u64>, ()> {
+                deliver(sys, link, &self.devices, &mut self.serial, &mut self.trace, &mut self.host_rx);
+                let hub = &sys.p.f4;
+                let now_ps = hub.ps(now);
+                let ms_now = now_ps / 1_000_000_000;
+                let io = Io::new(sys);
+                let mut wish: Option<u64> = None;
+                for d in &self.devices {
+                    let mut d = d.borrow_mut();
+                    if d.next_ps().is_some_and(|t| t <= now_ps) {
+                        d.act(&io, now_ps);
+                    }
+                    if let Some(t) = d.next_ps() {
+                        wish = Some(wish.map_or(t, |w| w.min(t)));
+                    }
+                }
+                if step != 0 {
+                    if ms_now >= self.next_pump_ms {
+                        let reply = self.host.pump(ms_now, &std::mem::take(&mut self.host_rx));
+                        if !reply.is_empty() {
+                            hub.uart_rx.borrow_mut()[link].extend(reply);
+                            sys.p.rx_byte(sys, link_base, 0);
+                        }
+                        self.next_pump_ms = ms_now - ms_now % step + step;
+                    }
+                    let t = self.next_pump_ms * 1_000_000_000;
+                    wish = Some(wish.map_or(t, |w| w.min(t)));
+                }
+                Ok(wish.map(|t| hub.clocks.borrow().cycle_at_ps(u128::from(t)).max(now + 1)))
+            };
+            let st = self.mcu.run_until(until, &mut hook);
+            if let Stop::ResetRequest(why) = st {
+                // An internal reset also drives NRST low.
+                let cause = if why == "IWDG" { CSR_IWDGRSTF } else { CSR_SFTRSTF };
+                self.reset(cause | CSR_PINRSTF, why);
+                continue;
+            }
+            if st != Stop::Reached || self.mcu.ns() >= target_ns {
+                break st;
+            }
+        };
+        let sys = self.mcu.sys.clone();
+        deliver(&sys, link, &self.devices, &mut self.serial, &mut self.trace, &mut self.host_rx);
+        stop
+    }
+
+    /// Name an address from the firmware's symbols.
+    pub fn describe(&self, addr: u32) -> String {
+        match self.elf.symbolize(addr) {
+            Some((n, off)) => format!("{addr:#010x} <{n}+{off:#x}>"),
+            None => format!("{addr:#010x}"),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashSet;
+
+    #[test]
+    fn no_pin_has_two_uses() {
+        for p in PRODUCTS {
+            let mut pins = vec![(B, 12), (B, 13), (B, 15), p.oled_dc, p.oled_reset, p.reader_reset, p.fan_clock, p.fan_fg, p.guard, p.particle_control, p.buzzer];
+            pins.extend(p.lid.iter().chain(&p.touch).chain(p.indicators));
+            pins.extend(p.keys.iter().map(|k| k.0));
+            let n = pins.len();
+            assert_eq!(pins.into_iter().collect::<HashSet<_>>().len(), n, "{}", p.id);
+        }
+    }
+
+    #[test]
+    fn the_timer_pins_exist_on_the_chip() {
+        for p in PRODUCTS {
+            for pin in p.indicators.iter().chain([&p.fan_clock, &p.buzzer]) {
+                assert!(p.chip.timer_pins.iter().any(|t| (t.port, t.pin) == *pin), "{} {pin:?}", p.id);
+            }
+        }
+    }
+
+    #[test]
+    fn a_transfer_is_unwrapped_only_with_good_checksums() {
+        // Header layout.
+        let program = [7u8; 24];
+        let mut f = crc(&program).to_le_bytes().to_vec();
+        f.extend(24u32.to_le_bytes());
+        f.extend(program);
+        f.extend(crc(&f).to_le_bytes());
+        assert_eq!(MEB1.payload(&f).unwrap(), program);
+        f[10] ^= 1;
+        assert!(MEB1.payload(&f).is_err());
+        // Padded layout: XOR of an even number of equal bytes is 0.
+        let mut f = vec![0xFF; 227_324];
+        f.extend([(227_324u32 * 0xFF) as u8, 0]);
+        f.extend(crc(&f).to_le_bytes());
+        assert_eq!(MB5.payload(&f).unwrap().len(), 227_324);
+        assert!(ZA1.payload(&f).is_err());
+    }
+
+    #[test]
+    fn the_checksum_is_the_plain_reflected_one() {
+        // CRC-32 without initial value and final inversion of one byte is
+        // its table entry.
+        assert_eq!(crc(&[0x01]), 0x7707_3096);
+    }
+}
