@@ -1,0 +1,101 @@
+# The boards of the other purifiers
+
+`cortexsim_purifier::product` holds the Elite (`meb1`), 4 (`mb5`), 4 Pro
+(`vb4`) and Smartmi (`za1`): one `Product` table each, and one `ProductBoard`
+that wires the device models and runs. The 3H has its own board
+(`board.rs`).
+
+**Nobody traced these boards.** The wiring is what the firmware repository's
+pin maps (`docs/PINMAP_*.md` there) read out of the stock images. That
+firmware is itself a simulator build for these four: it was never run on a
+unit. A passing test says that the firmware and these models agree.
+
+## What is on them
+
+UARTs, I2C and SPI by their STM32 numbers, as in the pin maps: USART1, I2C1
+and TIM2 are USART0, I2C0 and TIMER1 of the GD32.
+
+| | Elite | 4 | 4 Pro | Smartmi |
+|---|---|---|---|---|
+| Chip | STM32F412RE | GD32F303RC | GD32F303RC | GD32F303RE |
+| Clock of the firmware | 72 MHz | 72 MHz, 16 MHz crystal | 72 MHz | 120 MHz |
+| Program at | 0x08008000 | 0x08008000 | 0x08008000 | 0x08002000 |
+| MIIO link | USART1 | USART1 | UART4 | USART2 |
+| Particle sensor, 9600 Bd | USART2 | UART4 | USART2 | UART4 |
+| EEPROM 0x50, tag reader 0x28 | I2C1 | I2C1 | I2C2 | I2C1 |
+| Climate 0x44 | SHT4x, I2C3 | SHT4x, I2C1 | SHT4x, I2C2 | SHT3x, I2C2 |
+| Gas 0x58 | - | - | - | SGP30 type, I2C2 |
+| Keys | touch controller 0x15 on I2C3, line PA10 | PB10, PB11, PC12 low | PB7, PB6, PB0 low | PC7 high, PC15 low; gestures on USART1 |
+| Display on SPI2 | SSD1327 | SSD1327 | SSD1327 | SSD1320, by DMA1 channel 5 |
+| Fan clock, tach | PB5, PB4 | PA1, PA0 | PB8, PB9 | PA1, PA0 |
+| Guard, lid (high: open) | PA5, - | PB4, PD2 | PC4, PA5 | PB4, - |
+
+## Use
+
+```rust
+let mut b = ProductBoard::new(&product::VB4, &elf, ProductOptions::default())?;
+b.run_ms(3000);
+b.host.queue.push_back("down set_properties 2 1 true".into());
+b.set_guard(true);
+```
+
+`from_transfer` takes the packed file instead, checks its length and
+checksums, and places the program where the boot loader would.
+`ProductOptions` chooses the EEPROM contents, the reader (absent, empty, with
+a tag), the particle sensor's period and what follows a reset. From the
+command line: `cortexsim-run --board vb4 <elf or transfer file>`.
+
+## What is inferred
+
+- **The Smartmi's chip.** The marking and the SRAM size are not known. A
+  GD32F303 is inferred from the 120 MHz clock. The RE is assumed because the
+  firmware builds for an STM32F103RE, which has the same memory sizes. No test
+  here shows that a smaller part would not do.
+- **All pins, buses and polarities** (see above), and that nothing else hangs
+  on these buses.
+- **The fan.** Tach rate equal to the clock and 15 pulses a turn follow from
+  the speed formulas of the stock images. Start delay, inertia and coasting
+  are the placeholders of the 3H profile. The fan has no brake line here.
+- **The particle sensor** sends 32-byte frames with the header byte 0x44. The
+  meaning of the words after PM10 (an index, a flag) is what the firmware
+  makes of them. Its control line does nothing by default, because the
+  firmware holds it low and still expects frames; `pms_control` makes low
+  mean sleep, for images that raise it.
+- **The climate sensor** of the first three answers SHT4x commands. The part
+  is not identified.
+- **The gas sensor** answers SGP30 commands. Its run times are recalled from
+  the datasheet, except 1 ms for the feature set, which is short enough for a
+  stock image that reads it after 2 ms. The raw values are those of the
+  firmware's Renode model, not of a sensor in air.
+- **The touch controller** of the Elite has one register here (0x22, a bit per
+  key) and holds its line low while a key is touched.
+- **The gesture sensor** only sends what a test gives it.
+- **The EEPROM** starts erased; the 4 and 4 Pro get the family's marker text at
+  0x20.
+- **The boot loader** is a made-up vector table at the start of the flash. A
+  null pointer reads it through the boot alias.
+- The complementary outputs of TIMER0 and TIMER7 are reported and not
+  modelled. A stock image enables one on PB15, which is also the display's data
+  line; the model gives the pin to the display.
+
+## Tests
+
+`crates/purifier/tests/products.rs` ports the three scenarios of
+`sim/renode/tests/products.robot`, for the four boards, from the ELF and from
+the packed file (24 tests). It adds a 15 s run per board with every device at
+its own pace, and the top Favorite level with and without a filter tag.
+
+`crates/purifier/tests/stock_products.rs` runs the vendor's own programs when
+`PEMU_MEB1_STOCK` and so on name them. They are private and not part of this
+repository. All four start, announce themselves, poll the link, take a
+power-on, clock the fan and report the particle value, for 28 s without a
+reset. The test accepts a short list of accesses that the chips ignore, such
+as stores to locked flash or to a block without a clock. The host answers
+`mac` and, for the Smartmi, `country_code` there: without the first, the 4 and
+4 Pro keep asking and refuse a request that crosses the question.
+
+These images run an RTOS with threads on the process stack, which none of the
+Rust images do. They showed a fault of the core: when an interrupt preempted
+another handler, the main stack pointer was not restored on the return to such
+a thread, and the main stack lost a frame each time. Fixed, with the unit test
+`a_nested_return_leaves_the_msp_of_a_psp_thread_balanced`.

@@ -10,23 +10,34 @@ RobotSim's core (MIT, see NOTICE).
 | Chip | Core | Used in | Document |
 |---|---|---|---|
 | STM32F103 | M3 | Roborock S50 (RobotSim) | [differences from RobotSim's own core](docs/ROBOTSIM_MIGRATION.md#what-is-different-on-the-f103) |
-| STM32F412RE | M4F | Air Purifier 3H | [STM32F412](docs/chips/STM32F412.md) |
-| GD32F303RC | M4F | Air Purifier 4 Pro | [GD32F303RC](docs/chips/GD32F303RC.md) |
+| STM32F412RE | M4F | Air Purifier 3H, Elite | [STM32F412](docs/chips/STM32F412.md) |
+| GD32F303RC, GD32F303RE | M4F | Air Purifier 4, 4 Pro (RC), Smartmi (RE) | [GD32F303RC](docs/chips/GD32F303RC.md) |
 | STM32F030C8 | M0 | Air Purifier 3C | [STM32F030C8](docs/chips/STM32F030C8.md) |
 | RTL8762CMF | M4F | SwitchBot robots (Bluetooth) | [RTL8762C](docs/chips/RTL8762C.md), [in a board simulator](docs/chips/RTL8762C_INTEGRATION.md) |
 
 **No chip model was checked on silicon.** The models follow documents, and
-the tests compare them with those documents. The only board is AC-M6-B01, the
-Air Purifier 3H. The other chips have their models and tests, but no board
-with sensors, display or fan yet.
+the tests compare them with those documents.
+
+## Boards
+
+| Board | Chip | Firmware tests | Document |
+|---|---|---|---|
+| Air Purifier 3H (AC-M6-B01) | STM32F412RE | every Renode suite of the firmware, and more | [comparison](docs/RENODE_COMPARISON.md) |
+| Air Purifier Elite (`meb1`) | STM32F412RE | `products.robot`, 3 scenarios, and one more | [boards](docs/BOARDS.md) |
+| Air Purifier 4 (`mb5`) | GD32F303RC | the same | [boards](docs/BOARDS.md) |
+| Air Purifier 4 Pro (`vb4`) | GD32F303RC | the same | [boards](docs/BOARDS.md) |
+| Smartmi Air Purifier (`za1`) | GD32F303RE, assumed | the same | [boards](docs/BOARDS.md) |
+
+The Air Purifier 3C (STM32F030C8) and the RTL8762CMF have a chip model but no
+board.
 
 ## Layout
 
 | Path | What |
 |---|---|
 | `crates/core` (`cortexsim-core`) | Thumb-2 interpreter (M0, M3, M4F), FPv4-SP, DSP, NVIC, SCB, SysTick; chip descriptions (`chip/`) and their peripheral models; the `Mcu` API (`mcu.rs`) with an event scheduler and idle fast-forward |
-| `crates/purifier` (`cortexsim-purifier`) | the AC-M6-B01 board: fan, SHT3x, EEPROM, touch, SSD1327, laser PM sensor, filter RFID, buzzer and LEDs, and the MIIO host on the other end of the serial line |
-| `crates/runner` | `cortexsim-run` (a 3H firmware image), `cortexsim-rtl8762c` (an RTL8762C application, with a report of where it stopped) |
+| `crates/purifier` (`cortexsim-purifier`) | the 3H board (`board.rs`), the other four (`product.rs`) and their devices: fan, SHT3x, SHT4x, gas sensor, EEPROM, touch keys, SSD1327, SSD1320, laser PM sensor, filter RFID, buzzer and LEDs, and the MIIO host on the other end of the serial line |
+| `crates/runner` | `cortexsim-run` (a 3H firmware image, or another board with `--board`), `cortexsim-rtl8762c` (an RTL8762C application, with a report of where it stopped) |
 | `probes/` | small firmware of our own that measures a chip model |
 | `tools/diffuzz` | differential fuzzing against Unicorn |
 
@@ -35,6 +46,7 @@ with sensors, display or fan yet.
 ```
 cargo build --release -p cortexsim-run
 ./target/release/cortexsim-run path/to/app-3h --ms 60000
+./target/release/cortexsim-run --board vb4 path/to/app-purifier --ms 60000
 ```
 
 Acceptance test (firmware from your own build; nothing is vendored):
@@ -44,6 +56,10 @@ PEMU_APP3H_ELF=.../thumbv7em-none-eabihf/release/app-3h \
 PEMU_APP3H_SIM_ELF=.../sim/thumbv7em-none-eabihf/release/app-3h \
 cargo test --release --workspace
 ```
+
+The other boards take `PEMU_MEB1_ELF` and `PEMU_MEB1_TRANSFER` (the packed
+file), and the same for `MB5`, `VB4` and `ZA1`. A test whose image is not set
+is skipped and says so.
 
 Fuzzing (needs a Unicorn 2 shared library):
 
