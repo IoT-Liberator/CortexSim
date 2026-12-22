@@ -17,28 +17,32 @@ use std::path::PathBuf;
 use std::process::Command;
 use std::rc::Rc;
 
-const TARGET: &str = "thumbv7em-none-eabihf";
+const FULL: &str = "thumbv7em-none-eabihf";
+/// The part an STM32F103 shares, for Cortex-M3.
+const SHARED: &str = "thumbv7m-none-eabi";
 
-/// Build the probe; None when the target is not installed.
-fn build() -> Option<Vec<u8>> {
+/// Build the probe; None (with a message) when the target is not installed.
+fn build(target: &str) -> Option<Vec<u8>> {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
     let rustc = std::env::var("RUSTC").unwrap_or_else(|_| "rustc".into());
-    let lib = Command::new(rustc).args(["--print", "target-libdir", "--target", TARGET]).output().ok()?;
+    let lib = Command::new(rustc).args(["--print", "target-libdir", "--target", target]).output().ok()?;
     let dir = PathBuf::from(String::from_utf8_lossy(&lib.stdout).trim());
     if !lib.status.success() || !dir.is_dir() {
+        eprintln!("SKIPPED: target {target} is not installed (rustup target add {target})");
         return None;
     }
     let out = root.join("target/probes/gd32f303rc");
     let s = Command::new(env!("CARGO"))
         .current_dir(root.join("probes/gd32f303rc"))
-        .args(["build", "--release", "--offline", "-j2", "--target", TARGET])
+        .args(["build", "--release", "--offline", "-j2", "--target", target])
+        .args(if target == SHARED { &["--features", "shared"][..] } else { &[] })
         .env("CARGO_TARGET_DIR", &out)
         .env_remove("RUSTFLAGS")
         .env_remove("CARGO_ENCODED_RUSTFLAGS")
         .output()
         .expect("cargo runs");
     assert!(s.status.success(), "probe build failed:\n{}", String::from_utf8_lossy(&s.stderr));
-    Some(std::fs::read(out.join(TARGET).join("release/probe-gd32f303rc")).expect("probe ELF"))
+    Some(std::fs::read(out.join(target).join("release/probe-gd32f303rc")).expect("probe ELF"))
 }
 
 /// Load segments of a 32-bit little-endian ELF: (physical address, bytes).
@@ -96,10 +100,7 @@ fn mpeg2_crc(words: &[u32]) -> u32 {
 
 #[test]
 fn the_probe_observes_what_the_manual_says() {
-    let Some(elf) = build() else {
-        eprintln!("SKIPPED: target {TARGET} is not installed (rustup target add {TARGET})");
-        return;
-    };
+    let Some(elf) = build(FULL) else { return };
     let mut m = Mcu::new(&GD32F303RC);
     let hub = &m.sys.clone().p;
     let hub = &hub.f4;
@@ -205,5 +206,35 @@ fn the_probe_observes_what_the_manual_says() {
     assert_eq!(r(&m, 0), 0x600D_0002);
     assert_eq!(r(&m, 4 + 64), 1 << 3, "FWDGTRSTF alone (RSTFC cleared the others)");
     assert_eq!(r(&m, 58), 0x4D47, "BKP_DATA0");
+    assert_eq!(m.sys.strict_errors(), 0);
+}
+
+/// The shared build on this chip: the reference for the comparison with
+/// Renode's STM32F103 (probes/gd32f303rc/renode, docs/chips/GD32F303RC.md).
+/// It stays on the 8 MHz reset clock.
+#[test]
+fn the_shared_part_gives_the_same_results() {
+    let Some(elf) = build(SHARED) else { return };
+    let mut m = Mcu::new(&GD32F303RC);
+    m.sys.p.f4.uart_rx.borrow_mut()[1].extend(*b"ping");
+    m.sys.p.f4.spi_devs.borrow_mut()[2] = Some(Rc::new(RefCell::new(Not(Vec::new()))));
+    for (a, d) in segments(&elf) {
+        m.load(d, a);
+    }
+    m.start_at_vector_table(0x0800_0000);
+    let end = m.cycle_at_ns(200_000_000);
+    assert_eq!(m.run_until(end, &mut |_, _| Ok(None)), Stop::Reached);
+    let r = |i: u32| m.mem.read32(0x2000_0000 + 4 * i);
+    assert_eq!((r(0), r(1)), (0x600D_0002, 0));
+    let expected = [
+        (6, 0x10), (7, 0x10), (8, 0x1234), (9, 23), (10, 0xF0), (11, 1), (12, 5),
+        (13, ((0x1111 * 3 + 0x2222) * 3 + 0x3333) * 3 + 0x4444),
+        (14, mpeg2_crc(&[0x1234_5678, 0x9ABC_DEF0])),
+        (15, u32::from_be_bytes(*b"ping")), (16, 7), (17, 0x80), (18, u32::MAX),
+        (20, 0x1234_5678), (21, 0x20), (22, 0x0004_5678), (25, 0x005A_C302),
+    ];
+    for (i, want) in expected {
+        assert_eq!(r(i), want, "R[{i}]");
+    }
     assert_eq!(m.sys.strict_errors(), 0);
 }
