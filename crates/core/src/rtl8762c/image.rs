@@ -4,7 +4,9 @@
 //! VENDOR-PUBLIC: the header is 1024 bytes and starts with these fields in
 //! this order (SDK User Guide v1.1, 9.2.2). PUBLIC (one shipped firmware):
 //! the values of IC type and image ID, and a vector table right behind the
-//! header.
+//! header. FW (another firmware): the execution base names a function a
+//! little further on, which the boot code calls; so an execution base right
+//! behind the header is taken as a vector table, any other as a function.
 //!
 //! | Offset | Field |
 //! |---|---|
@@ -62,6 +64,9 @@ pub enum ImageError {
     NotInPlace,
     /// Outside the flash window or not word aligned.
     Address(u32),
+    /// Started as a function, the image needs a stack from the caller
+    /// ([`Stack::Main`]).
+    NoStack,
     /// The initial stack pointer or reset vector points nowhere sensible.
     Vectors { sp: u32, pc: u32 },
 }
@@ -138,6 +143,8 @@ impl Default for StartState {
     }
 }
 
+use super::rom::own;
+
 impl Mcu {
     /// Put an RTL8762C image with its header at flash address `at` and
     /// start it in state `st`, without any of the boot code's checks.
@@ -152,8 +159,12 @@ impl Mcu {
             return Err(ImageError::Address(at));
         }
         let table = at + HEADER_LEN;
-        if h.flags & XIP == 0 || h.exec_base != table || h.load_base != table {
+        let inside = h.exec_base >= table && u64::from(h.exec_base) < u64::from(at) + len;
+        if h.flags & XIP == 0 || !inside || h.load_base != h.exec_base {
             return Err(ImageError::NotInPlace);
+        }
+        if h.exec_base != table {
+            return self.start_as_function(data, at, st, h);
         }
         if h.payload_len < 8 {
             return Err(ImageError::Truncated);
@@ -165,8 +176,7 @@ impl Mcu {
             return Err(ImageError::Vectors { sp, pc });
         }
         self.load(&data[..len as usize], at);
-        let c = Clocks { sysclk: st.cpu_hz, hclk: st.cpu_hz, pclk1: st.i2c_hz, pclk2: st.spi_hz, tim1: st.timer_hz, tim2: st.timer_hz };
-        self.sys.p.f4.clocks.borrow_mut().set(self.now(), c);
+        self.set_clocks(st);
         self.start_at_vector_table(table);
         if let Some(v) = st.vtor {
             self.sys.p.write(&self.sys, 0xE000_ED08, 4, v);
@@ -186,6 +196,27 @@ impl Mcu {
             }
         }
         debug_assert_eq!(self.mem.read32(table), sp);
+        Ok(h)
+    }
+
+    fn set_clocks(&mut self, st: &StartState) {
+        let c = Clocks { sysclk: st.cpu_hz, hclk: st.cpu_hz, pclk1: st.i2c_hz, pclk2: st.spi_hz, tim1: st.timer_hz, tim2: st.timer_hz };
+        self.sys.p.f4.clocks.borrow_mut().set(self.now(), c);
+    }
+
+    /// The header names a function, not a vector table: call it on the
+    /// caller's stack. It returns to the boot code ([`own::BOOT`]), which
+    /// [`super::os`] stands in for.
+    fn start_as_function(&mut self, data: &[u8], at: u32, st: &StartState, h: Header) -> Result<Header, ImageError> {
+        let Stack::Main(sp) = st.stack else { return Err(ImageError::NoStack) };
+        self.load(&data[..(h.payload_len + HEADER_LEN) as usize], at);
+        self.set_clocks(st);
+        self.cpu.reset(&self.sys, sp, h.exec_base);
+        self.cpu.regs.r[14] = own::BOOT | 1;
+        self.cpu.deliver_irqs = true;
+        if let Some(v) = st.vtor {
+            self.sys.p.write(&self.sys, 0xE000_ED08, 4, v);
+        }
         Ok(h)
     }
 }

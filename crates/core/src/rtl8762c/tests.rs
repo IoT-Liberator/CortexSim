@@ -231,7 +231,7 @@ const CALLER: &[u16] = &[
 #[test]
 fn a_call_into_the_rom_stops_with_caller_and_arguments() {
     let mut m = started(CALLER, &[]);
-    let want = RomStop { execute: true, addr: FAKE_ROM_FN, name: None, pc: FAKE_ROM_FN, lr: (CODE + 18) | 1, r: [0x11, 0x22, 0x33, 0x44] };
+    let want = RomStop { execute: true, addr: FAKE_ROM_FN, name: None, pc: FAKE_ROM_FN, lr: (CODE + 18) | 1, r: [0x11, 0x22, 0x33, 0x44], why: None };
     assert_eq!(run(&mut m, 100), Stop::Rom(want.clone()));
     assert_eq!(run(&mut m, 100), Stop::Rom(want), "it cannot be run past");
     assert_eq!(m.sys.strict.errors.borrow()[0].addr, FAKE_ROM_FN);
@@ -293,7 +293,7 @@ fn data_reads_from_the_rom_stop() {
 
 #[test]
 fn rom_tables_with_mistakes_are_refused() {
-    for bad in ["12340 a", "0x12340", "0x12340 a b", "0x60000 a", "0x100 a\n0x101 b", "0x100 a\n0x200 a", "0xZZ a"] {
+    for bad in ["12340 a", "0x12340", "0x5FFE0 a", "0x100 a\n0x101 b", "0x100 a\n0x200 a", "0xZZ a"] {
         assert!(RomTable::parse(bad, 0x6_0000).is_err(), "{bad}");
     }
 }
@@ -930,4 +930,175 @@ fn the_described_variant_is_the_cmf() {
     assert_eq!((c.flash_size, size("FLASH_UNCACHED")), (512 << 10, 512 << 10));
     assert_eq!((c.ram_size, size("BUFFER_RAM"), size("CACHE_RAM")), (112 << 10, 32 << 10, 16 << 10));
     assert_eq!(c.ram_size + size("BUFFER_RAM") + size("CACHE_RAM"), 160 << 10);
+}
+
+// ---- UART0 and the gates ------------------------------------------------------
+
+const UART: u32 = 0x4001_2000;
+const GATES: u32 = 0x4000_0200;
+
+/// Clocked, 115183 Bd, receive threshold 8.
+fn uart_ready(m: &Mcu) {
+    w(m, GATES + 0x18, 1);
+    w(m, GATES + 0x34, 3);
+    w(m, UART + 0x0C, 0x80);
+    w(m, UART, 20);
+    w(m, UART + 4, 0);
+    w(m, UART + 0x20, 0xC0);
+    w(m, UART + 0x1C, 0x252 << 16);
+    w(m, UART + 0x0C, 1);
+    w(m, UART + 0x08, 0x801);
+}
+fn send(m: &Mcu, d: &[u8]) {
+    m.sys.p.f4.rtl.uart.borrow_mut().to_chip.extend(d.iter().map(|b| (m.now(), *b)));
+    m.sys.request_resched();
+}
+/// 200 input clocks a bit time times 17 + 4 / 11, for ten bits.
+const FRAME: u64 = 3473;
+
+#[test]
+fn uart0_needs_its_gates() {
+    let m = chip();
+    refused(&m, UART + 0x0C, 1);
+    w(&m, GATES + 0x18, 1);
+    refused(&m, UART + 0x0C, 1);
+    w(&m, GATES + 0x34, 3);
+    w(&m, UART + 0x0C, 1);
+    assert_eq!((errors(&m), r(&m, UART + 0x0C)), (vec![], 1));
+    for a in [GATES, GATES + 0x24, GATES + 0x100, 0x4000_6000, 0x4000_6010] {
+        refused(&m, a, 1);
+    }
+    for a in [GATES + 0x0C, GATES + 0x10, GATES + 0x148, 0x4000_600C, 0x4000_6024] {
+        w(&m, a, 0x55);
+        assert_eq!(r(&m, a), 0x55);
+    }
+    assert_eq!(errors(&m), []);
+}
+
+#[test]
+fn uart0_sends_at_the_rate_its_registers_give() {
+    let mut m = chip();
+    uart_ready(&m);
+    assert_eq!(m.sys.p.f4.rtl.uart.borrow().baud, 115_183);
+    let t0 = m.now();
+    for b in 0..16 {
+        w(&m, UART + 0x24, b);
+    }
+    assert_eq!(r(&m, UART + 0x14), 0, "busy");
+    assert_eq!(errors(&m), []);
+    w(&m, UART + 0x24, 0);
+    assert_eq!(errors(&m), [UART + 0x24], "a seventeenth byte");
+    go(&mut m, 16 * FRAME - 1);
+    assert_eq!(r(&m, UART + 0x14), 0);
+    go(&mut m, 1);
+    assert_eq!(r(&m, UART + 0x14), 0x60);
+    let line = m.sys.p.f4.rtl.uart.borrow();
+    let seen: Vec<_> = line.from_chip.iter().map(|b| ((b.start - t0) / FRAME, (b.end - t0) / FRAME, b.byte)).collect();
+    assert_eq!(seen, (0..16).map(|i| (i, i + 1, i as u8)).collect::<Vec<_>>());
+}
+
+#[test]
+fn uart0_receives_with_threshold_time_out_and_overrun() {
+    let mut m = chip();
+    uart_ready(&m);
+    w(&m, UART + 4, 5);
+    let id = |m: &Mcu| (r(m, UART + 8), pending(m, 12));
+    send(&m, &[1; 8]);
+    go(&mut m, 8 * FRAME - 1);
+    assert_eq!(id(&m), (1, false));
+    go(&mut m, 1);
+    assert_eq!((id(&m), r(&m, UART + 0x14) & 1), ((4, true), 1));
+    for _ in 0..5 {
+        assert_eq!(r(&m, UART + 0x24), 1);
+    }
+    assert_eq!(id(&m), (1, false));
+    // Three left: after four frame times without anything, a time-out.
+    go(&mut m, 4 * FRAME - 2); // 13890.9 clocks in all
+    assert_eq!(id(&m), (1, false));
+    go(&mut m, 2);
+    assert_eq!(id(&m), (0xC, true));
+    for _ in 0..3 {
+        r(&m, UART + 0x24);
+    }
+    assert_eq!((id(&m), errors(&m)), ((1, false), vec![]));
+    r(&m, UART + 0x24);
+    assert_eq!(errors(&m), [UART + 0x24], "nothing to read");
+    send(&m, &[2; 17]);
+    go(&mut m, 17 * FRAME);
+    assert_eq!(id(&m), (6, true));
+    assert_eq!((r(&m, UART + 0x14) & 2, r(&m, UART + 0x14) & 2), (2, 0), "told once");
+    assert_eq!(m.sys.p.f4.rtl.uart.borrow().overruns, 1);
+    w(&m, UART + 8, 0x803);
+    assert_eq!((r(&m, UART + 0x14) & 1, id(&m)), (0, (1, false)), "FIFO reset");
+}
+
+#[test]
+fn uart0_notices_a_quiet_line_once() {
+    let mut m = chip();
+    uart_ready(&m);
+    w(&m, UART + 0x40, 1 << 31 | 1);
+    go(&mut m, 10 * FRAME);
+    assert_eq!((r(&m, UART + 0x44), pending(&m, 12)), (0, false), "nothing came yet");
+    send(&m, &[1, 2]);
+    go(&mut m, 4 * FRAME - 1);
+    assert_eq!(r(&m, UART + 0x44), 0);
+    go(&mut m, 1);
+    assert_eq!((r(&m, UART + 0x44), pending(&m, 12)), (1, true));
+    w(&m, UART + 0x20, 0xC8);
+    w(&m, UART + 0x20, 0xC0);
+    assert_eq!((r(&m, UART + 0x44), pending(&m, 12)), (0, false));
+    go(&mut m, 10 * FRAME);
+    assert_eq!(r(&m, UART + 0x44), 0);
+    send(&m, &[3]);
+    go(&mut m, 3 * FRAME);
+    w(&m, UART + 0x40, 1);
+    assert_eq!((r(&m, UART + 0x44), pending(&m, 12)), (1, false), "not enabled");
+    w(&m, UART + 0x48, 1);
+    assert_eq!((r(&m, UART + 0x44), errors(&m)), (0, vec![]));
+}
+
+#[test]
+fn uart0_refuses_what_is_not_known() {
+    let m = chip();
+    uart_ready(&m);
+    // Transmit interrupt, other formats, modem bits, test and DMA bits.
+    for (o, v) in [(4, 2), (0x0C, 3), (0x0C, 0x40), (0x10, 1), (0x18, 0), (0x1C, 1), (0x20, 0x100), (0x28, 1), (0x2C, 0), (0x40, 0x10), (0x44, 0), (0x48, 2)] {
+        refused(&m, UART + o, v);
+    }
+    for o in [0, 0x18, 0x2C, 0x4C] {
+        r(&m, UART + o);
+        assert_eq!(errors(&m), [UART + o]);
+    }
+    w(&m, UART + 0x0C, 0x81);
+    refused(&m, UART + 0x24, 1);
+}
+
+#[test]
+fn dma_learns_a_handshake_number_only_when_told_and_only_once() {
+    let mut m = chip();
+    uart_ready(&m);
+    w(&m, UART + 0x28, 1 << 2 | 1 << 8);
+    let c = GDMA + 4 * 0x58;
+    let arm = |m: &Mcu, number: u32| {
+        w(m, c, UART + 0x24);
+        w(m, c + 8, RAM + 0x5000);
+        w(m, c + 0x18, 1 | 2 << 9 | 2 << 20);
+        w(m, c + 0x1C, 4);
+        w(m, c + 0x40, 0);
+        w(m, c + 0x44, number << 7);
+        w(m, GDMA + 0x398, 1);
+        w(m, GDMA + 0x3A0, 0x1010);
+    };
+    arm(&m, 7);
+    assert_eq!(errors(&m), [GDMA + 0x3A0]);
+    let rtl = &m.sys.clone().p.f4.rtl;
+    rtl.learn_handshakes.set(true);
+    arm(&m, 7);
+    assert_eq!((errors(&m), rtl.handshakes.borrow().clone()), (vec![], vec![(7, Req::Uart0Rx)]));
+    send(&m, &[0xA1, 0xA2, 0xA3]);
+    go(&mut m, 4 * FRAME);
+    assert_eq!(r(&m, c + 0x40) & 7, 0, "at work");
+    w(&m, c + 0x40, 1 << 8);
+    assert_eq!((r(&m, c + 0x40) & 7, r(&m, c + 0x1C) & 0xFFF), (7, 3), "suspended after three");
+    assert_eq!(m.mem.read32(RAM + 0x5000), 0x00A3_A2A1);
 }

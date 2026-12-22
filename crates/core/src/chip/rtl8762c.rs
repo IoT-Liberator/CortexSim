@@ -11,6 +11,8 @@
 //! - SIBLING: true of the RTL8752H, unconfirmed here.
 //! - USER: the project owner; the variant from a package marking, the sizes
 //!   as stated.
+//! - FW: seen in how one application of this chip uses it, reported as facts
+//!   by a separate reading side; no code of it was seen or used here.
 //! - UNKNOWN: nobody public says; the emulator stops instead of guessing.
 //!
 //! New code of this repository. No Realtek SDK, header or firmware was used.
@@ -50,7 +52,12 @@ static PERIPHS: &[PeriphDesc] = &[
     r("SPI1", Kind::Spi { index: 1 }, 0x4001_3400, 0x100, &[15]), // SIBLING
     r("I2C0", Kind::I2c { index: 0 }, 0x4001_5000, 0x100, &[16]), // SIBLING
     r("I2C1", Kind::I2c { index: 1 }, 0x4001_5400, 0x100, &[17]), // SIBLING
-    // SIBLING. Six channels: VENDOR-PUBLIC (UG 7.2).
+    // FW: UART0 with its line, gates, settings, seed word.
+    r("UART0", Kind::Uart, 0x4001_2000, 0x100, &[12]),
+    r("GATES", Kind::Gates, 0x4000_0200, 0x200, &[]),
+    r("SETTINGS", Kind::Settings, 0x4000_6000, 0x100, &[]),
+    r("SEED", Kind::SeedWord, 0x4005_817C, 4, &[]),
+    // FW. Six channels: VENDOR-PUBLIC (UG 7.2).
     r("GDMA", Kind::Gdma, 0x4002_7000, 0x400, &[20, 21, 22, 23, 24, 25]),
 ];
 
@@ -81,7 +88,7 @@ pub static RTL8762CMF: ChipDesc = ChipDesc {
     cpuid: 0x410F_C241,
     ccr_reset: 0x200,
     reset_clocks: Clocks { sysclk: MAX_HZ, hclk: MAX_HZ, pclk1: MAX_HZ, pclk2: MAX_HZ, tim1: MAX_HZ, tim2: MAX_HZ },
-    // Clock gates are UNKNOWN: every block works without being enabled.
+    // UART0 checks its own gate (`rtl8762c::sysctl`).
     gates: &[],
     exti_vectors: &[],
     periphs: PERIPHS,
