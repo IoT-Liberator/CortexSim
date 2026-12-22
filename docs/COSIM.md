@@ -115,7 +115,7 @@ trap stays armed.
 **set** and **get** are the board's: `open` lists the names `set` takes. On
 the 3H: `door_open`, `button`, `touch`, `fan_stalled` (0 or 1), `pm1`, `pm25`,
 `pm10`, `pm_period_ms` (0: off), `temperature_deci_c`, `humidity_permille`.
-The boards `meb1`, `mb5`, `vb4` and `za1` ([BOARDS.md](BOARDS.md)) have
+The boards `meb1`, `mb5`, `mb5a`, `vb4` and `za1` ([BOARDS.md](BOARDS.md)) have
 `door_open` and the sensor values too, with `pm_index` and `pm_flag` for the
 fourth and the last word of the frame; the 4 and 4 Pro `lid_open`; `key_0` to
 `key_2` (`key_1` on the Smartmi), or the bits of `touch_keys` on the Elite.

@@ -1,11 +1,12 @@
-//! The boards of the other four purifiers: Elite (meb1), 4 (mb5), 4 Pro
+//! The boards of the other purifiers: Elite (meb1), 4 (mb5 and mb5a), 4 Pro
 //! (vb4) and Smartmi (za1). One [`Product`] table each says which chip,
 //! pins and buses it has; [`ProductBoard`] wires the device models to them
 //! and runs, as [`crate::board::Board`] does for the 3H.
 //!
 //! The wiring is what the firmware repository's pin maps read out of the
-//! stock images (docs/PINMAP_MEB1.md, MB5, VB4, ZA1 there): none of it was
-//! traced on a board. docs/BOARDS.md lists what is inferred.
+//! stock images (docs/PINMAP_MEB1.md, MB5, VB4, ZA1 there), and for the mb5a
+//! what its stock image does on this board: none of it was traced on a board.
+//! docs/BOARDS.md lists what is inferred.
 //!
 //! Peripheral names are the STM32 ones the pin maps use: USART1, I2C1 and
 //! TIM2 are USART0, I2C0 and TIMER1 of the GD32.
@@ -53,6 +54,10 @@ pub enum Panel {
 pub enum Transfer {
     /// CRC of the program and its length, the program, CRC of all.
     Header,
+    /// The same with everything ahead of the last CRC written to the flash:
+    /// the length counts the 8 header bytes too, and zeros fill the gap up
+    /// to the vectors.
+    Slot,
     /// The program padded to this many bytes, a byte sum and a byte XOR of
     /// it, CRC of all.
     Padded(usize),
@@ -60,10 +65,12 @@ pub enum Transfer {
 
 #[derive(Debug)]
 pub struct Product {
-    /// Model suffix: `meb1`, `mb5`, `vb4`, `za1`.
+    /// Model suffix: `meb1`, `mb5` and so on.
     pub id: &'static str,
     pub name: &'static str,
     pub chip: &'static ChipDesc,
+    /// Where the program of a transfer file goes.
+    pub load: u32,
     /// The application's vector table.
     pub vectors: u32,
     pub transfer: Transfer,
@@ -106,6 +113,7 @@ pub static MEB1: Product = Product {
     id: "meb1",
     name: "Air Purifier Elite",
     chip: &STM32F412RE,
+    load: 0x0800_8000,
     vectors: 0x0800_8000,
     transfer: Transfer::Header,
     hse_hz: 0,
@@ -137,6 +145,7 @@ pub static MB5: Product = Product {
     id: "mb5",
     name: "Air Purifier 4",
     chip: &GD32F303RC,
+    load: 0x0800_8000,
     vectors: 0x0800_8000,
     transfer: Transfer::Padded(227_324),
     hse_hz: 16_000_000,
@@ -163,10 +172,44 @@ pub static MB5: Product = Product {
     eeprom_marker: FAMILY_4,
 };
 
+/// The other controller board of the 4: the chip and flash layout of the 3H
+/// with the pins of the `mb5`, but for the particle sensor and one key.
+pub static MB5A: Product = Product {
+    id: "mb5a",
+    name: "Air Purifier 4 (mb5a)",
+    chip: &STM32F412RE,
+    load: 0x0800_C000,
+    vectors: 0x0800_C200,
+    transfer: Transfer::Slot,
+    hse_hz: 16_000_000,
+    miio: 1,
+    particles: 3,
+    gestures: None,
+    storage: 1,
+    climate_bus: 1,
+    climate: Climate::Sht4x,
+    gas: false,
+    touch: None,
+    panel: Panel::Ssd1327,
+    oled_dc: (B, 14),
+    oled_reset: (C, 6),
+    reader_reset: (B, 8),
+    fan_clock: (A, 1),
+    fan_fg: (A, 0),
+    guard: (B, 4),
+    lid: Some((D, 2)),
+    keys: &[((B, 10), false), ((C, 9), false), ((C, 12), false)],
+    particle_control: (A, 15),
+    buzzer: (C, 8),
+    indicators: &[(A, 6), (A, 7), (B, 0)],
+    eeprom_marker: FAMILY_4,
+};
+
 pub static VB4: Product = Product {
     id: "vb4",
     name: "Air Purifier 4 Pro",
     chip: &GD32F303RC,
+    load: 0x0800_8000,
     vectors: 0x0800_8000,
     transfer: Transfer::Padded(227_324),
     hse_hz: 0,
@@ -197,6 +240,7 @@ pub static ZA1: Product = Product {
     id: "za1",
     name: "Smartmi Air Purifier",
     chip: &GD32F303RE,
+    load: 0x0800_2000,
     vectors: 0x0800_2000,
     transfer: Transfer::Padded(236_689),
     hse_hz: 0,
@@ -223,7 +267,7 @@ pub static ZA1: Product = Product {
     eeprom_marker: None,
 };
 
-pub static PRODUCTS: [&Product; 4] = [&MEB1, &MB5, &VB4, &ZA1];
+pub static PRODUCTS: [&Product; 5] = [&MEB1, &MB5, &MB5A, &VB4, &ZA1];
 
 /// CRC-32 with the reflected polynomial 0xEDB88320, initial value 0 and no
 /// final inversion.
@@ -251,6 +295,7 @@ impl Product {
                 let p = &file[8..end];
                 (word(file, 4) as usize == p.len() && word(file, 0) == crc(p)).then_some(p)
             }
+            Transfer::Slot => (word(file, 4) as usize == end && word(file, 0) == crc(&file[8..end])).then_some(&file[..end]),
             Transfer::Padded(n) => file.get(..n).filter(|p| {
                 let (sum, xor) = p.iter().fold((0u8, 0u8), |(s, x), &b| (s.wrapping_add(b), x ^ b));
                 end == n + 2 && file[n..end] == [sum, xor]
@@ -405,9 +450,9 @@ impl ProductBoard {
         Self::build(product, Elf::parse(elf_bytes)?, product.vectors, opts)
     }
 
-    /// The bare program, placed at the application's address. No symbols.
+    /// The bare program, placed where the loader puts it. No symbols.
     pub fn from_payload(product: &'static Product, program: &[u8], opts: ProductOptions) -> Result<Self, String> {
-        let elf = Elf { entry: 0, segments: vec![Segment { paddr: product.vectors, data: program.to_vec() }], symbols: Vec::new(), markers: Vec::new() };
+        let elf = Elf { entry: 0, segments: vec![Segment { paddr: product.load, data: program.to_vec() }], symbols: Vec::new(), markers: Vec::new() };
         Self::build(product, elf, product.vectors, opts)
     }
 
@@ -429,7 +474,7 @@ impl ProductBoard {
         // a null pointer reads it through the boot alias. Made up here (a
         // stack in the RAM, a reset handler that loops).
         // Not where the image has something of its own there.
-        if elf.segments.iter().all(|s| s.paddr >= p.vectors) {
+        if elf.segments.iter().all(|s| s.paddr >= p.load) {
             for (o, v) in [(0, chip.ram_base + 0x1000), (4, chip.flash_base + 0x101), (0x100, 0xE7FE_E7FE)] {
                 mcu.load(&v.to_le_bytes(), chip.flash_base + o);
             }
@@ -718,7 +763,15 @@ mod tests {
         f.extend(program);
         f.extend(crc(&f).to_le_bytes());
         assert_eq!(MEB1.payload(&f).unwrap(), program);
+        assert!(MB5A.payload(&f).is_err());
         f[10] ^= 1;
+        assert!(MEB1.payload(&f).is_err());
+        // The same with the header counted and written too.
+        let mut f = crc(&program).to_le_bytes().to_vec();
+        f.extend(32u32.to_le_bytes());
+        f.extend(program);
+        f.extend(crc(&f).to_le_bytes());
+        assert_eq!(MB5A.payload(&f).unwrap(), &f[..32]);
         assert!(MEB1.payload(&f).is_err());
         // Padded layout: XOR of an even number of equal bytes is 0.
         let mut f = vec![0xFF; 227_324];

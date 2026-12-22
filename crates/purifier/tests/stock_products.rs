@@ -1,7 +1,8 @@
-//! The stock controller images of the Elite, 4, 4 Pro and Smartmi on their
-//! boards. The images are private and never vendored: `PEMU_MEB1_STOCK`,
-//! `PEMU_MB5_STOCK`, `PEMU_VB4_STOCK` and `PEMU_ZA1_STOCK` name transfer
-//! files as the vendor ships them; without them the tests are skipped.
+//! The stock controller images of the other purifiers on their boards. The
+//! images are private and never vendored: `PEMU_MEB1_STOCK`,
+//! `PEMU_MB5_STOCK`, `PEMU_MB5A_STOCK`, `PEMU_VB4_STOCK` and
+//! `PEMU_ZA1_STOCK` name transfer files as the vendor ships them; without
+//! them the tests are skipped.
 //!
 //! What they check: the program behind good checksums starts, announces
 //! itself, polls the link, takes a power-on, clocks the fan and reads the
@@ -98,6 +99,10 @@ fn elite_image_runs() {
 #[test]
 fn four_image_runs() {
     stock("mb5");
+}
+#[test]
+fn four_with_an_stm32_image_runs() {
+    stock("mb5a");
 }
 #[test]
 fn four_pro_image_runs() {

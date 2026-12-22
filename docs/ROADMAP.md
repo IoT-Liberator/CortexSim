@@ -18,7 +18,8 @@ SwiftUI, WinUI and GTK4 interfaces may follow.
 - Board: AC-M6-B01 (Air Purifier 3H). The firmware's Renode scenarios are
   ported and compared in RENODE_COMPARISON.md.
 - Boards: Air Purifier Elite, 4, 4 Pro and Smartmi (BOARDS.md), with the
-  firmware's product scenarios.
+  firmware's product scenarios; the 4 with an STM32F412 (`mb5a`), with its stock
+  image only.
 
 ## Open
 

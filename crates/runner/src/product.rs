@@ -1,4 +1,4 @@
-//! `cortexsim-run --board <meb1|mb5|vb4|za1> <elf | transfer file>`: the
+//! `cortexsim-run --board <meb1|mb5|mb5a|vb4|za1> <elf | transfer file>`: the
 //! boards of the other purifiers. An ELF is loaded as such, anything else
 //! is taken for a transfer file.
 //!
@@ -26,7 +26,7 @@ pub fn run(args: &[String]) {
             _ => file = Some(a),
         }
     }
-    let product = id.as_deref().and_then(Product::by_id).expect("--board meb1, mb5, vb4 or za1");
+    let product = id.as_deref().and_then(Product::by_id).expect("--board meb1, mb5, mb5a, vb4 or za1");
     let bytes = std::fs::read(file.expect("a firmware image")).expect("read image");
     let is_elf = bytes.starts_with(b"\x7fELF");
     let b = if is_elf { ProductBoard::new(product, &bytes, opts) } else { ProductBoard::from_transfer(product, &bytes, opts) };

@@ -1,34 +1,36 @@
 # The boards of the other purifiers
 
-`cortexsim_purifier::product` holds the Elite (`meb1`), 4 (`mb5`), 4 Pro
-(`vb4`) and Smartmi (`za1`): one `Product` table each, and one `ProductBoard`
-that wires the device models and runs. The 3H has its own board
+`cortexsim_purifier::product` holds the Elite (`meb1`), 4 (`mb5` and `mb5a`),
+4 Pro (`vb4`) and Smartmi (`za1`): one `Product` table each, and one
+`ProductBoard` that wires the device models and runs. The 3H has its own board
 (`board.rs`).
 
 **Nobody traced these boards.** The wiring is what the firmware repository's
 pin maps (`docs/PINMAP_*.md` there) read out of the stock images. That
-firmware is itself a simulator build for these four: it was never run on a
-unit. A passing test says that the firmware and these models agree.
+firmware is itself a simulator build for `meb1`, `mb5`, `vb4` and `za1`: it was
+never run on a unit. A passing test says that the firmware and these models
+agree. There is no such firmware for the `mb5a`: its wiring was found by running
+the stock image on this board, and only that image tests it.
 
 ## What is on them
 
 UARTs, I2C and SPI by their STM32 numbers, as in the pin maps: USART1, I2C1
 and TIM2 are USART0, I2C0 and TIMER1 of the GD32.
 
-| | Elite | 4 | 4 Pro | Smartmi |
-|---|---|---|---|---|
-| Chip | STM32F412RE | GD32F303RC | GD32F303RC | GD32F303RE |
-| Clock of the firmware | 72 MHz | 72 MHz, 16 MHz crystal | 72 MHz | 120 MHz |
-| Program at | 0x08008000 | 0x08008000 | 0x08008000 | 0x08002000 |
-| MIIO link | USART1 | USART1 | UART4 | USART2 |
-| Particle sensor, 9600 Bd | USART2 | UART4 | USART2 | UART4 |
-| EEPROM 0x50, tag reader 0x28 | I2C1 | I2C1 | I2C2 | I2C1 |
-| Climate 0x44 | SHT4x, I2C3 | SHT4x, I2C1 | SHT4x, I2C2 | SHT3x, I2C2 |
-| Gas 0x58 | - | - | - | SGP30 type, I2C2 |
-| Keys | touch controller 0x15 on I2C3, line PA10 | PB10, PB11, PC12 low | PB7, PB6, PB0 low | PC7 high, PC15 low; gestures on USART1 |
-| Display on SPI2 | SSD1327 | SSD1327 | SSD1327 | SSD1320, by DMA1 channel 5 |
-| Fan clock, tach | PB5, PB4 | PA1, PA0 | PB8, PB9 | PA1, PA0 |
-| Guard, lid (high: open) | PA5, - | PB4, PD2 | PC4, PA5 | PB4, - |
+| | Elite | 4 | 4 (`mb5a`) | 4 Pro | Smartmi |
+|---|---|---|---|---|---|
+| Chip | STM32F412RE | GD32F303RC | STM32F412RE | GD32F303RC | GD32F303RE |
+| Clock of the firmware | 72 MHz | 72 MHz, 16 MHz crystal | 72 MHz, 16 MHz crystal | 72 MHz | 120 MHz |
+| Program at | 0x08008000 | 0x08008000 | 0x0800C200 | 0x08008000 | 0x08002000 |
+| MIIO link | USART1 | USART1 | USART1 | UART4 | USART2 |
+| Particle sensor, 9600 Bd | USART2 | UART4 | USART3 | USART2 | UART4 |
+| EEPROM 0x50, tag reader 0x28 | I2C1 | I2C1 | I2C1 | I2C2 | I2C1 |
+| Climate 0x44 | SHT4x, I2C3 | SHT4x, I2C1 | SHT4x, I2C1 | SHT4x, I2C2 | SHT3x, I2C2 |
+| Gas 0x58 | - | - | - | - | SGP30 type, I2C2 |
+| Keys | touch controller 0x15 on I2C3, line PA10 | PB10, PB11, PC12 low | PB10, PC9, PC12 low | PB7, PB6, PB0 low | PC7 high, PC15 low; gestures on USART1 |
+| Display on SPI2 | SSD1327 | SSD1327 | SSD1327 | SSD1327 | SSD1320, by DMA1 channel 5 |
+| Fan clock, tach | PB5, PB4 | PA1, PA0 | PA1, PA0 | PB8, PB9 | PA1, PA0 |
+| Guard, lid (high: open) | PA5, - | PB4, PD2 | PB4, PD2 | PC4, PA5 | PB4, - |
 
 ## Use
 
@@ -45,7 +47,7 @@ checksums, and places the program where the boot loader would.
 a tag), the particle sensor's period and what follows a reset. From the
 command line: `cortexsim-run --board vb4 <elf or transfer file>`.
 
-For a co-simulation the boards are `meb1`, `mb5`, `vb4` and `za1`
+For a co-simulation the boards are `meb1`, `mb5`, `mb5a`, `vb4` and `za1`
 ([COSIM.md](COSIM.md)).
 
 ## What is inferred
@@ -54,6 +56,10 @@ For a co-simulation the boards are `meb1`, `mb5`, `vb4` and `za1`
   GD32F303 is inferred from the 120 MHz clock. The RE is assumed because the
   firmware builds for an STM32F103RE, which has the same memory sizes. No test
   here shows that a smaller part would not do.
+- **The chip of the `mb5a`** is that of the 3H: the image has the vector table
+  of an STM32F412, sets up its clock and pins like one, uses USART3 and TIM5 on
+  pins that part has, and runs without an access the model reports. The package
+  and the memory sizes are assumed.
 - **All pins, buses and polarities** (see above), and that nothing else hangs
   on these buses.
 - **The fan.** Tach rate equal to the clock and 15 pulses a turn follow from
@@ -73,7 +79,7 @@ For a co-simulation the boards are `meb1`, `mb5`, `vb4` and `za1`
 - **The touch controller** of the Elite has one register here (0x22, a bit per
   key) and holds its line low while a key is touched.
 - **The gesture sensor** only sends what a test gives it.
-- **The EEPROM** starts erased; the 4 and 4 Pro get the family's marker text at
+- **The EEPROM** starts erased; the 4 (both boards) and 4 Pro get the family's marker text at
   0x20.
 - **The boot loader** is a made-up vector table at the start of the flash. A
   null pointer reads it through the boot alias.
@@ -84,16 +90,16 @@ For a co-simulation the boards are `meb1`, `mb5`, `vb4` and `za1`
 ## Tests
 
 `crates/purifier/tests/products.rs` ports the three scenarios of
-`sim/renode/tests/products.robot`, for the four boards, from the ELF and from
+`sim/renode/tests/products.robot`, for the four boards with a firmware, from the ELF and from
 the packed file (24 tests). It adds a 15 s run per board with every device at
 its own pace, a run per board through the co-simulation interface with a power
 cut, and the top Favorite level with and without a filter tag.
 
 `crates/purifier/tests/stock_products.rs` runs the vendor's own programs when
 `PEMU_MEB1_STOCK` and so on name them. They are private and not part of this
-repository. All four start, announce themselves, poll the link, take a
+repository. All of them start, announce themselves, poll the link, take a
 power-on, clock the fan and report the particle value, for 28 s without a
-reset. The test accepts a short list of accesses that the chips ignore, such
+reset. No CI job runs them. The test accepts a short list of accesses that the chips ignore, such
 as stores to locked flash or to a block without a clock. The host answers
 `mac` and, for the Smartmi, `country_code` there: without the first, the 4 and
 4 Pro keep asking and refuse a request that crosses the question.
