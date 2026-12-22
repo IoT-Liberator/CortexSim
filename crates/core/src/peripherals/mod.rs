@@ -219,7 +219,16 @@ pub trait Peripheral {
     }
     /// A CPU store programmed flash (FLASH model only).
     fn flash_program(&mut self, _sys: &System, _size: u32) {}
-    fn any_mut(&mut self) -> Option<&mut dyn std::any::Any> { None }
+    /// DMA controllers of described chips: the next item to move among the
+    /// asserted requests, and the completion of one of `stream`.
+    fn dma_next(&mut self, _requests: u32) -> Option<crate::f4::dma::Beat> { None }
+    fn dma_done(&mut self, _sys: &System, _stream: usize) {}
+    /// A CPU store of `size` bytes into flash at `addr`, for families whose
+    /// flash controller applies its own programming rules. `cells` is the
+    /// flash from `addr` on.
+    fn flash_store(&mut self, sys: &System, addr: u32, _size: u32, _v: u32, _cells: &[core::cell::Cell<u8>]) {
+        sys.strict_record(addr, true, crate::system::StrictKind::Unmodelled);
+    }
 }
 
 pub struct PeripheralSlot<T> {
@@ -365,7 +374,7 @@ impl Peripherals {
             dbp: core::cell::Cell::new(false),
             board_hz: core::cell::Cell::new(None),
             actrl: core::cell::Cell::new(0),
-            f4: crate::f4::F4Hub::new(&[]),
+            f4: crate::f4::F4Hub::new(None),
             chip: None,
             fpexc: core::cell::Cell::new(true),
         };
@@ -484,7 +493,7 @@ impl Peripherals {
             dbp: core::cell::Cell::new(false),
             board_hz: core::cell::Cell::new(None),
             actrl: core::cell::Cell::new(0),
-            f4: crate::f4::F4Hub::new(&[]),
+            f4: crate::f4::F4Hub::new(None),
             chip: None,
             fpexc: core::cell::Cell::new(true),
         };
@@ -570,6 +579,13 @@ impl Peripherals {
             let mapped = 0x4000_0000 + (addr - 0x4200_0000) / 32;
             Some((mapped, bit_number as u8))
         } else { None }
+    }
+
+    /// On a described chip a bit-band access reads and writes the whole
+    /// word, as the word access software makes to the alias does. The F103
+    /// path keeps the byte access it had.
+    fn word_bitband(&self) -> bool {
+        self.chip.is_some()
     }
 
     #[inline(always)]
@@ -789,6 +805,9 @@ impl Peripherals {
             };
         }
         if let Some((addr, bit_number)) = Self::bitbanding(addr) {
+            if self.word_bitband() {
+                return (self.read(sys, addr & !3, 4) >> (8 * (addr & 3) + bit_number as u32)) & 1;
+            }
             return (self.read(sys, addr, 1) >> bit_number) & 1;
         }
         if addr == Self::STIR_ADDR {
@@ -892,6 +911,11 @@ impl Peripherals {
             return;
         }
         if let Some((addr, bit_number)) = Self::bitbanding(addr) {
+            if self.word_bitband() {
+                let bit = 8 * (addr & 3) + bit_number as u32;
+                let v = self.read(sys, addr & !3, 4) & !(1 << bit) | (value & 1) << bit;
+                return self.write(sys, addr & !3, 4, v);
+            }
             let mut v = self.read(sys, addr, 1);
             v &= !(1 << bit_number);
             v |= (value & 1) << bit_number;

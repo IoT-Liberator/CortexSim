@@ -344,6 +344,11 @@ impl Peripheral for Usart {
         self.update_irq(sys);
     }
 
+    /// A frame is being received.
+    fn is_enabled(&self) -> bool {
+        self.receiving.is_some()
+    }
+
     /// The host queued bytes: start receiving if idle.
     fn rx_byte(&mut self, sys: &System, _byte: u8) {
         self.sync(sys);
@@ -353,9 +358,5 @@ impl Peripheral for Usart {
     fn reset_model(&mut self, sys: &System) {
         *self = Usart::new(self.index, self.base, self.irq);
         sys.p.f4.irq_level(sys, self.irq, self.base, false);
-    }
-
-    fn any_mut(&mut self) -> Option<&mut dyn std::any::Any> {
-        Some(self)
     }
 }

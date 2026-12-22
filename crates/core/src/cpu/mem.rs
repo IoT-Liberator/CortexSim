@@ -409,6 +409,9 @@ impl Memory for FlatMemory {
             }
             return self.write16_slow(addr, v);
         } else if let Some(idx) = self.extra_idx(addr) {
+            if self.sysmem_store(idx, addr, 2, v as u32) {
+                return;
+            }
             let r = &mut self.extra[idx];
             let o = (addr - r.base) as usize;
             if o + 1 < r.data.len() {
@@ -454,6 +457,9 @@ impl Memory for FlatMemory {
             }
             return self.write32_slow(addr, v);
         } else if let Some(idx) = self.extra_idx(addr) {
+            if self.sysmem_store(idx, addr, 4, v) {
+                return;
+            }
             let r = &mut self.extra[idx];
             let o = (addr - r.base) as usize;
             if o + 3 < r.data.len() {
@@ -596,6 +602,9 @@ impl FlatMemory {
         } else if self.in_ram(addr) {
             unsafe { *self.ram.get_unchecked_mut((addr - self.ram_base) as usize) = v; }
         } else if let Some(idx) = self.extra_idx(addr) {
+            if self.sysmem_store(idx, addr, 1, v as u32) {
+                return;
+            }
             let r = &mut self.extra[idx];
             unsafe { *r.data.get_unchecked_mut((addr - r.base) as usize) = v; }
         } else {
@@ -625,7 +634,11 @@ impl FlatMemory {
     #[cold]
     #[inline(never)]
     fn flash_store(&mut self, addr: u32, size: u32, v: u32) {
-        if self.sys.p.f4.flash_pg.get() {
+        let own_rules = self.sys.p.chip.is_some_and(|c| c.family != crate::chip::Family::Stm32F4);
+        if own_rules {
+            let o = (addr - self.flash_base) as usize;
+            self.sys.p.chip_flash_store(&self.sys, addr, size, v, &self.flash[o..]);
+        } else if self.sys.p.f4.flash_pg.get() {
             for k in 0..size {
                 let o = (addr + k - self.flash_base) as usize;
                 if o < self.flash.len() {
@@ -637,6 +650,36 @@ impl FlatMemory {
             self.sys.p.f4_flash_program_started(&self.sys, size);
         } else {
             self.sys.strict_record(addr, true, crate::system::StrictKind::Unmodelled);
+        }
+    }
+
+    /// A CPU store into the identification and option bytes of a GD32F30x:
+    /// they belong to the flash controller, which decides what changes.
+    /// False: not such a store.
+    #[cold]
+    #[inline(never)]
+    fn sysmem_store(&mut self, idx: usize, addr: u32, size: u32, v: u32) -> bool {
+        let Some(c) = self.sys.p.chip else { return false };
+        if c.family != crate::chip::Family::Gd32F30x || addr.wrapping_sub(c.sysmem_base) >= c.sysmem_size {
+            return false;
+        }
+        let r = &mut self.extra[idx];
+        let o = (addr - r.base) as usize;
+        let cells: Vec<Cell<u8>> = r.data[o..].iter().copied().map(Cell::new).collect();
+        self.sys.p.chip_flash_store(&self.sys, addr, size, v, &cells);
+        for (b, c) in r.data[o..].iter_mut().zip(&cells) {
+            *b = c.get();
+        }
+        true
+    }
+
+    /// Fill `len` bytes at `addr` outside flash and RAM.
+    pub fn fill_sysmem(&mut self, addr: u32, len: u32, v: u8) {
+        if let Some(idx) = self.extra_idx(addr) {
+            let r = &mut self.extra[idx];
+            let o = (addr - r.base) as usize;
+            let end = (o + len as usize).min(r.data.len());
+            r.data[o..end].fill(v);
         }
     }
 

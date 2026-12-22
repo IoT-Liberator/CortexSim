@@ -392,32 +392,20 @@ pub struct F4Hub {
     pub tim_wave: RefCell<[[Wave; 4]; 16]>,
     /// Changes of what timer-capable pins carry, in time order.
     pub wave_events: RefCell<Vec<WaveEvent>>,
+    /// State only the GD32F30x models use.
+    pub gd: crate::gd32f30x::Shared,
 }
 
 impl F4Hub {
-    pub fn new(exti_irqs: &[u16]) -> Self {
-        // F412 vector map of EXTI lines 0..4, 9_5, 15_10.
+    pub fn new(chip: Option<&crate::chip::ChipDesc>) -> Self {
         let mut exti_irq = [0xFFFFu16; 23];
-        if exti_irqs.len() >= 7 {
-            for l in 0..5 {
-                exti_irq[l] = exti_irqs[l];
-            }
-            for l in 5..10 {
-                exti_irq[l] = exti_irqs[5];
-            }
-            for l in 10..16 {
-                exti_irq[l] = exti_irqs[6];
-            }
-        }
-        // Internal lines 16 (PVD), 17 (RTC alarm), 18 (OTG wake-up),
-        // 21 (tamper/time stamp), 22 (RTC wake-up), when listed.
-        if exti_irqs.len() >= 12 {
-            for (l, &irq) in [16, 17, 18, 21, 22].iter().zip(&exti_irqs[7..12]) {
-                exti_irq[*l] = irq;
+        if let Some(c) = chip {
+            for (l, irq) in exti_irq.iter_mut().enumerate() {
+                *irq = c.exti_irq(l as u8);
             }
         }
         Self {
-            clocks: RefCell::new(ClockTree::new(Clocks::HSI_16MHZ)),
+            clocks: RefCell::new(ClockTree::new(chip.map_or(Clocks::HSI_16MHZ, |c| c.reset_clocks))),
             ports: RefCell::new([PortState::default(); PORTS]),
             exticr: RefCell::new([0; 4]),
             exti: RefCell::new(ExtiState::default()),
@@ -446,6 +434,7 @@ impl F4Hub {
             timer_pins: std::cell::Cell::new(&[]),
             tim_wave: RefCell::new([[Wave::Level(false); 4]; 16]),
             wave_events: RefCell::new(Vec::new()),
+            gd: Default::default(),
         }
     }
 

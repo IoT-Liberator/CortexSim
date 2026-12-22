@@ -87,24 +87,6 @@ pub const AHB3: usize = 2;
 pub const APB1: usize = 3;
 pub const APB2: usize = 4;
 
-/// (register index, bit) of a peripheral's reset/enable bit (RM0402 §6.3.5-6.3.14).
-pub fn gate_of(name: &str) -> Option<(usize, u32)> {
-    Some(match name {
-        "GPIOA" => (AHB1, 0), "GPIOB" => (AHB1, 1), "GPIOC" => (AHB1, 2), "GPIOD" => (AHB1, 3),
-        "GPIOE" => (AHB1, 4), "GPIOF" => (AHB1, 5), "GPIOG" => (AHB1, 6), "GPIOH" => (AHB1, 7),
-        "CRC" => (AHB1, 12), "DMA1" => (AHB1, 21), "DMA2" => (AHB1, 22),
-        "TIM2" => (APB1, 0), "TIM3" => (APB1, 1), "TIM4" => (APB1, 2), "TIM5" => (APB1, 3),
-        "TIM6" => (APB1, 4), "TIM7" => (APB1, 5), "TIM12" => (APB1, 6), "TIM13" => (APB1, 7),
-        "TIM14" => (APB1, 8), "WWDG" => (APB1, 11), "SPI2" => (APB1, 14), "SPI3" => (APB1, 15),
-        "USART2" => (APB1, 17), "USART3" => (APB1, 18), "I2C1" => (APB1, 21), "I2C2" => (APB1, 22),
-        "I2C3" => (APB1, 23), "PWR" => (APB1, 28),
-        "TIM1" => (APB2, 0), "TIM8" => (APB2, 1), "USART1" => (APB2, 4), "USART6" => (APB2, 5),
-        "ADC1" => (APB2, 8), "SPI1" => (APB2, 12), "SYSCFG" => (APB2, 14), "TIM9" => (APB2, 16),
-        "TIM10" => (APB2, 17), "TIM11" => (APB2, 18),
-        _ => return None,
-    })
-}
-
 const CSR_RESET_FLAGS: u32 = 0x0E00_0000; // PORRSTF | PINRSTF | BORRSTF
 
 impl Rcc {
@@ -474,9 +456,5 @@ impl Peripheral for Rcc {
 
     fn service(&mut self, sys: &System, now: u64) {
         self.update(sys, now);
-    }
-
-    fn any_mut(&mut self) -> Option<&mut dyn std::any::Any> {
-        Some(self)
     }
 }

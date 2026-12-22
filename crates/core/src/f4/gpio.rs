@@ -180,8 +180,4 @@ impl Peripheral for GpioPort {
             s.ext_mask = ext.1;
         });
     }
-
-    fn any_mut(&mut self) -> Option<&mut dyn std::any::Any> {
-        Some(self)
-    }
 }

@@ -100,6 +100,7 @@ impl Peripheral for SysTick {
                     self.val_frozen = live;
                 }
                 if let Ok(mut nvic) = sys.p.nvic.try_borrow_mut() {
+                    nvic.systick_int = new & 2 != 0;
                     if new & 1 != 0 && self.rvr != 0 {
                         // Period is LOAD+1 cycles (counter counts LOAD..0).
                         nvic.systick_period = Some(self.rvr + 1);
