@@ -581,11 +581,11 @@ impl Peripherals {
         } else { None }
     }
 
-    /// Bit-band accesses read and write the whole word (the word access
-    /// software makes to the alias); the other families keep the byte
-    /// access they had.
+    /// On a described chip a bit-band access reads and writes the whole
+    /// word, as the word access software makes to the alias does. The F103
+    /// path keeps the byte access it had.
     fn word_bitband(&self) -> bool {
-        self.chip.is_some_and(|c| c.family == crate::chip::Family::Gd32F30x)
+        self.chip.is_some()
     }
 
     #[inline(always)]

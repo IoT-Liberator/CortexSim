@@ -1328,12 +1328,9 @@ fn fp_lazy_complete(cpu: &mut Cpu, sys: &WasmSystem, mem: &mut FlatMemory, pc: u
     for i in 0..16 {
         mem.write32(fpcar.wrapping_add(4 * i as u32), cpu.regs.s[i]);
     }
-    // FPSCR belongs to the frame too (ARMv7-M PreserveFPState), and
-    // exception return loads it from there. Done for the GD32F30x only so
-    // far: the other M4F paths are left as they were.
-    if sys.p.chip.is_some_and(|c| c.family == crate::chip::Family::Gd32F30x) {
-        mem.write32(fpcar.wrapping_add(0x40), cpu.regs.fpscr);
-    }
+    // FPSCR belongs to the frame too (ARMv7-M PreserveFPState): exception
+    // return loads it from there.
+    mem.write32(fpcar.wrapping_add(0x40), cpu.regs.fpscr);
     if vlstm {
         for i in 16..32 {
             mem.write32(fpcar.wrapping_add(0x48 + 4 * (i as u32 - 16)), cpu.regs.s[i]);

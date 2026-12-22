@@ -58,8 +58,8 @@ pub struct Nvic {
     /// Implemented bits of an interrupt priority field (all eight unless
     /// the chip description says otherwise).
     pub prio_mask: u8,
-    /// SysTick CTRL.TICKINT, and whether the exception depends on it (the
-    /// other families keep the earlier behaviour: it always pends).
+    /// SysTick CTRL.TICKINT, and whether the exception depends on it (on
+    /// the F103 path it always pends, as before).
     pub systick_int: bool,
     pub systick_obeys_tickint: bool,
 }
@@ -89,6 +89,14 @@ impl Default for Nvic {
 }
 
 impl Nvic {
+    /// Rules of a described chip: architectural exception order, only the
+    /// implemented priority bits, SysTick exception only with TICKINT set.
+    pub fn set_chip_rules(&mut self, chip: &crate::chip::ChipDesc) {
+        self.strict_order = true;
+        self.prio_mask = !(0xFFu8 >> chip.prio_bits);
+        self.systick_obeys_tickint = true;
+    }
+
     fn irq_reg_idx(irq: i32) -> Option<(usize, u32)> {
         if irq < 0 { return None; }
         let idx = (irq as usize) / 32;

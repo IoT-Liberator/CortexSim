@@ -43,10 +43,8 @@ impl Peripherals {
         }
         if chip.family == crate::chip::Family::Gd32F30x {
             crate::gd32f30x::gpio::init(&ps.f4);
-            let n = ps.nvic.get_mut();
-            n.prio_mask = !(0xFFu8 >> chip.prio_bits);
-            n.systick_obeys_tickint = true;
         }
+        ps.nvic.get_mut().set_chip_rules(chip);
         let bus = ps.bus.get_mut();
         let core: [(&str, u32, u32); 4] = [
             ("ITM", 0xE000_0000, 0x1000),
@@ -261,7 +259,7 @@ impl Peripherals {
             let shared = n.shared.clone();
             *n = super::nvic::Nvic::default();
             n.shared = shared;
-            n.strict_order = true;
+            n.set_chip_rules(chip);
         }
         sys.set_intr_masks(0, 0);
         let replace = |addr: u32, p: Box<dyn Peripheral>| {

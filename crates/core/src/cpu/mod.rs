@@ -447,6 +447,12 @@ impl Cpu {
             sys.p.nvic.borrow_mut().clear_active_bit(e.irq);
         }
         sys.p.nvic.borrow_mut().clear_current_interrupt();
+        if let Some(e) = entry.as_ref().filter(|e| e.irq >= 0 && sys.p.chip.is_some()) {
+            // A level-sensitive line that is still asserted pends again.
+            if sys.p.f4.irq_levels.borrow().iter().any(|&(i, _)| i32::from(i) == e.irq) {
+                sys.p.nvic.borrow_mut().set_intr_pending(e.irq);
+            }
+        }
         if entry.map(|e| e.irq) == Some(crate::peripherals::nvic::irq::SYSTICK) {
             sys.p.nvic.borrow_mut().systick_take();
         }
