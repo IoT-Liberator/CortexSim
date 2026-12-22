@@ -284,3 +284,243 @@ fn live_regs_tracks_it_slots_and_the_active_exception() {
     step(1);
     assert_eq!(live_regs()[19], 0);
 }
+
+mod backup_tests {
+    use super::*;
+    const SECOND: u32 = 72_000_000;
+    const RTC: u32 = 0x4000_2800;
+    const BDCR: u32 = RCC + 0x20;
+    const EXTI: u32 = 0x4001_0400;
+    const SCR: u32 = 0xe000_ed10;
+    const LSE: u32 = 0x8101;
+    const DR1: u32 = 0x4000_6c04;
+
+    fn start() {
+        // CPSID i, WFI, MOVS r0,#7, CPSIE i, B .
+        load(&[0xb672, 0xbf30, 0x2007, 0xb662, 0xe7fe]);
+        switch_to_pll();
+        periph_write(RCC + 0x1c, 4, 3 << 27);
+        periph_write(0x420e_0020, 4, 1); // DBP via peripheral bit band
+        periph_write(BDCR, 4, LSE);
+        periph_write(RTC + 4, 2, 0x10);
+        periph_write(RTC + 12, 2, 32767);
+        periph_write(RTC + 4, 2, 0);
+    }
+
+    fn count() -> u32 {
+        (periph_read(RTC + 0x18, 2) << 16) | periph_read(RTC + 0x1c, 2)
+    }
+
+    #[test]
+    fn ten_seconds_with_lse_and_reload_zero_included() {
+        let _held = crate::test_util::lock();
+        start();
+        crate::step_batch(10 * SECOND);
+        assert_eq!(count(), 10);
+        assert_eq!(periph_read(BDCR, 4), LSE | 2);
+        crate::step_batch(SECOND / 2);
+        assert_eq!(periph_read(RTC + 0x14, 2), 16383);
+        periph_write(BDCR, 4, 0x101);
+        crate::step_batch(SECOND);
+        assert_eq!(count(), 10);
+        periph_write(BDCR, 4, LSE);
+        crate::step_batch(SECOND / 2);
+        assert_eq!(count(), 11);
+    }
+
+    #[test]
+    fn dbp_and_backup_reset_gate_the_whole_domain() {
+        let _held = crate::test_util::lock();
+        load(&[]);
+        periph_write(RCC + 0x1c, 4, 3 << 27);
+        periph_write(DR1, 2, 13);
+        periph_write(BDCR, 4, LSE);
+        periph_write(RTC + 0x1c, 2, 7);
+        assert_eq!((periph_read(DR1, 2), periph_read(BDCR, 4), count()), (0, 0, 0));
+        start();
+        periph_write(DR1, 2, 99);
+        assert_eq!(periph_read(DR1, 2), 99);
+        crate::step_batch(SECOND);
+        periph_write(BDCR, 4, 1 << 16);
+        periph_write(DR1, 2, 13);
+        periph_write(BDCR, 4, 0);
+        crate::step_batch(SECOND);
+        assert_eq!((periph_read(DR1, 2), periph_read(BDCR, 4), count()), (0, 0, 0));
+    }
+
+    fn sleep(exti: u32, irq: u32, rising: bool) {
+        periph_write(SCR, 4, 4);
+        periph_write(EXTI, 4, 1 << exti);
+        periph_write(EXTI + if rising { 8 } else { 12 }, 4, 1 << exti);
+        periph_write(0xe000_e104, 4, 1 << (irq - 32));
+        rustcpu_load(&(HANDLER | 1).to_le_bytes(), FLASH + (16 + irq) * 4);
+        rustcpu_load(&0x4770u16.to_le_bytes(), HANDLER);
+        step(2);
+        assert!(sys().cpu_sleeping.get());
+    }
+
+    fn check_resume(irq: u32) {
+        let mask = 1 << (irq - 32);
+        assert_eq!(periph_read(0xe000_e204, 4) & mask, mask);
+        step(1);
+        assert_eq!(rustcpu_regs()[0], 7);
+        assert_eq!(rustcpu_regs()[17], 1); // PRIMASK remains set
+        assert_eq!(periph_read(0xe000_e204, 4) & mask, mask);
+        assert_eq!(crate::rcc_sysclk_hz(), 8_000_000);
+        step(1);
+        assert_eq!(rustcpu_pc() & !1, HANDLER);
+        step(1);
+        assert_eq!(rustcpu_regs()[19], 0);
+    }
+
+    #[test]
+    fn alarm_wakes_stop_at_eight_seconds_without_global_irq() {
+        let _held = crate::test_util::lock();
+        start();
+        periph_write(RTC + 4, 2, 0x10);
+        periph_write(RTC + 0x20, 2, 0);
+        periph_write(RTC + 0x24, 2, 8);
+        periph_write(RTC + 4, 2, 0);
+        sleep(17, 41, true);
+        step(8 * SECOND - 3);
+        assert_eq!(count(), 7);
+        assert_eq!(periph_read(EXTI + 0x14, 4), 0);
+        step(1);
+        assert_eq!(count(), 8);
+        assert_eq!(periph_read(EXTI + 0x14, 4), 1 << 17);
+        assert_eq!(periph_read(0xe000_e200, 4) & 8, 0);
+        check_resume(41);
+    }
+
+    #[test]
+    fn falling_pa12_wakes_before_exception_entry() {
+        let _held = crate::test_util::lock();
+        start();
+        crate::gpio_set_input(0, 12, true);
+        sleep(12, 40, false);
+        crate::gpio_set_input(0, 12, false);
+        check_resume(40);
+    }
+
+    #[test]
+    fn alarm_can_cross_counter_rollover_and_raise_both_interrupts() {
+        let _held = crate::test_util::lock();
+        start();
+        periph_write(RTC, 2, 2);
+        periph_write(RTC + 4, 2, 0x10);
+        for (off, value) in [(0x18, 65535), (0x1c, 65534), (0x20, 0), (0x24, 0)] {
+            periph_write(RTC + off, 2, value);
+        }
+        periph_write(RTC + 4, 2, 0);
+        periph_write(EXTI, 4, 1 << 17);
+        periph_write(EXTI + 8, 4, 1 << 17);
+        crate::step_batch(3 * SECOND);
+        assert_eq!(count(), 1);
+        assert_eq!(periph_read(RTC + 4, 2) & 7, 7);
+        assert_ne!(periph_read(0xe000_e200, 4) & 8, 0);
+        assert_ne!(periph_read(0xe000_e204, 4) & (1 << 9), 0);
+    }
+
+    #[test]
+    fn disabled_irq_cannot_wake_even_with_exti_unmasked() {
+        let _held = crate::test_util::lock();
+        start();
+        periph_write(SCR, 4, 4);
+        periph_write(EXTI, 4, 1 << 12);
+        periph_write(EXTI + 8, 4, 1 << 12);
+        assert_eq!(periph_read(0xe000_e104, 4) & (1 << 8), 0);
+        step(2);
+        crate::gpio_set_input(0, 12, true);
+        step(32);
+        assert!(sys().cpu_sleeping.get());
+        periph_write(0xe000_e104, 4, 1 << 8);
+        step(1);
+        assert_eq!(rustcpu_regs()[0], 7);
+    }
+
+    #[test]
+    fn only_actual_stop_freezes_systick_and_no_debt_is_replayed() {
+        let _held = crate::test_util::lock();
+        start();
+        periph_write(0xe000_e014, 4, 999);
+        periph_write(0xe000_e010, 4, 7);
+        periph_write(SCR, 4, 4);
+        crate::step_batch(1000);
+        assert_ne!(periph_read(ICSR, 4) & PENDSTSET, 0);
+        periph_write(ICSR, 4, 1 << 25);
+        crate::gpio_set_input(0, 12, true);
+        sleep(12, 40, false);
+        step(SECOND);
+        crate::gpio_set_input(0, 12, false);
+        check_resume(40);
+        assert_eq!(periph_read(ICSR, 4) & PENDSTSET, 0);
+        assert_eq!(sys().p.nvic.borrow().systick_debt, 0);
+    }
+
+    #[test]
+    fn alternate_oscillators_require_ready_and_selection_is_latched() {
+        let _held = crate::test_util::lock();
+        for (source, reload, ready) in [(0x8200, 39_999, RCC + 0x24), (0x8300, 62_499, RCC)] {
+            load(&[]);
+            sys().p.board_clock(SECOND); // this board's virtual clock is independent of HCLK
+            periph_write(RCC + 0x1c, 4, 3 << 27);
+            periph_write(0x420e_0020, 4, 1);
+            periph_write(BDCR, 4, source);
+            periph_write(RTC + 4, 2, 0x10);
+            periph_write(RTC + 12, 2, reload);
+            periph_write(RTC + 4, 2, 0);
+            crate::step_batch(SECOND);
+            assert_eq!(count(), 0);
+            periph_write(ready, 4, if ready == RCC { 1 << 16 } else { 1 });
+            crate::step_batch(SECOND - 1);
+            assert_eq!(count(), 0);
+            crate::step_batch(1);
+            assert_eq!(count(), 1);
+            periph_write(BDCR, 4, LSE);
+            assert_eq!(periph_read(BDCR, 4) & 0x8300, source);
+        }
+    }
+
+    #[test]
+    fn watchdog_can_still_reset_a_starved_board_in_stop() {
+        let _held = crate::test_util::lock();
+        start();
+        let kr = 0x4000_3000;
+        periph_write(kr, 2, 0x5555);
+        periph_write(kr + 4, 2, 6);
+        periph_write(kr + 8, 2, 4095);
+        periph_write(kr, 2, 0xcccc);
+        sleep(12, 40, false);
+        assert_eq!(crate::step_batch(1_887_436_800 - 3), 0);
+        assert!(sys().cpu_sleeping.get());
+        assert_eq!(count(), 26);
+        assert_eq!(crate::step_batch(1), 1);
+    }
+
+    #[test]
+    fn rtc_shadow_waits_for_an_actual_edge_and_retains_fraction_while_gated() {
+        let _held = crate::test_util::lock();
+        start();
+        let crl = RTC + 4;
+        let sync = 1 << 3;
+        assert_eq!(periph_read(crl, 2) & sync, 0);
+        // The first LSE edge falls between 2197 and 2198 board ticks.
+        crate::step_batch(128);
+        assert_eq!(periph_read(crl, 2) & sync, 0);
+        crate::step_batch(2197 - 128);
+        assert_eq!(periph_read(crl, 2) & sync, 0);
+        periph_write(BDCR, 4, LSE & !(1 << 15));
+        crate::step_batch(SECOND);
+        assert_eq!(periph_read(crl, 2) & sync, 0);
+        periph_write(BDCR, 4, LSE);
+        crate::step_batch(1);
+        assert_eq!(periph_read(crl, 2) & sync, sync);
+        periph_write(crl, 2, 0);
+        crate::step_batch(2196);
+        assert_eq!(periph_read(crl, 2) & sync, 0);
+        crate::step_batch(1);
+        assert_eq!(periph_read(crl, 2) & sync, sync);
+        assert_eq!(periph_read(RTC + 0x14, 2), 32765);
+        assert_eq!(count(), 0);
+    }
+}

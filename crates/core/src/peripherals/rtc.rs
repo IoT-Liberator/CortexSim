@@ -1,71 +1,180 @@
-use crate::system::System;
 use super::Peripheral;
+use crate::system::{System, VmEvent};
 
 const RTC_IRQ: i32 = 3;
+const RTCEN: u32 = 1 << 15;
+const BDRST: u32 = 1 << 16;
+const RTOFF: u32 = 1 << 5;
+const CNF: u32 = 1 << 4;
+const RSF: u32 = 1 << 3;
 
+/// RM0008 §§7, 18. The RTC core, clock selection and backup registers
+/// belong to the powered board. CRH/CRL and DBP belong to the APB side.
+#[derive(Clone)]
+pub struct BackupDomain {
+    pub(super) bdcr: u32,
+    pub(super) dr: [u16; 10],
+    lse_hz: u32,
+    clock: Rtc,
+}
+
+impl Default for BackupDomain {
+    fn default() -> Self {
+        Self {
+            bdcr: 0,
+            dr: [0; 10],
+            lse_hz: 32_768,
+            clock: Rtc { rate: Some((0, 72_000_000)), ..Rtc::default() },
+        }
+    }
+}
+
+impl BackupDomain {
+    /// A fitted and previously initialized battery-backed calendar. This is
+    /// the starting state of the S50 fixture, before the first instruction.
+    pub fn powered(epoch: u32, marker: u16, lse_hz: u32) -> Self {
+        let mut b = Self { bdcr: RTCEN | 0x103, lse_hz, ..Self::default() };
+        b.dr[0] = marker;
+        b.clock.cnt = epoch;
+        b
+    }
+
+    pub(super) fn resetting(&self) -> bool { self.bdcr & BDRST != 0 }
+
+    pub(super) fn write_bdcr(&mut self, sys: &System, value: u32, cr: u32, csr: u32, hclk: u32) {
+        self.clock.tick(sys);
+        if value & BDRST != 0 {
+            *self = Self { bdcr: BDRST, lse_hz: self.lse_hz, ..Self::default() };
+            self.clock.last_tick = sys.effective_instruction_count();
+            return;
+        }
+        let selected = self.bdcr & 0x300;
+        let selection = if selected == 0 { value & 0x300 } else { selected };
+        // Once selected, only a backup reset can switch oscillators.
+        // Assume immediate startup, as for the other modeled oscillators.
+        self.bdcr = selection | (value & (RTCEN | 5)) | ((value & 1) << 1);
+        self.reclock(sys, cr, csr, hclk);
+    }
+
+    pub(super) fn reclock(&mut self, sys: &System, cr: u32, csr: u32, hclk: u32) {
+        self.clock.tick(sys);
+        let source = match self.bdcr & (RTCEN | 0x300) {
+            0x8100 if self.bdcr & 2 != 0 => self.lse_hz,
+            0x8200 if csr & 2 != 0 => 40_000,
+            0x8300 if cr & (1 << 17) != 0 => 8_000_000 / 128,
+            _ => 0,
+        };
+        let timebase = sys.p.board_hz.get().unwrap_or(hclk);
+        if let Some((_, old)) = self.clock.rate {
+            if old != timebase {
+                self.clock.fraction = self.clock.fraction * u64::from(timebase) / u64::from(old);
+            }
+        }
+        self.clock.rate = Some((source, timebase.max(1)));
+    }
+}
+
+impl super::Peripherals {
+    /// Explicit clock override retained for standalone oscillator fixtures.
+    pub fn rtc_clock(&self, rate: Option<(u32, u32)>) {
+        self.backup.borrow_mut().clock.rtc_clock(rate);
+    }
+
+    pub fn backup_snapshot(&self) -> BackupDomain {
+        self.backup.borrow().clone()
+    }
+
+    /// The new APB interface starts locked with no pending RTC interrupt.
+    /// The CPU time origin changes, but oscillator and prescaler phase do not.
+    pub fn restore_backup(&self, sys: &System, mut saved: BackupDomain) {
+        saved.clock.crh = 0;
+        saved.clock.crl = RTOFF;
+        saved.clock.last_tick = sys.instruction_count();
+        saved.reclock(sys, 0, 0, sys.p.rcc_clocks().1); // HSE and LSI are off after a system reset.
+        *self.backup.borrow_mut() = saved;
+    }
+}
+
+/// APB adapter for the retained clock. Unlike a CPU register file this core
+/// must survive a complete reconstruction of the peripheral map.
+pub(super) struct RtcBus;
+
+impl RtcBus {
+    pub fn new(name: &str) -> Option<Box<dyn Peripheral>> {
+        (name == "RTC").then(|| Box::new(Self) as Box<dyn Peripheral>)
+    }
+}
+
+impl Peripheral for RtcBus {
+    fn rebase_clock(&mut self, sys: &System, now: u64) {
+        sys.p.backup.borrow_mut().clock.last_tick = now;
+    }
+
+    fn tick(&mut self, sys: &System) {
+        let mut b = sys.p.backup.borrow_mut();
+        if b.bdcr & 0x300 == 0x300 && sys.cpu_sleeping.get() && sys.p.in_deep_sleep() {
+            b.clock.last_tick = sys.effective_instruction_count(); // HSE stops.
+            return;
+        }
+        b.clock.tick(sys);
+    }
+
+    fn read(&mut self, sys: &System, offset: u32) -> u32 {
+        let mut b = sys.p.backup.borrow_mut();
+        b.clock.tick(sys);
+        b.clock.read(sys, offset)
+    }
+
+    fn write(&mut self, sys: &System, offset: u32, value: u32) {
+        let mut b = sys.p.backup.borrow_mut();
+        if !sys.p.dbp.get() || b.resetting() { return; }
+        b.clock.tick(sys);
+        // F1 has a 20-bit reload. Writes to DIV are ignored.
+        match offset {
+            0x08..=0x24 if b.clock.crl & CNF == 0 => (),
+            0x08 => b.clock.write(sys, offset, value & 15),
+            _ => b.clock.write(sys, offset, value),
+        }
+    }
+}
+
+#[derive(Clone)]
 pub struct Rtc {
     crh: u32,
     crl: u32,
-    prlh: u32,
-    prll: u32,
-    divh: u32,
-    divl: u32,
-    cnth: u32,
-    cntl: u32,
-    alrh: u32,
-    alrl: u32,
+    reload: u32,
     cnt: u32,
+    alarm: u32,
     div_counter: u32,
     last_tick: u64,
-    last_cnt: u32,
     rate: Option<(u32, u32)>,
     fraction: u64,
 }
 
+impl Default for Rtc {
+    fn default() -> Self {
+        Self {
+            crh: 0, crl: RTOFF, reload: 0x7fff, cnt: 0, alarm: u32::MAX,
+            div_counter: 0, last_tick: 0, rate: None, fraction: 0,
+        }
+    }
+}
+
 impl Rtc {
     pub fn new(name: &str) -> Option<Box<dyn Peripheral>> {
-        if name == "RTC" {
-            Some(Box::new(Rtc {
-                crh: 0,
-                crl: 0x0020,
-                prlh: 0,
-                prll: 0x7FFF,
-                divh: 0,
-                divl: 0,
-                cnth: 0,
-                cntl: 0,
-                alrh: 0xFFFF,
-                alrl: 0xFFFF,
-                cnt: 0,
-                div_counter: 0,
-                // Peripherals are built at instruction zero.
-                last_tick: 0,
-                last_cnt: 0,
-                rate: None,
-                fraction: 0,
-            }))
-        } else {
-            None
-        }
+        (name == "RTC").then(|| Box::new(Self::default()) as Box<dyn Peripheral>)
     }
 
     fn prescaler(&self) -> u64 {
-        let p = u64::from((self.prlh << 16) | self.prll);
-        // The F1 reload counter includes zero. Boards without an oscillator
-        // attached retain the original one-step-per-instruction timebase.
-        if self.rate.is_some() { p + 1 } else { p.max(1) }
+        // Only a standalone counter with no board attached uses the old
+        // instruction-based divider. A gated RCC supplies an explicit 0 Hz.
+        if self.rate.is_some() { self.reload as u64 + 1 } else { self.reload.max(1) as u64 }
     }
 
-    fn sync_cnt_regs(&mut self) {
-        self.cnth = (self.cnt >> 16) as u32;
-        self.cntl = self.cnt as u32;
-    }
-
-    fn sync_div_regs(&mut self) {
-        let prl = self.prescaler();
-        let rem = prl - u64::from(self.div_counter) - u64::from(self.rate.is_some());
-        self.divh = (rem >> 16) as u32;
-        self.divl = rem as u32;
+    fn request_irq(&self, sys: &System) {
+        if self.crh & self.crl & 7 != 0 {
+            sys.p.nvic.borrow_mut().set_intr_pending(RTC_IRQ);
+        }
     }
 }
 
@@ -75,121 +184,85 @@ impl Peripheral for Rtc {
         self.fraction = 0;
     }
 
-    fn rebase_clock(&mut self, _sys: &System, now: u64) {
-        self.last_tick = now;
-    }
+    fn rebase_clock(&mut self, _sys: &System, now: u64) { self.last_tick = now; }
 
     fn tick(&mut self, sys: &System) {
-        if self.crl & (1 << 5) == 0 { return; } // RTOFF — not enabled
-
-        let now = sys.instruction_count();
-        let delta = now.wrapping_sub(self.last_tick);
-        if delta == 0 { return; }
+        let now = sys.effective_instruction_count();
+        let delta = now.saturating_sub(self.last_tick);
         self.last_tick = now;
-        // Sync the APB shadow on the next RTC batch after firmware clears RSF.
-        self.crl |= 1 << 3;
-
-        let prl = u128::from(self.prescaler());
+        if delta == 0 { return; }
         let steps = if let Some((hz, board)) = self.rate {
-            // A 64-bit delta scaled by a 32-bit oscillator needs up to 96 bits.
+            if hz == 0 { return; }
             let cycles = u128::from(delta) * u128::from(hz) + u128::from(self.fraction);
             self.fraction = (cycles % u128::from(board)) as u64;
             cycles / u128::from(board)
         } else {
             u128::from(delta)
         };
-
-        // Even PRL = u32::MAX has a representable period (2^32). Only
-        // the remainder and the hardware's wrapping CNT fit in 32 bits.
+        if steps == 0 { return; }
+        self.crl |= RSF;
+        let period = u128::from(self.prescaler());
         let total = u128::from(self.div_counter) + steps;
-        if total < prl {
-            self.div_counter = total as u32;
-        } else {
-            self.div_counter = (total % prl) as u32;
-            self.cnt = self.cnt.wrapping_add((total / prl) as u32);
-            self.sync_cnt_regs();
-            self.sync_div_regs();
+        self.div_counter = (total % period) as u32;
+        let increments = total / period;
+        if increments == 0 { return; }
 
-            // CRH interrupt enables (RM0008 §18.4.1): bit 0 SECIE, bit 1
-            // ALRIE, bit 2 OWIE. CRL status flags SECF/ALRF/OWF (bits 0-2)
-            // are set here and cleared by writing 0 (see write path).
-            let alarm = ((self.alrh as u32) << 16) | self.alrl as u32;
-            if self.crh & 2 != 0 && self.last_cnt < alarm && self.cnt >= alarm {
-                self.crl |= 1 << 1; // ALRF
-                sys.push_event(crate::system::VmEvent::RtcAlarm { alarm });
-                sys.p.nvic.borrow_mut().set_intr_pending(RTC_IRQ);
-            }
-            if self.crh & 1 != 0 {
-                self.crl |= 1 << 0; // SECF: a second elapsed
-                sys.p.nvic.borrow_mut().set_intr_pending(RTC_IRQ);
-            }
-            if self.cnt < self.last_cnt {
-                self.crl |= 1 << 2; // OWF: counter wrapped
-                if self.crh & 4 != 0 {
-                    sys.p.nvic.borrow_mut().set_intr_pending(RTC_IRQ);
-                }
-            }
-            self.last_cnt = self.cnt;
+        let old = self.cnt;
+        self.cnt = old.wrapping_add(increments as u32);
+        self.crl |= 1;
+        if u128::from(old) + increments > u128::from(u32::MAX) {
+            self.crl |= 4;
         }
+        // Distance on a 32-bit circle, excluding old and including new.
+        // Rewriting the count to ALR does not itself trigger the alarm.
+        let distance = self.alarm.wrapping_sub(old).wrapping_sub(1) as u128 + 1;
+        if increments >= distance {
+            self.crl |= 2;
+            sys.push_event(VmEvent::RtcAlarm { alarm: self.alarm });
+            sys.p.exti_line_edge(sys, 17, true);
+        }
+        self.request_irq(sys);
     }
 
     fn read(&mut self, _sys: &System, offset: u32) -> u32 {
+        let div = self.prescaler() - self.div_counter as u64 - u64::from(self.rate.is_some());
         match offset {
             0x00 => self.crh,
             0x04 => self.crl,
-            0x08 => self.prlh,
-            0x0C => self.prll,
-            0x10 => self.divh,
-            0x14 => self.divl,
-            0x18 => self.cnth,
-            0x1C => self.cntl,
-            0x20 => self.alrh,
-            0x24 => self.alrl,
+            0x08 => self.reload >> 16,
+            0x0C => self.reload & 0xffff,
+            0x10 => (div >> 16) as u32,
+            0x14 => div as u32 & 0xffff,
+            0x18 => self.cnt >> 16,
+            0x1C => self.cnt & 0xffff,
+            0x20 => self.alarm >> 16,
+            0x24 => self.alarm & 0xffff,
             _ => 0,
         }
     }
 
     fn write(&mut self, sys: &System, offset: u32, value: u32) {
+        let half = value & 0xffff;
         match offset {
-            0x00 => self.crh = value & 0x07, // SECIE/ALRIE/OWIE
-            0x04 => {
-                // Status flags SECF/ALRF/OWF (bits 0-2): hardware-set here,
-                // cleared by writing 0 (writing 1 leaves them).
-                self.crl &= value | !0x07;
-                // RSF (bit 3): set by hardware after register sync; writing
-                // 0 clears (writing 1 has no effect).
-                if value & (1 << 3) == 0 {
-                    self.crl &= !(1 << 3);
-                }
-                if value & (1 << 4) != 0 {
-                    self.crl |= 1 << 4;
-                }
-                let rtoff = value & (1 << 5);
-                if rtoff != 0 {
-                    self.crl = (self.crl & !(1 << 5) & !(1 << 4)) | (value & (1 << 5));
-                }
-                let was_enabled = self.crl & (1 << 5);
-                if (self.crl & (1 << 5)) != 0 && was_enabled == 0 {
-                    self.last_tick = sys.instruction_count();
-                    self.div_counter = 0;
-                }
+            0x00 => {
+                self.crh = value & 7;
+                self.request_irq(sys);
             }
-            0x08 => self.prlh = value & 0xFFFF,
-            0x0C => self.prll = value & 0xFFFF,
-            0x10 => self.divh = value & 0xFFFF,
-            0x14 => self.divl = value & 0xFFFF,
-            0x18 => {
-                self.cnth = value & 0xFFFF;
-                self.cnt = ((self.cnth as u32) << 16) | (self.cntl as u32);
-                self.last_cnt = self.cnt;
+            // Hardware flags are cleared by zero. Complete APB writes
+            // immediately rather than simulating the two-cycle handshake.
+            0x04 => self.crl = RTOFF | (self.crl & value & 15) | (value & CNF),
+            0x08 | 0x0c => {
+                self.reload = if offset == 8 {
+                    (self.reload & 0xffff) | (half << 16)
+                } else {
+                    (self.reload & 0xffff_0000) | half
+                };
+                self.div_counter = 0;
             }
-            0x1C => {
-                self.cntl = value & 0xFFFF;
-                self.cnt = ((self.cnth as u32) << 16) | (self.cntl as u32);
-                self.last_cnt = self.cnt;
-            }
-            0x20 => self.alrh = value & 0xFFFF,
-            0x24 => self.alrl = value & 0xFFFF,
+            0x18 => self.cnt = (self.cnt & 0xffff) | (half << 16),
+            0x1C => self.cnt = (self.cnt & 0xffff_0000) | half,
+            0x20 => self.alarm = (self.alarm & 0xffff) | (half << 16),
+            0x24 => self.alarm = (self.alarm & 0xffff_0000) | half,
             _ => {}
         }
     }

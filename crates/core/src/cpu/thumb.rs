@@ -2296,11 +2296,11 @@ pub fn exec16(
             // is complete at halt, so on wake we resume AFTER it. Applies
             // in both delivery modes: inline delivery takes the exception
             // on a later iteration, lazy dispatch via rustcpu_dispatch.
-            // A pending interrupt with PRIMASK clear means no sleep (the
-            // exception is taken on the next run-loop iteration).
+            // An eligible pending interrupt completes WFI even when
+            // PRIMASK defers the actual handler until interrupts resume.
             if op == 0xBF30 || op == 0xBF20 {
                 adv(cpu, pc, 2);
-                if !(sys.p.nvic.borrow().has_pending() && cpu.regs.primask == 0) {
+                if !cpu.wfi_ready(sys) {
                     cpu.sleeping = true;
                     sys.cpu_sleeping.set(true);
                 }

@@ -47,12 +47,10 @@ pub(crate) fn is_periph(addr: u32) -> bool {
 /// 0xB8000000, ...). Peripheral addresses route into the Rust model of the
 /// system this memory was created for.
 ///
-/// Flash is execute/read-only for the guest: normal `write8` stores to flash
-/// are ignored (real flash needs an erase/program sequence). `load()` bypasses
-/// the protection
-/// and is the only way to get firmware into flash.
+/// Main flash and its boot alias share one erased, per-instance arena with
+/// the FPEC. Only load() and a completed controller operation modify it.
 pub struct FlatMemory {
-    pub flash: Vec<u8>,
+    pub(crate) flash: Rc<[Cell<u8>]>,
     pub ram: Vec<u8>,
     pub extra: Vec<MemRegion>,
     pub flash_base: u32,
@@ -67,8 +65,10 @@ pub struct FlatMemory {
 
 impl FlatMemory {
     pub fn new(sys: Rc<WasmSystem>, flash_size: usize, ram_size: usize) -> Self {
+        let flash: Rc<[Cell<u8>]> = vec![Cell::new(0xff); flash_size].into();
+        sys.p.bind_flash(flash.clone());
         Self {
-            flash: vec![0; flash_size],
+            flash,
             ram: vec![0; ram_size],
             extra: Vec::new(),
             flash_base: 0x08000000,
@@ -78,9 +78,13 @@ impl FlatMemory {
         }
     }
 
-    fn in_flash(&self, addr: u32) -> bool {
+    pub(super) fn in_flash(&self, addr: u32) -> bool {
         addr >= self.flash_base && (addr - self.flash_base) < self.flash.len() as u32
     }
+    fn special(&self, addr: u32) -> bool {
+        addr < self.flash.len() as u32 || (0x1fff_f7e0..0x1fff_f810).contains(&addr)
+    }
+
     fn in_ram(&self, addr: u32) -> bool {
         addr >= self.ram_base && (addr - self.ram_base) < self.ram.len() as u32
     }
@@ -118,7 +122,7 @@ impl FlatMemory {
         for (i, &b) in data.iter().enumerate() {
             let a = base.wrapping_add(i as u32);
             if self.in_flash(a) {
-                self.flash[(a - self.flash_base) as usize] = b;
+                self.flash[(a - self.flash_base) as usize].set(b);
             } else if self.in_ram(a) {
                 self.ram[(a - self.ram_base) as usize] = b;
             } else if is_periph(a) {
@@ -230,7 +234,7 @@ impl Memory for FlatMemory {
         if self.in_flash(addr) {
             let o = (addr - self.flash_base) as usize;
             if o + 1 < self.flash.len() {
-                return (unsafe { *self.flash.get_unchecked(o) as u16 }) | ((unsafe { *self.flash.get_unchecked(o + 1) as u16 }) << 8);
+                return (unsafe { self.flash.get_unchecked(o).get() as u16 }) | ((unsafe { self.flash.get_unchecked(o + 1).get() as u16 }) << 8);
             }
             return self.read16_slow(addr);
         } else if self.in_ram(addr) {
@@ -247,6 +251,7 @@ impl Memory for FlatMemory {
             }
             return self.read16_slow(addr);
         }
+        if self.special(addr) { return self.read16_slow(addr); }
         // Unmapped: legacy lands bad on the LAST byte touched (addr+1).
         self.bad.set(Some(addr.wrapping_add(1)));
         0
@@ -262,7 +267,7 @@ impl Memory for FlatMemory {
         if self.in_flash(addr) {
             let o = (addr - self.flash_base) as usize;
             if o + 1 < self.flash.len() {
-                return (unsafe { *self.flash.get_unchecked(o) as u16 }) | ((unsafe { *self.flash.get_unchecked(o + 1) as u16 }) << 8);
+                return (unsafe { self.flash.get_unchecked(o).get() as u16 }) | ((unsafe { self.flash.get_unchecked(o + 1).get() as u16 }) << 8);
             }
         } else if self.in_ram(addr) {
             let o = (addr - self.ram_base) as usize;
@@ -297,10 +302,10 @@ impl Memory for FlatMemory {
         if self.in_flash(addr) {
             let o = (addr - self.flash_base) as usize;
             if o + 3 < self.flash.len() {
-                return (unsafe { *self.flash.get_unchecked(o) as u32 })
-                    | ((unsafe { *self.flash.get_unchecked(o + 1) as u32 }) << 8)
-                    | ((unsafe { *self.flash.get_unchecked(o + 2) as u32 }) << 16)
-                    | ((unsafe { *self.flash.get_unchecked(o + 3) as u32 }) << 24);
+                return (unsafe { self.flash.get_unchecked(o).get() as u32 })
+                    | ((unsafe { self.flash.get_unchecked(o + 1).get() as u32 }) << 8)
+                    | ((unsafe { self.flash.get_unchecked(o + 2).get() as u32 }) << 16)
+                    | ((unsafe { self.flash.get_unchecked(o + 3).get() as u32 }) << 24);
             }
             return self.read32_slow(addr);
         } else if self.in_ram(addr) {
@@ -323,6 +328,7 @@ impl Memory for FlatMemory {
             }
             return self.read32_slow(addr);
         }
+        if self.special(addr) { return self.read32_slow(addr); }
         // Unmapped: legacy lands bad on the LAST byte touched (addr+3).
         self.bad.set(Some(addr.wrapping_add(3)));
         0
@@ -360,6 +366,15 @@ impl Memory for FlatMemory {
             self.sys.p.write(&self.sys, addr, 2, v as u32);
             return;
         }
+        if self.in_flash(addr) || (0x1fff_f800..0x1fff_f810).contains(&addr) {
+            if self.sys.mpu_gate_on() &&
+                (!self.sys.mpu_check_data_slow(addr, true) || !self.sys.mpu_check_data_slow(addr + 1, true)) {
+                return;
+            }
+            if self.sys.watch_on() { self.sys.swd.check_watch(addr, 2, true); }
+            self.sys.p.flash_store(&self.sys, addr, v);
+            return;
+        }
         // One region resolve per halfword (old body: 2x gated byte stores).
         if self.sys.mpu_gate_on() || self.sys.watch_on() {
             core::hint::cold_path();
@@ -370,16 +385,6 @@ impl Memory for FlatMemory {
             if o + 1 < self.ram.len() {
                 unsafe { *self.ram.get_unchecked_mut(o) = (v & 0xFF) as u8; }
                 unsafe { *self.ram.get_unchecked_mut(o + 1) = (v >> 8) as u8; }
-                return;
-            }
-            return self.write16_slow(addr, v);
-        } else if self.in_flash(addr) {
-            // Flash protection: guest stores are ignored (see struct docs).
-            // Contained or not, nothing lands — but an unmapped TAIL byte
-            // must still record bad like the legacy path, so only take the
-            // fast lane when the whole halfword is in flash.
-            let o = (addr - self.flash_base) as usize;
-            if o + 1 < self.flash.len() {
                 return;
             }
             return self.write16_slow(addr, v);
@@ -465,10 +470,10 @@ impl FlatMemory {
             let o = (pc - self.flash_base) as usize;
             if o + 3 < self.flash.len() {
                 return Some(
-                    (unsafe { *self.flash.get_unchecked(o) as u32 })
-                        | ((unsafe { *self.flash.get_unchecked(o + 1) as u32 }) << 8)
-                        | ((unsafe { *self.flash.get_unchecked(o + 2) as u32 }) << 16)
-                        | ((unsafe { *self.flash.get_unchecked(o + 3) as u32 }) << 24),
+                    (unsafe { self.flash.get_unchecked(o).get() as u32 })
+                        | ((unsafe { self.flash.get_unchecked(o + 1).get() as u32 }) << 8)
+                        | ((unsafe { self.flash.get_unchecked(o + 2).get() as u32 }) << 16)
+                        | ((unsafe { self.flash.get_unchecked(o + 3).get() as u32 }) << 24),
                 );
             }
             return None;
@@ -514,8 +519,8 @@ impl FlatMemory {
         if self.in_flash(a) {
             let o = (a - self.flash_base) as usize;
             if o + 1 < self.flash.len() {
-                return (unsafe { *self.flash.get_unchecked(o) as u16 })
-                    | ((unsafe { *self.flash.get_unchecked(o + 1) as u16 }) << 8);
+                return (unsafe { self.flash.get_unchecked(o).get() as u16 })
+                    | ((unsafe { self.flash.get_unchecked(o + 1).get() as u16 }) << 8);
             }
             return 0;
         } else if self.in_ram(a) {
@@ -543,12 +548,16 @@ impl FlatMemory {
         // re-emitting a bounds check per byte (the #1 cost in the fetch
         // path after devirtualization).
         if self.in_flash(addr) {
-            unsafe { *self.flash.get_unchecked((addr - self.flash_base) as usize) }
+            unsafe { self.flash.get_unchecked((addr - self.flash_base) as usize).get() }
         } else if self.in_ram(addr) {
             unsafe { *self.ram.get_unchecked((addr - self.ram_base) as usize) }
         } else if let Some(idx) = self.extra_idx(addr) {
             let r = &self.extra[idx];
             unsafe { *r.data.get_unchecked((addr - r.base) as usize) }
+        } else if addr < self.flash.len() as u32 {
+            self.flash[addr as usize].get()
+        } else if (0x1fff_f7e0..0x1fff_f810).contains(&addr) {
+            self.sys.p.read(&self.sys, addr, 1) as u8
         } else {
             self.bad.set(Some(addr));
             0
@@ -558,7 +567,7 @@ impl FlatMemory {
     #[inline(always)]
     fn write8_raw_unchecked(&mut self, addr: u32, v: u8) {
         if self.in_flash(addr) {
-            // flash protection: guest stores are ignored (see struct docs)
+            // Byte stores never program halfword-wide flash.
         } else if self.in_ram(addr) {
             unsafe { *self.ram.get_unchecked_mut((addr - self.ram_base) as usize) = v; }
         } else if let Some(idx) = self.extra_idx(addr) {

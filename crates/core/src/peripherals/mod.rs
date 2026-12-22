@@ -148,6 +148,8 @@ pub trait Peripheral {
     fn pwr_wkup_edge(&mut self, _sys: &System, _rising: bool) {}
     /// Configured (sysclk, hclk, pclk1, pclk2) in Hz, if this is RCC.
     fn rcc_clocks(&self) -> Option<(u32, u32, u32, u32)> { None }
+    /// SYSCLK and the combined AHB, APB2 and ADC divider.
+    fn rcc_adc_source(&self) -> Option<(u32, u32)> { None }
     /// MCO pin output in Hz, if this is RCC.
     fn rcc_mco(&self) -> Option<u32> { None }
     /// Returns AFIO MAPR remap bits for this peripheral, if applicable.
@@ -156,9 +158,6 @@ pub trait Peripheral {
     fn remap_status(&self, _name: &str) -> Option<u32> { None }
     /// AFIO MAPR SWJ_CFG debug-port mode (only AFIO implements meaningfully).
     fn swj_cfg(&self) -> u32 { 0 }
-    /// FLASH option USER.WDG_SW clear = hardware watchdog (auto-started).
-    /// Only FLASH implements meaningfully.
-    fn flash_wdg_hw(&self) -> bool { false }
     /// Returns the current PWM duty (0-100) of a timer channel, if this is a timer.
     fn pwm_duty(&self, _channel: u32) -> Option<u32> { None }
     /// Peripheral DMA request (e.g. ADC end-of-conversion): triggers a configured
@@ -181,10 +180,8 @@ pub trait Peripheral {
     /// Set the modeled supply voltage in mV (PVD entry point). Returns the
     /// new PVDO level; only PWR implements meaningfully.
     fn pwr_set_supply(&mut self, _sys: &System, _mv: u32) -> bool { false }
-    /// FLASH ACR wait-state setting (ACR LATENCY bits) for the DWT cycle
-    /// counter. Default 0 (no wait states).
-    fn flash_latency(&self) -> u32 { 0 }    /// STOP-mode exit: fall back to HSI (SWS=00, SW kept).
-    fn rcc_wake_from_stop(&mut self) {}
+    /// STOP-mode exit: fall back to HSI (SWS=00, SW kept).
+    fn rcc_wake_from_stop(&mut self, _sys: &System) {}
     /// Last regular conversion result (for dual-mode DR packing).
     fn adc_data_reg(&self) -> u32 { 0 }
     /// 12-bit voltage a peripheral drives on a GPIO pin (DAC output), if any.
@@ -222,6 +219,12 @@ pub struct Peripherals {
     pub nvic: RefCell<nvic::Nvic>,
     pub gpio: RefCell<GpioPorts>,
     rcc_enrs: RefCell<(u32, u32, u32)>,
+    backup: RefCell<rtc::BackupDomain>,
+    flash: RefCell<flash::Flash>,
+    pub(crate) flash_ready: core::cell::Cell<u64>,
+    dbp: core::cell::Cell<bool>,
+    // RobotSim uses a fixed wall-independent timebase even when HCLK changes.
+    board_hz: core::cell::Cell<Option<u32>>,
     /// Auxiliary Control Register (SCB ACTRL @ 0xE000E008, RW): DISMCYCINT/
     /// DISFOLD cycle-count subtilities only — stored, no timing effect.
     /// Handled here (like STIR) so both maps route it without touching
@@ -284,7 +287,7 @@ fn extract_svd_max_offset(p: &PeripheralInfo) -> u32 {
 }
 
 fn name_has_tick(name: &str) -> bool {
-    name.starts_with("TIM") || name.starts_with("DMA") || name == "RTC" || name.starts_with("ADC")
+    name.starts_with("TIM") || name.starts_with("DMA") || name == "FLASH" || name == "RTC" || name.starts_with("ADC")
         || name.starts_with("USART") || name.starts_with("UART") || name == "USB" || name == "DWT"
         || name.starts_with("USB_OTG") || name == "IWDG" || name == "WWDG"
 }
@@ -309,7 +312,7 @@ impl Peripherals {
     pub const DBG_IDCODE_ADDR: u32 = 0xE004_2000;
 
     /// 96-bit device UID words @ 0x1FFFF7E8 (system memory, read-only).
-    /// Fixed constant serial (GD32's layout differs; noted, not modeled).
+    /// Fixed synthetic default, replaceable per instance (GD32 layout differs).
     /// Routed here so both maps answer without a bus window.
     pub const UID_ADDR: u32 = 0x1FFF_F7E8;
     pub const UID_WORDS: [u32; 3] = [0x0031_0033, 0x3231_3034, 0x3837_3635];
@@ -331,6 +334,11 @@ impl Peripherals {
             nvic: RefCell::new(nvic::Nvic::default()),
             gpio: RefCell::new(gpio),
             rcc_enrs,
+            backup: RefCell::default(),
+            flash: RefCell::default(),
+            flash_ready: core::cell::Cell::new(0),
+            dbp: core::cell::Cell::new(false),
+            board_hz: core::cell::Cell::new(None),
             actrl: core::cell::Cell::new(0),
         };
 
@@ -411,7 +419,7 @@ impl Peripherals {
             .or_else(|| Gpio::new(name))
             .or_else(|| Usart::new(name, ext_devices))
             .or_else(|| Rcc::new(name))
-            .or_else(|| Flash::new(name))
+            .or_else(|| FlashBus::new(name))
             .or_else(|| Pwr::new(name))
             .or_else(|| Wwdg::new(name))
             .or_else(|| Iwdg::new(name))
@@ -442,6 +450,11 @@ impl Peripherals {
             nvic: RefCell::new(nvic::Nvic::default()),
             gpio: RefCell::new(gpio),
             rcc_enrs,
+            backup: RefCell::default(),
+            flash: RefCell::default(),
+            flash_ready: core::cell::Cell::new(0),
+            dbp: core::cell::Cell::new(false),
+            board_hz: core::cell::Cell::new(None),
             actrl: core::cell::Cell::new(0),
         };
 
@@ -753,8 +766,15 @@ impl Peripherals {
         if addr == Self::DBG_IDCODE_ADDR {
             return sys.dbg_idcode.get();
         }
-        if (Self::UID_ADDR..Self::UID_ADDR + 12).contains(&addr) && addr % 4 == 0 {
-            return Self::UID_WORDS[((addr - Self::UID_ADDR) / 4) as usize];
+        if (0x1fff_f7e0..0x1fff_f810).contains(&addr) {
+            if let Some(data) = self.signature(addr, size) { return data; }
+        }
+        // Synthetic CoreSight ROM-table IDs. PID part follows the selected
+        // device code. No silicon-specific lot or revision is implied.
+        if (0xe00f_ffd0..=0xe00f_ffff).contains(&addr) {
+            let code = sys.dbg_idcode.get() & 0xfff;
+            let fields = [0, 0, 0, 0, code & 0xff, code >> 8, 0, 0, 0x0d, 0x10, 5, 0xb1];
+            return if addr & 3 == 0 { fields[((addr - 0xe00f_ffd0) / 4) as usize] } else { 0 };
         }
         // NVIC priority registers are byte-addressable, bypass alignment
         if Self::nvic_priority_check(addr) {
@@ -949,10 +969,7 @@ impl Peripherals {
 
     /// FLASH wait states (ACR LATENCY) for wait-state-aware cycle counting.
     pub fn flash_latency(&self) -> u32 {
-        if let Some(slot) = self.bus.borrow().get(0x4002_2000) {
-            return slot.peripheral.borrow().flash_latency();
-        }
-        0
+        self.flash.borrow().acr & 7
     }
 
     /// PWR standby selection (CR PDDS) for power-state queries.
@@ -1094,11 +1111,9 @@ impl Peripherals {
         }
     }
 
-    /// Optional RTC oscillator and virtual board tick rates in Hz.
-    pub fn rtc_clock(&self, rate: Option<(u32, u32)>) {
-        if let Some(slot) = self.bus.borrow().get(0x4000_2800) {
-            slot.peripheral.borrow_mut().rtc_clock(rate);
-        }
+    /// Set once at board construction. Generic CPU-only users count HCLK cycles.
+    pub fn board_clock(&self, ticks_per_second: u32) {
+        self.board_hz.set(Some(ticks_per_second.max(1)));
     }
 
     /// Connect a board device after the CPU has been initialized. A scene
@@ -1164,6 +1179,13 @@ impl Peripherals {
             return slot.peripheral.borrow().can_match_for(tir, true);
         }
         None
+    }
+
+    fn adc_source(&self) -> Option<(u32, u32)> {
+        let bus = self.bus.borrow();
+        let rcc = bus.get(0x4002_1000)?;
+        let result = rcc.peripheral.borrow().rcc_adc_source();
+        result
     }
 
     /// Configured clocks (sysclk, hclk, pclk1, pclk2) in Hz from the RCC
@@ -1280,9 +1302,9 @@ impl Peripherals {
     }
 
     /// STOP-mode exit hook (called on wake from deep sleep): HSI fallback.
-    pub fn rcc_wake_from_stop(&self, _sys: &System) {
+    pub fn rcc_wake_from_stop(&self, sys: &System) {
         if let Some(slot) = self.bus.borrow().get(0x4002_1000) {
-            slot.peripheral.borrow_mut().rcc_wake_from_stop();
+            slot.peripheral.borrow_mut().rcc_wake_from_stop(sys);
         }
     }
 
@@ -1351,12 +1373,7 @@ impl Peripherals {
     /// Hardware-watchdog option (FLASH OBR USER.WDG_SW clear): the IWDG
     /// runs from reset without a KR start.
     pub fn flash_wdg_hw(&self) -> bool {
-        if let Some(slot) = self.bus.borrow().get(0x4002_2000) {
-            if let Ok(p) = slot.peripheral.try_borrow() {
-                return p.flash_wdg_hw();
-            }
-        }
-        false
+        self.flash.borrow().obr & 4 == 0
     }
 
     /// Raise a fault through the SCB (CFSR/HFSR/BFAR + NVIC escalation).
@@ -1380,11 +1397,11 @@ use i2c::I2c;
 use scb::Scb;
 use tim::Timer;
 use adc::Adc;
-use flash::Flash;
+use flash::FlashBus;
 use pwr::Pwr;
 use wwdg::Wwdg;
 use iwdg::Iwdg;
-use rtc::Rtc;
+use rtc::RtcBus as Rtc;
 use crc::Crc;
 use rcc::Rcc;
 use can::Can;

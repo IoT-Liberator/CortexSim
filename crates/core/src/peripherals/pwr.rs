@@ -80,6 +80,7 @@ impl Peripheral for Pwr {
             0x00 => {
                 let old = self.pvdo();
                 self.cr = value & 0x1FF;
+                sys.p.dbp.set(self.cr & (1 << 8) != 0);
                 let new = self.pvdo();
                 // PVD edge (PVDE or PLS change crossing the supply):
                 // report it to EXTI line 16 (gating lives there).

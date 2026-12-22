@@ -209,16 +209,7 @@ impl Cpu {
         // handler. PendSV may select a different task's frame on return.
         let xpsr = self.live_xpsr() | 0x0100_0000;
         self.restore_it(0);
-        // Exception entry wakes the core (WFI sleeps until an interrupt is
-        // delivered; without this a sleeping core never resumes, since the
-        // driver pumps take_exception for every dispatch).
-        // STOP exit (was in deep sleep): the system clock falls back to
-        // HSI until firmware re-selects (SWS=00, SW kept).
-        if self.sleeping && sys.p.in_deep_sleep() {
-            sys.p.rcc_wake_from_stop(sys);
-        }
-        self.sleeping = false;
-        sys.cpu_sleeping.set(false);
+        self.wake(sys);
         self.exc_stack.push(irq);
         // Bank the thread stack, then run the handler on MSP. The frame
         // goes onto the CURRENT stack (PSP if thread+PSP, else MSP) — this
@@ -411,6 +402,20 @@ impl Cpu {
         true
     }
 
+    fn wake(&mut self, sys: &WasmSystem) {
+        if self.sleeping && sys.p.in_deep_sleep() {
+            sys.p.rcc_wake_from_stop(sys);
+        }
+        self.sleeping = false;
+        sys.cpu_sleeping.set(false);
+    }
+
+    /// WFI can complete before exception entry. Check priority and NVIC
+    /// enablement as if PRIMASK were zero, without consuming the request.
+    fn wfi_ready(&self, sys: &WasmSystem) -> bool {
+        sys.p.nvic.borrow().has_pending_masked(0, self.regs.basepri)
+    }
+
     pub fn run(&mut self, sys: &WasmSystem, mem: &mut FlatMemory, budget: u32) -> u32 {
         let mut done = 0;
         while done < budget {
@@ -418,7 +423,10 @@ impl Cpu {
                 break;
             }
             if self.sleeping {
-                break;
+                if self.regs.primask == 0 || !self.wfi_ready(sys) {
+                    break;
+                }
+                self.wake(sys);
             }
             // Debug halt (DHCSR C_HALT / watchpoint trip / VC_HARDERR):
             // one mirror load + branch, same discipline as the WFI check
@@ -443,6 +451,20 @@ impl Cpu {
                 core::hint::cold_path();
                 if self.mpu_exec_denied(sys, mem, pc) {
                     break;
+                }
+            }
+            // A single-bank F1 stalls on flash fetch during a program/erase.
+            // Charge the board time up to this slice's boundary. SRAM routines
+            // can still run, e.g. to poll FLASH_SR. No instruction is retired.
+            if sys.p.flash_ready.get() != 0 {
+                core::hint::cold_path();
+                let wait = sys.p.flash_ready.get().saturating_sub(sys.effective_instruction_count());
+                if wait == 0 {
+                    sys.p.finish_flash(sys);
+                } else if mem.in_flash(pc) || pc < mem.flash.len() as u32 {
+                    done += wait.min(u64::from(budget - done)) as u32;
+                    sys.batch_progress_store(done);
+                    continue;
                 }
             }
             // Fused wide fetch: one region resolve serves both halfwords

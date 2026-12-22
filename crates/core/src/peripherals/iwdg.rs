@@ -60,9 +60,9 @@ impl Iwdg {
             return;
         }
 
-        // The board credits one HCLK period per virtual instruction unit.
-        // Host time spent paused contributes no cycles.
-        let hz = u64::from(sys.p.rcc_clocks().1);
+        // The robot board advances on a fixed virtual timeline, including
+        // STOP and its HSI wake-up. A CPU-only bench still counts HCLK cycles.
+        let hz = u64::from(sys.p.board_hz.get().unwrap_or_else(|| sys.p.rcc_clocks().1));
         if self.hclk_hz != hz {
             self.phase = self.phase * hz / self.hclk_hz;
             for busy in &mut self.updates {

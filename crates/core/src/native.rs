@@ -188,6 +188,8 @@ impl Mcu {
     /// `dsp` is always false here (Cortex-M3 has no DSP extension).
     pub fn rustcpu_init(&mut self, sp: u32, pc: u32, flash_size: u32, ram_size: u32) {
         let mut cpu = Cpu::new(sp, pc | 1);
+        self.sys.cpu_sleeping.set(false);
+        self.sys.set_intr_masks(0, 0);
         cpu.dsp = false;
         cpu.deliver_irqs = false; // lazy batch-boundary dispatch
         let mem = FlatMemory::new(self.sys.clone(), flash_size as usize, ram_size as usize);
