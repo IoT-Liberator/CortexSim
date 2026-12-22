@@ -1,0 +1,21 @@
+# Probe firmware for the STM32F412 models: built from source by
+# crates/core/tests/stm32f412_probe.rs. No external crates, no vendor code.
+[package]
+name = "probe-stm32f412"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[[bin]]
+name = "probe-stm32f412"
+path = "src/main.rs"
+test = false
+bench = false
+
+[profile.release]
+opt-level = "s"
+panic = "abort"
+debug = 1
+lto = true
+
+[workspace]
