@@ -4,6 +4,7 @@ version = "0.1.0"
 edition = "2021"
 license = "MIT"
 publish = false
+default-run = "cortexsim-diffuzz"
 description = "Differential fuzzing of cortexsim-core's FPv4-SP and DSP instructions against Unicorn"
 
 [workspace]
