@@ -95,6 +95,7 @@ impl Mcu {
         let sys = self.sys();
         let boot = sys.boot_pin_high.get();
         // Fresh model state (mirrors init(): counters, pins, bootloader).
+        sys.p.restore_flash_profile(sys.p.flash_profile());
         sys.set_instruction_count(0);
         sys.batch_progress_store(0);
         sys.gpio_pin_events.borrow_mut().clear();

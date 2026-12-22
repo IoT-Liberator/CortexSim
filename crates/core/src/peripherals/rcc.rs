@@ -10,7 +10,6 @@ pub struct Rcc {
     ahbenr: u32,
     apb2enr: u32,
     apb1enr: u32,
-    bdcr: u32,
     csr: u32,
 }
 
@@ -31,7 +30,6 @@ impl Rcc {
                 ahbenr: 0x0000_0014,
                 apb2enr: 0x0000_0000,
                 apb1enr: 0x0000_0000,
-                bdcr: 0x0000_0000,
                 csr: 0x0C00_0000,
             }))
         } else {
@@ -45,19 +43,21 @@ impl Rcc {
     /// only HSERDY clears. Returns true when CSS fired.
     pub fn fail_hse(&mut self, sys: &crate::system::System) -> bool {
         self.cr &= !(1 << 17); // HSERDY clears: the oscillator is dead
-        if self.cr & (1 << 19) == 0 {
-            return false;
+        let css = self.cr & (1 << 19) != 0;
+        if css {
+            self.cir |= 1 << 7; // CSSF
+            self.cfgr &= !(3 << 2); // SWS falls back to HSI (SW kept)
+            sys.p.nvic.borrow_mut().set_intr_pending(-14); // NMI
         }
-        self.cir |= 1 << 7; // CSSF
-        self.cfgr &= !(3 << 2); // SWS falls back to HSI (SW kept)
-        sys.p.nvic.borrow_mut().set_intr_pending(-14); // NMI
-        true
+        sys.p.backup.borrow_mut().reclock(sys, self.cr, self.csr, self.clocks_hz().1);
+        css
     }
 
-    /// STOP-mode exit: the system clock is HSI until firmware re-selects
-    /// (SWS=00, SW kept). Called on wake from deep sleep.
-    pub fn wake_from_stop(&mut self) {
+    /// The system resumes on HSI. HSE and PLL require an explicit restart.
+    pub fn wake_from_stop(&mut self, sys: &System) {
+        self.cr = (self.cr & !0x0303_0000) | 3;
         self.cfgr &= !(3 << 2);
+        sys.p.backup.borrow_mut().reclock(sys, self.cr, self.csr, self.clocks_hz().1);
     }
 
     /// SYSCLK in Hz decoded from CFGR (SW/PLLSRC/PLLMUL). Deliberately
@@ -129,7 +129,7 @@ impl Rcc {
 
 impl Default for Rcc {
     fn default() -> Self {
-        Self { cr: 0, cfgr: 0, cir: 0, apb2rstr: 0, apb1rstr: 0, ahbenr: 0, apb2enr: 0, apb1enr: 0, bdcr: 0, csr: 0 }
+        Self { cr: 0, cfgr: 0, cir: 0, apb2rstr: 0, apb1rstr: 0, ahbenr: 0, apb2enr: 0, apb1enr: 0, csr: 0 }
     }
 }
 
@@ -138,15 +138,19 @@ impl Peripheral for Rcc {
         self.csr = (self.csr & !0xfc00_0000) | (flags & 0xfc00_0000);
     }
     fn rcc_clocks(&self) -> Option<(u32, u32, u32, u32)> { Some(self.clocks_hz()) }
+    fn rcc_adc_source(&self) -> Option<(u32, u32)> {
+        let adcpre = 2 * (1 + ((self.cfgr >> 14) & 3));
+        Some((self.sysclk_hz(), self.ahb_div() * self.apb_div(11) * adcpre))
+    }
     fn rcc_mco(&self) -> Option<u32> { Some(self.mco_hz()) }
     fn rcc_fail_hse(&mut self, sys: &crate::system::System) -> bool {
         self.fail_hse(sys)
     }
-    fn rcc_wake_from_stop(&mut self) {
-        self.wake_from_stop()
+    fn rcc_wake_from_stop(&mut self, sys: &System) {
+        self.wake_from_stop(sys)
     }
 
-    fn read(&mut self, _sys: &System, offset: u32) -> u32 {
+    fn read(&mut self, sys: &System, offset: u32) -> u32 {
         match offset {
             0x00 => self.cr,
             0x04 => self.cfgr,
@@ -156,13 +160,21 @@ impl Peripheral for Rcc {
             0x14 => self.ahbenr,
             0x18 => self.apb2enr,
             0x1C => self.apb1enr,
-            0x20 => self.bdcr,
+            0x20 => sys.p.backup.borrow().bdcr,
             0x24 => self.csr,
             _ => 0
         }
     }
 
-    fn write(&mut self, _sys: &System, offset: u32, value: u32) {
+    fn peek(&self, offset: u32) -> Option<u32> {
+        match offset {
+            0x18 => Some(self.apb2enr),
+            0x1c => Some(self.apb1enr),
+            _ => None,
+        }
+    }
+
+    fn write(&mut self, sys: &System, offset: u32, value: u32) {
         match offset {
             0x00 => {
                 let mut cr = value;
@@ -188,9 +200,9 @@ impl Peripheral for Rcc {
             0x18 => self.apb2enr = value,
             0x1C => self.apb1enr = value,
             0x20 => {
-                let lserdy = if value & 1 != 0 { 1 << 1 } else { 0 };
-                self.bdcr = (value & 0x1FF) | lserdy;
-                if value & (1 << 15) != 0 { self.bdcr &= !(1 << 15); }
+                if sys.p.dbp.get() {
+                    sys.p.backup.borrow_mut().write_bdcr(sys, value, self.cr, self.csr, self.clocks_hz().1);
+                }
             }
             0x24 => {
                 let flags = if value & (1 << 24) != 0 { 0 } else { self.csr & 0xFC00_0000 };
@@ -198,5 +210,50 @@ impl Peripheral for Rcc {
             }
             _ => {},
         }
+        if matches!(offset, 0x00 | 0x04 | 0x24) {
+            sys.p.backup.borrow_mut().reclock(sys, self.cr, self.csr, self.clocks_hz().1);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::Mcu;
+    const RCC: u32 = 0x4002_1000;
+    const DIV: u32 = 0x4000_2814;
+
+    fn hse_clock() -> Mcu {
+        let m = Mcu::new();
+        m.sys().p.board_clock(72_000_000);
+        m.periph_write(RCC + 0x1c, 4, 3 << 27);
+        m.periph_write(0x4000_7000, 4, 1 << 8);
+        m.periph_write(RCC, 4, 1 | (1 << 16) | (1 << 24));
+        m.periph_write(RCC + 0x20, 4, 0x8300);
+        m.step_batch(1152); // 72 MHz divided by (8 MHz / 128)
+        assert_eq!(m.periph_read(DIV, 2), 0x7ffe);
+        m
+    }
+
+    #[test]
+    fn hse_failure_gates_divided_clock_with_or_without_css() {
+        for css in [false, true] {
+            let m = hse_clock();
+            m.periph_write(RCC, 4, 1 | (1 << 16) | ((css as u32) << 19));
+            assert_eq!(m.rcc_fail_hse(), css);
+            m.step_batch(1152);
+            assert_eq!(m.periph_read(DIV, 2), 0x7ffe);
+        }
+    }
+
+    #[test]
+    fn hse_rtc_waits_for_explicit_restart_after_stop() {
+        let m = hse_clock();
+        m.sys().p.rcc_wake_from_stop(m.sys());
+        assert_eq!(m.periph_read(RCC, 4) & 0x0303_0003, 3);
+        m.step_batch(1152);
+        assert_eq!(m.periph_read(DIV, 2), 0x7ffe);
+        m.periph_write(RCC, 4, 1 | (1 << 16));
+        m.step_batch(1152);
+        assert_eq!(m.periph_read(DIV, 2), 0x7ffd);
     }
 }

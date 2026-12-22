@@ -2,7 +2,6 @@ use crate::system::System;
 use super::Peripheral;
 
 pub struct Bkp {
-    dr: [u16; 10],
     rtccr: u32,
     cr: u32,
     csr: u32,
@@ -11,7 +10,7 @@ pub struct Bkp {
 impl Bkp {
     pub fn new(name: &str) -> Option<Box<dyn Peripheral>> {
         if name == "BKP" {
-            Some(Box::new(Self { dr: [0; 10], rtccr: 0, cr: 0, csr: 0 }))
+            Some(Box::new(Self { rtccr: 0, cr: 0, csr: 0 }))
         } else {
             None
         }
@@ -26,7 +25,7 @@ impl Bkp {
         }
         let tpal = self.cr & 2 != 0;
         if (rising && !tpal) || (!rising && tpal) {
-            self.dr = [0; 10];
+            sys.p.backup.borrow_mut().dr = [0; 10];
             self.csr |= (1 << 8) | (1 << 9); // TEF + TIF
             sys.p.nvic.borrow_mut().set_intr_pending(2);
         }
@@ -39,12 +38,12 @@ impl Peripheral for Bkp {
         true
     }
 
-    fn read(&mut self, _sys: &System, offset: u32) -> u32 {
+    fn read(&mut self, sys: &System, offset: u32) -> u32 {
         match offset {
             0x2C => self.rtccr,
             0x04..=0x28 if (offset - 0x04) % 4 == 0 => {
                 let i = ((offset - 0x04) / 4) as usize;
-                self.dr.get(i).copied().unwrap_or(0) as u32
+                sys.p.backup.borrow().dr[i] as u32
             }
             0x30 => self.cr,
             0x34 => self.csr,
@@ -52,12 +51,13 @@ impl Peripheral for Bkp {
         }
     }
 
-    fn write(&mut self, _sys: &System, offset: u32, value: u32) {
+    fn write(&mut self, sys: &System, offset: u32, value: u32) {
+        if !sys.p.dbp.get() || sys.p.backup.borrow().resetting() { return; }
         match offset {
             0x2C => self.rtccr = value & 0x3FF,
             0x04..=0x28 if (offset - 0x04) % 4 == 0 => {
                 let i = ((offset - 0x04) / 4) as usize;
-                if let Some(r) = self.dr.get_mut(i) { *r = value as u16; }
+                sys.p.backup.borrow_mut().dr[i] = value as u16;
             }
             0x30 => self.cr = value & 0x03, // TPE + TPAL
             0x34 => {

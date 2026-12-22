@@ -63,9 +63,9 @@ pub(crate) fn tim_chan_pin(name: &str, ch: u8, remap: u32) -> Option<(u8, u8)> {
         "TIM1" => &[(0, 8), (0, 9), (0, 10), (0, 11)], // no remap on Bluepill F103C8
         "TIM2" => match remap & 3 {
             0 => &[(0, 0), (0, 1), (0, 2), (0, 3)],
-            1 => &[(0, 15), (1, 3), (1, 10), (1, 11)],
+            1 => &[(0, 15), (1, 3), (0, 2), (0, 3)],
             2 => &[(0, 0), (0, 1), (1, 10), (1, 11)],
-            _ => &[(0, 15), (1, 3), (0, 2), (0, 3)],
+            _ => &[(0, 15), (1, 3), (1, 10), (1, 11)],
         },
         "TIM3" => match remap & 3 {
             0 => &[(0, 6), (0, 7), (1, 0), (1, 1)],
@@ -646,10 +646,13 @@ impl Peripheral for Timer {
     fn peek(&self, offset: u32) -> Option<u32> {
         match offset {
             0x00 => Some(self.cr1),
+            0x18 => Some(self.ccmr1),
             0x1c => Some(self.ccmr2),
             0x20 => Some(self.ccer),
+            0x24 => Some(self.cnt),
             0x2c => Some(self.arr),
             0x34 | 0x38 | 0x3c | 0x40 => Some(self.ccr[((offset - 0x34) / 4) as usize]),
+            0x44 if self.name == "TIM1" || self.name == "TIM8" => Some(self.bdtr),
             _ => None,
         }
     }

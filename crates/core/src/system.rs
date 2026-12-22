@@ -574,6 +574,12 @@ impl WasmSystem {
 
     pub fn advance_instruction_count(&self, n: u64) {
         self.count.set(self.count.get().wrapping_add(n));
+        if self.p.chip.is_none() && self.cpu_sleeping.get() && self.p.in_deep_sleep() {
+            // SysTick uses an absolute epoch. Shift it with board time so
+            // a wake does not charge the scheduler for a stopped clock.
+            let mut nvic = self.p.nvic.borrow_mut();
+            nvic.last_systick_trigger = nvic.last_systick_trigger.wrapping_add(n);
+        }
     }
 
     pub(crate) fn set_instruction_count(&self, n: u64) {
@@ -1086,7 +1092,7 @@ impl WasmSystem {
 
     pub fn tick(&self) {
         let p = self.p.clone();
-        let deep = p.in_deep_sleep();
+        let deep = self.cpu_sleeping.get() && p.in_deep_sleep();
         let bus = p.bus.borrow();
         for &idx in bus.tick_indices() {
             if deep {

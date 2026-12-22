@@ -93,8 +93,6 @@ impl Mcu {
         mem.flash_base = chip.flash_base;
         mem.boot_alias = chip.flash_base == 0x0800_0000;
         mem.ram_base = chip.ram_base;
-        // Erased flash reads 0xFF.
-        mem.flash.iter_mut().for_each(|b| *b = 0xFF);
         if chip.sysmem_size != 0 {
             mem.map_extra(chip.sysmem_base, chip.sysmem_size as usize);
             for w in chip.id_words {
@@ -236,7 +234,7 @@ impl Mcu {
         let reqs: Vec<(u32, u32, u64, u64)> = self.sys.p.f4.flash_erase_req.borrow_mut().drain(..).collect();
         for (a, l, start, end) in reqs {
             let o = (a - self.mem.flash_base) as usize;
-            let old = self.mem.flash[o..o + l as usize].to_vec();
+            let old = self.mem.flash[o..o + l as usize].iter().map(std::cell::Cell::get).collect();
             self.erasing = Some(Erasing { addr: a, old, start, end });
             self.mem.flash_erase(a, l);
         }
@@ -258,7 +256,9 @@ impl Mcu {
             }
         };
         let o = (e.addr - self.mem.flash_base) as usize;
-        self.mem.flash[o + keep_from..o + e.old.len()].copy_from_slice(&e.old[keep_from..]);
+        for (cell, &b) in self.mem.flash[o + keep_from..o + e.old.len()].iter().zip(&e.old[keep_from..]) {
+            cell.set(b);
+        }
         self.torn_erases += 1;
     }
 

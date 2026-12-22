@@ -54,7 +54,7 @@ fn exti_irq(line: u32) -> i32 {
         5..=9 => 23,
         10..=15 => 40,
         16 => 1,
-        17 => 3,
+        17 => 41,
         18 => 42,
         _ => -1,
     }
@@ -100,17 +100,8 @@ impl Peripheral for Exti {
 
     fn write(&mut self, sys: &System, offset: u32, value: u32) {
         match offset {
-            0x00 => {
-                self.imr = value;
-                for line in 0..32 {
-                    if value & (1 << line) != 0 {
-                        let irq = exti_irq(line);
-                        if irq >= 0 {
-                            sys.p.nvic.borrow_mut().enable_irq(irq);
-                        }
-                    }
-                }
-            }
+            // IMR gates the source. Only NVIC ISER can enable its vector.
+            0x00 => self.imr = value,
             0x04 => self.emr = value,
             0x08 => self.rtsr = value,
             0x0C => self.ftsr = value,
