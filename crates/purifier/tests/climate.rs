@@ -102,6 +102,9 @@ fn a_silent_sensor_is_reported_as_no_reading_and_as_a_fault() {
     let Some(mut s) = prepare_link(SIM) else { return };
     s.establish();
     wait_for_climate(&mut s, 215, 400, 5000);
+    // Firmware 0.9 has a reading before the settings are restored and the fan
+    // starts; the comparison needs a running fan.
+    s.wait_for_link_clock(1000, 3000, "climate: the fan did not start");
     let clock = s.clock();
     s.b.sht.borrow_mut().silent = true;
     wait_for_climate_fault(&mut s, true, 8000);
