@@ -37,8 +37,9 @@ board.
 |---|---|
 | `crates/core` (`cortexsim-core`) | Thumb-2 interpreter (M0, M3, M4F), FPv4-SP, DSP, NVIC, SCB, SysTick; chip descriptions (`chip/`) and their peripheral models; the `Mcu` API (`mcu.rs`) with an event scheduler and idle fast-forward |
 | `crates/purifier` (`cortexsim-purifier`) | the 3H board (`board.rs`), the other four (`product.rs`) and their devices: fan, SHT3x, SHT4x, gas sensor, EEPROM, touch keys, SSD1327, SSD1320, laser PM sensor, filter RFID, buzzer and LEDs, and the MIIO host on the other end of the serial line |
-| `crates/runner` | `cortexsim-run` (a 3H firmware image, or another board with `--board`), `cortexsim-rtl8762c` (an RTL8762C application, with a report of where it stopped) |
+| `crates/runner` | `cortexsim-run` (a 3H firmware image, or another board with `--board`), `cortexsim-rtl8762c` (an RTL8762C application, with a report of where it stopped), `cortexsim-cosim` (a board driven by another program, [docs/COSIM.md](docs/COSIM.md)) |
 | `probes/` | small firmware of our own that measures a chip model |
+| `tools/cortexsim_cosim.py` | Python client of `cortexsim-cosim`, standard library only |
 | `tools/diffuzz` | differential fuzzing against Unicorn |
 
 ## Use
@@ -57,9 +58,20 @@ PEMU_APP3H_SIM_ELF=.../sim/thumbv7em-none-eabihf/release/app-3h \
 cargo test --release --workspace
 ```
 
+Scenarios whose images are not named skip and say so. To build all the 3H
+variants from a checkout of Xiaomi-STM32-Embassy at `firmware-revision.txt`:
+
+```
+tools/build-3h-firmware.sh PATH/TO/Xiaomi-STM32-Embassy "$PWD/target/3h.env"
+set -a; . target/3h.env; set +a
+```
+
+CI (`.github/workflows/ci.yml`) runs the core tests with the probe firmware
+and the 3H scenarios on that revision. The MCU update together with the
+ESP32's code, and the stock image, are local checks.
+
 The other boards take `PEMU_MEB1_ELF` and `PEMU_MEB1_TRANSFER` (the packed
-file), and the same for `MB5`, `VB4` and `ZA1`. A test whose image is not set
-is skipped and says so.
+file), and the same for `MB5`, `VB4` and `ZA1`. CI does not run them.
 
 Fuzzing (needs a Unicorn 2 shared library):
 

@@ -13,6 +13,8 @@ use common::*;
 
 const FAULT: &str = "PEMU_APP3H_FAULT_ELF";
 const BRAKE_FAULT: &str = "PEMU_APP3H_BRAKE_FAULT_ELF";
+/// Every scenario runs on both, as the Robot suite does with BRAKE:True.
+const IMAGES: [&str; 2] = [FAULT, BRAKE_FAULT];
 const DEMAND_HZ: u32 = 1000;
 const RECORD: u32 = 0x2003_FFF0;
 const TIM4: u32 = 0x4000_0800;
@@ -178,7 +180,14 @@ fn handler_stopped_the_timer(s: &Sim, d: &mut Deadline) {
 }
 
 fn fault_before_mark_requests_reset(value: u32) {
-    let Some((mut s, _d)) = prepare_fault(FAULT) else { return };
+    for image in IMAGES {
+        fault_before_mark_requests_reset_on(image, value);
+    }
+}
+
+fn fault_before_mark_requests_reset_on(image: &str, value: u32) {
+    let Some((mut s, _d)) = prepare_fault(image) else { return };
+    eprintln!("image {image}");
     start_healthy_fan(&mut s, "fault: fan did not start");
     s.run_ms(1000);
     assert_eq!(record(&s), 0xB07A_01FE, "fault: wrong record");
@@ -190,7 +199,14 @@ fn fault_before_mark_requests_reset(value: u32) {
 }
 
 fn fault_stops_and_remains_stopped(value: u32, expected: &[&str]) {
-    let Some((mut s, mut d)) = prepare_fault(FAULT) else { return };
+    for image in IMAGES {
+        fault_stops_and_remains_stopped_on(image, value, expected);
+    }
+}
+
+fn fault_stops_and_remains_stopped_on(image: &str, value: u32, expected: &[&str]) {
+    let Some((mut s, mut d)) = prepare_fault(image) else { return };
+    eprintln!("image {image}");
     start_healthy_fan(&mut s, "fault: fan did not start");
     s.run_ms(1000);
     assert_eq!(s.clock(), DEMAND_HZ, "fault: fan not running before injection");
@@ -259,7 +275,14 @@ fn wait_for_timer_expiry(s: &mut Sim, max_ms: u64, failure: &str) {
 
 #[test]
 fn three_faulting_starts_end_in_the_loader_window() {
-    let Some((mut s, _d)) = prepare_fault(FAULT) else { return };
+    for image in IMAGES {
+        three_faulting_starts_end_in_the_loader_window_on(image);
+    }
+}
+
+fn three_faulting_starts_end_in_the_loader_window_on(image: &str) {
+    let Some((mut s, _d)) = prepare_fault(image) else { return };
+    eprintln!("image {image}");
     let request = s.symbol("SIM_FAULT_REQUEST");
     for expected in [0xB07A_01FEu32, 0xB07A_02FD, 0xB07A_03FC] {
         let resets = s.b.reset_log.len();
@@ -329,7 +352,14 @@ fn a_critical_section_stall_before_the_healthy_mark_stops_the_fan_and_requests_a
 
 #[test]
 fn a_fault_with_a_damaged_record_halts() {
-    let Some((mut s, mut d)) = prepare_fault(FAULT) else { return };
+    for image in IMAGES {
+        a_fault_with_a_damaged_record_halts_on(image);
+    }
+}
+
+fn a_fault_with_a_damaged_record_halts_on(image: &str) {
+    let Some((mut s, mut d)) = prepare_fault(image) else { return };
+    eprintln!("image {image}");
     start_healthy_fan(&mut s, "fault: fan did not start");
     s.run_ms(1000);
     s.write32(RECORD, 0x1234_5678);
@@ -343,7 +373,14 @@ fn a_fault_with_a_damaged_record_halts() {
 
 #[test]
 fn a_fault_silences_the_buzzer() {
-    let Some((mut s, mut d)) = prepare_fault(FAULT) else { return };
+    for image in IMAGES {
+        a_fault_silences_the_buzzer_on(image);
+    }
+}
+
+fn a_fault_silences_the_buzzer_on(image: &str) {
+    let Some((mut s, mut d)) = prepare_fault(image) else { return };
+    eprintln!("image {image}");
     start_healthy_fan(&mut s, "fault: fan did not start");
     wait_for_fault_healthy_mark(&mut s);
     s.establish();
@@ -395,7 +432,14 @@ fn s3a_unexpected_interrupt_stops_the_clock_and_it_stays_stopped() {
 /// CPU exception entry.
 #[test]
 fn s3a_hardfault_entry_with_an_exhausted_stack_stops_the_clock() {
-    let Some((mut s, mut d)) = prepare_fault(FAULT) else { return };
+    for image in IMAGES {
+        s3a_hardfault_entry_with_an_exhausted_stack_stops_the_clock_on(image);
+    }
+}
+
+fn s3a_hardfault_entry_with_an_exhausted_stack_stops_the_clock_on(image: &str) {
+    let Some((mut s, mut d)) = prepare_fault(image) else { return };
+    eprintln!("image {image}");
     start_healthy_fan(&mut s, "fault: fan did not start");
     s.run_ms(1000);
     wait_for_fault_healthy_mark(&mut s);
@@ -434,7 +478,14 @@ fn s3a_panic_in_the_supervisor_executor_stops_the_clock_and_it_stays_stopped() {
 
 #[test]
 fn fault_after_door_open_does_not_restart() {
-    let Some((mut s, _d)) = prepare_fault(FAULT) else { return };
+    for image in IMAGES {
+        fault_after_door_open_does_not_restart_on(image);
+    }
+}
+
+fn fault_after_door_open_does_not_restart_on(image: &str) {
+    let Some((mut s, _d)) = prepare_fault(image) else { return };
+    eprintln!("image {image}");
     start_healthy_fan(&mut s, "fault: fan did not start");
     s.run_ms(1000);
     wait_for_fault_healthy_mark(&mut s);
@@ -450,7 +501,14 @@ fn fault_after_door_open_does_not_restart() {
 
 #[test]
 fn control_fan_runs_for_five_seconds() {
-    let Some((mut s, _d)) = prepare_fault(FAULT) else { return };
+    for image in IMAGES {
+        control_fan_runs_for_five_seconds_on(image);
+    }
+}
+
+fn control_fan_runs_for_five_seconds_on(image: &str) {
+    let Some((mut s, _d)) = prepare_fault(image) else { return };
+    eprintln!("image {image}");
     start_healthy_fan(&mut s, "fault: fan did not start");
     for _ in 0..50 {
         s.run_ms(100);
@@ -487,7 +545,14 @@ fn fault_stop_asserts_the_brake() {
 /// as TRGO in one-pulse mode.
 #[test]
 fn fan_timer_is_gated_by_the_deadline_timer() {
-    let Some((mut s, mut d)) = prepare_fault(FAULT) else { return };
+    for image in IMAGES {
+        fan_timer_is_gated_by_the_deadline_timer_on(image);
+    }
+}
+
+fn fan_timer_is_gated_by_the_deadline_timer_on(image: &str) {
+    let Some((mut s, mut d)) = prepare_fault(image) else { return };
+    eprintln!("image {image}");
     running_fan_with_an_armed_deadline(&mut s, &mut d);
     assert_eq!(s.read32(TIM5 + 8) & 0x77, 0x25, "deadline: fan timer is not gated");
     assert_eq!(s.read32(TIM4) & 0x9, 0x9, "deadline: TIM4 is not counting in one-pulse mode");
@@ -498,7 +563,14 @@ fn fan_timer_is_gated_by_the_deadline_timer() {
 /// fires and runs the fault stop.
 #[test]
 fn s3b_lost_supervisor_tick_stops_the_clock_and_halts() {
-    let Some((mut s, mut d)) = prepare_fault(FAULT) else { return };
+    for image in IMAGES {
+        s3b_lost_supervisor_tick_stops_the_clock_and_halts_on(image);
+    }
+}
+
+fn s3b_lost_supervisor_tick_stops_the_clock_and_halts_on(image: &str) {
+    let Some((mut s, mut d)) = prepare_fault(image) else { return };
+    eprintln!("image {image}");
     running_fan_with_an_armed_deadline(&mut s, &mut d);
     let lost = s.now_us() as i64;
     // TIM4 DIER: CC1IE off, UIE on.
@@ -509,6 +581,9 @@ fn s3b_lost_supervisor_tick_stops_the_clock_and_halts() {
     clock_stopped_within_the_deadline_of_the_last_feed(&s, &mut d);
     s.run_ms(10);
     assert!(!timer_enabled(&s), "deadline: the interrupt path did not stop the timer");
+    if image == BRAKE_FAULT {
+        brake_should_be(&s, true, "deadline: brake not asserted by the interrupt path");
+    }
     clock_stays_stopped(&mut s);
     fault_log_should_contain(&s, &["fault: supervisor deadline missed"]);
     fault_reset_should_not_have_been_requested(&s, "fault: reset requested after the healthy mark");
@@ -518,7 +593,14 @@ fn s3b_lost_supervisor_tick_stops_the_clock_and_halts() {
 /// sleeps forever and only the gate acts.
 #[test]
 fn s3b_lost_timer_interrupts_close_the_hardware_gate() {
-    let Some((mut s, mut d)) = prepare_fault(FAULT) else { return };
+    for image in IMAGES {
+        s3b_lost_timer_interrupts_close_the_hardware_gate_on(image);
+    }
+}
+
+fn s3b_lost_timer_interrupts_close_the_hardware_gate_on(image: &str) {
+    let Some((mut s, mut d)) = prepare_fault(image) else { return };
+    eprintln!("image {image}");
     running_fan_with_an_armed_deadline(&mut s, &mut d);
     let lost = s.now_us() as i64;
     s.write32(TIM4 + 0x0C, 0x0);
@@ -535,13 +617,23 @@ fn s3b_lost_timer_interrupts_close_the_hardware_gate() {
 /// a log call that never returns).
 #[test]
 fn s3b_stalled_supervisor_is_preempted_by_the_deadline_interrupt() {
-    let Some((mut s, mut d)) = prepare_fault(FAULT) else { return };
+    for image in IMAGES {
+        s3b_stalled_supervisor_is_preempted_by_the_deadline_interrupt_on(image);
+    }
+}
+
+fn s3b_stalled_supervisor_is_preempted_by_the_deadline_interrupt_on(image: &str) {
+    let Some((mut s, mut d)) = prepare_fault(image) else { return };
+    eprintln!("image {image}");
     running_fan_with_an_armed_deadline(&mut s, &mut d);
     inject_fault(&mut s, 6);
     wait_for_timer_expiry(&mut s, 200, "deadline: clock did not stop after the supervisor stalled");
     clock_stopped_within_the_deadline_of_the_last_feed(&s, &mut d);
     s.run_ms(10);
     assert!(!timer_enabled(&s), "deadline: the interrupt path did not stop the timer");
+    if image == BRAKE_FAULT {
+        brake_should_be(&s, true, "deadline: brake not asserted by the interrupt path");
+    }
     clock_stays_stopped(&mut s);
     fault_log_should_contain(&s, &["fault: supervisor deadline missed"]);
     fault_reset_should_not_have_been_requested(&s, "fault: reset requested after the healthy mark");
@@ -552,7 +644,14 @@ fn s3b_stalled_supervisor_is_preempted_by_the_deadline_interrupt() {
 /// corrupt what the section protects.
 #[test]
 fn only_the_supervisor_deadline_is_above_the_critical_section_mask() {
-    let Some((mut s, mut d)) = prepare_fault(FAULT) else { return };
+    for image in IMAGES {
+        only_the_supervisor_deadline_is_above_the_critical_section_mask_on(image);
+    }
+}
+
+fn only_the_supervisor_deadline_is_above_the_critical_section_mask_on(image: &str) {
+    let Some((mut s, mut d)) = prepare_fault(image) else { return };
+    eprintln!("image {image}");
     running_fan_with_an_armed_deadline(&mut s, &mut d);
     for word in 0..25u32 {
         let value = s.read32(0xE000_E400 + 4 * word);
@@ -576,13 +675,23 @@ fn only_the_supervisor_deadline_is_above_the_critical_section_mask() {
 /// interrupt is above the mask, so the fault stop still runs.
 #[test]
 fn s3b_supervisor_starved_by_a_critical_section_is_stopped_by_the_deadline_interrupt() {
-    let Some((mut s, mut d)) = prepare_fault(FAULT) else { return };
+    for image in IMAGES {
+        s3b_supervisor_starved_by_a_critical_section_is_stopped_by_the_deadline_interrupt_on(image);
+    }
+}
+
+fn s3b_supervisor_starved_by_a_critical_section_is_stopped_by_the_deadline_interrupt_on(image: &str) {
+    let Some((mut s, mut d)) = prepare_fault(image) else { return };
+    eprintln!("image {image}");
     running_fan_with_an_armed_deadline(&mut s, &mut d);
     inject_fault(&mut s, 8);
     wait_for_timer_expiry(&mut s, 200, "deadline: clock did not stop inside a critical section");
     clock_stopped_within_the_deadline_of_the_last_feed(&s, &mut d);
     s.run_ms(10);
     assert!(!timer_enabled(&s), "deadline: the interrupt path did not stop the timer inside a critical section");
+    if image == BRAKE_FAULT {
+        brake_should_be(&s, true, "deadline: brake not asserted inside a critical section");
+    }
     clock_stays_stopped(&mut s);
     fault_reset_should_not_have_been_requested(&s, "fault: reset requested after the healthy mark");
 }
@@ -591,7 +700,14 @@ fn s3b_supervisor_starved_by_a_critical_section_is_stopped_by_the_deadline_inter
 /// run, the gate alone removes the fan clock.
 #[test]
 fn s3b_masked_interrupts_close_the_hardware_gate() {
-    let Some((mut s, mut d)) = prepare_fault(FAULT) else { return };
+    for image in IMAGES {
+        s3b_masked_interrupts_close_the_hardware_gate_on(image);
+    }
+}
+
+fn s3b_masked_interrupts_close_the_hardware_gate_on(image: &str) {
+    let Some((mut s, mut d)) = prepare_fault(image) else { return };
+    eprintln!("image {image}");
     running_fan_with_an_armed_deadline(&mut s, &mut d);
     inject_fault(&mut s, 7);
     wait_for_timer_expiry(&mut s, 200, "deadline: clock did not stop with interrupts masked");

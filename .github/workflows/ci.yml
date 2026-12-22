@@ -1,0 +1,70 @@
+name: CI
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  CARGO_TERM_COLOR: always
+  RUST_VERSION: '1.99.1'
+jobs:
+  test:
+    name: Clippy, core tests, probe firmware
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The probe tests build firmware for these two targets and skip
+      # without them; installing them must not fail silently.
+      - run: |
+          rustup toolchain install "$RUST_VERSION" --profile minimal --component clippy --target thumbv7em-none-eabihf --target thumbv6m-none-eabi
+          rustup default "$RUST_VERSION"
+          test "$(rustup target list --installed | grep -c '^thumbv\(7em-none-eabihf\|6m-none-eabi\)$')" = 2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      # Upstream's code has many style warnings; the lints that point at
+      # mistakes are errors.
+      - run: cargo clippy --locked --workspace --all-targets -- -A clippy::all -D clippy::correctness -D clippy::suspicious
+      - run: cargo test --locked --release --no-fail-fast -p cortexsim-core -p cortexsim-run
+
+  # The 3H scenarios on the public firmware at a fixed revision. The update
+  # test with the ESP32's side and the stock image are not available here
+  # and skip.
+  firmware-3h:
+    name: 3H firmware scenarios
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: firmware
+        run: echo "revision=$(cat firmware-revision.txt)" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: IoT-Liberator/Xiaomi-STM32-Embassy
+          ref: ${{ steps.firmware.outputs.revision }}
+          path: .firmware
+          persist-credentials: false
+      - run: |
+          rustup toolchain install "$RUST_VERSION" --profile minimal
+          rustup default "$RUST_VERSION"
+          (cd .firmware/mcu && (rustup show active-toolchain || rustup toolchain install))
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: firmware-${{ steps.firmware.outputs.revision }}
+      - uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
+        with:
+          tool: flip-link@0.1.12
+      - name: Build the firmware variants
+        run: tools/build-3h-firmware.sh .firmware "$RUNNER_TEMP/3h.env"
+      - name: Run the scenarios
+        run: |
+          set -a; . "$RUNNER_TEMP/3h.env"; set +a
+          cargo test --locked --release --no-fail-fast -p cortexsim-purifier
