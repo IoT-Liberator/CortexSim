@@ -225,6 +225,8 @@ impl Uart {
             // which nothing known uses.
             0x28 if v & !0x3FFE == 0 => self.s.dma = v,
             0x40 if v & !(IDLE_ENABLE | 0xF) == 0 => self.s.idle_ctl = v,
+            // Software writes the flag to 1 when it is done with it.
+            0x44 if v == 1 => self.forget_idle(),
             0x48 if v < 2 => {
                 if v & 1 != 0 {
                     self.forget_idle();

@@ -72,8 +72,8 @@ pub const IRQ19_SOURCES: [&str; 9] = [
     "mailbox", "I2S1 transmit", "I2S1 receive", "LCD",
 ];
 
-/// A DMA request of a modelled block. Which handshake number the chip gives
-/// it is UNKNOWN (question F7): see [`Shared::handshakes`].
+/// A DMA request of a modelled block. For its handshake number see
+/// [`Shared::handshakes`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
 pub enum Req {
@@ -96,11 +96,6 @@ impl Req {
     pub(crate) fn single(self) -> u32 {
         0x1_0000 << self as u8
     }
-    /// The request that goes with a data register, by direction.
-    fn of_register(addr: u32, from_peripheral: bool) -> Option<Req> {
-        let uart = crate::chip::RTL8762CMF.find("UART0")?.base;
-        (from_peripheral && addr == uart + 0x24).then_some(Req::Uart0Rx)
-    }
 }
 
 /// State outside the bus borrow.
@@ -117,13 +112,10 @@ pub struct Shared {
     /// depends on the depth is reported.
     pub spi_fifo: Cell<Option<u8>>,
     pub i2c_fifo: Cell<Option<u8>>,
-    /// GDMA handshake numbers. UNKNOWN, so empty: a transfer with a
-    /// peripheral is refused until the emulator's user fills this in.
+    /// GDMA handshake numbers. Only UART0's receiver is known (FW). Others
+    /// are UNKNOWN: a transfer with such a peripheral is refused until the
+    /// emulator's user adds it.
     pub handshakes: Rc<RefCell<Vec<(u8, Req)>>>,
-    /// Take a handshake number missing above from the first transfer that
-    /// uses it, by the data register that transfer names. A wrong number in
-    /// the firmware then goes unnoticed.
-    pub learn_handshakes: Rc<Cell<bool>>,
     /// UART0's wire.
     pub uart: RefCell<uart::Line>,
     /// Input clock of UART0. UNKNOWN (E3); 40 MHz fits (see `uart`).
@@ -141,7 +133,7 @@ impl Shared {
     pub fn new(chip: Option<&ChipDesc>) -> Self {
         let Some(c) = chip.filter(|c| c.family == Family::Rtl8762c) else { return Self::default() };
         let rom = c.regions().iter().find(|r| r.kind == RegionKind::MissingRom).map(|r| (r.base, r.size));
-        Shared { on: true, rom, uart_hz: Cell::new(c.reset_clocks.hclk), ..Self::default() }
+        Shared { on: true, rom, uart_hz: Cell::new(c.reset_clocks.hclk), handshakes: Rc::new(RefCell::new(vec![(1, Req::Uart0Rx)])), ..Self::default() }
     }
 
     pub(crate) fn uart0_clocked(&self) -> bool {
@@ -213,7 +205,7 @@ pub(crate) fn build(k: Kind, d: &PeriphDesc, s: &Shared) -> Box<dyn Peripheral> 
         Kind::Timers => Box::new(timer::Timers::new(b, d.irqs)),
         Kind::I2c { index } => Box::new(i2c::I2c::new(index, b, irq)),
         Kind::Spi { index } => Box::new(spi::Spi::new(index, b, irq)),
-        Kind::Gdma => Box::new(gdma::Gdma::new(b, d.irqs, s.handshakes.clone(), s.learn_handshakes.clone(), s.req.clone())),
+        Kind::Gdma => Box::new(gdma::Gdma::new(b, d.irqs, s.handshakes.clone(), s.req.clone())),
         Kind::Uart => Box::new(uart::Uart::new(b, irq)),
         Kind::Gates => Box::new(sysctl::Remembered::gates(b)),
         Kind::Settings => Box::new(sysctl::Remembered::settings(b)),

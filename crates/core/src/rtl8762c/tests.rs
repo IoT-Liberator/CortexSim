@@ -1055,6 +1055,12 @@ fn uart0_notices_a_quiet_line_once() {
     assert_eq!((r(&m, UART + 0x44), pending(&m, 12)), (1, false), "not enabled");
     w(&m, UART + 0x48, 1);
     assert_eq!((r(&m, UART + 0x44), errors(&m)), (0, vec![]));
+    // Writing the flag clears it too.
+    send(&m, &[4]);
+    go(&mut m, 4 * FRAME);
+    assert_eq!(r(&m, UART + 0x44), 1);
+    w(&m, UART + 0x44, 1);
+    assert_eq!((r(&m, UART + 0x44), errors(&m)), (0, vec![]));
 }
 
 #[test]
@@ -1074,7 +1080,7 @@ fn uart0_refuses_what_is_not_known() {
 }
 
 #[test]
-fn dma_learns_a_handshake_number_only_when_told_and_only_once() {
+fn dma_takes_bytes_from_uart0_by_its_own_handshake_number() {
     let mut m = chip();
     uart_ready(&m);
     w(&m, UART + 0x28, 1 << 2 | 1 << 8);
@@ -1090,11 +1096,9 @@ fn dma_learns_a_handshake_number_only_when_told_and_only_once() {
         w(m, GDMA + 0x3A0, 0x1010);
     };
     arm(&m, 7);
-    assert_eq!(errors(&m), [GDMA + 0x3A0]);
-    let rtl = &m.sys.clone().p.f4.rtl;
-    rtl.learn_handshakes.set(true);
-    arm(&m, 7);
-    assert_eq!((errors(&m), rtl.handshakes.borrow().clone()), (vec![], vec![(7, Req::Uart0Rx)]));
+    assert_eq!(errors(&m), [GDMA + 0x3A0], "nobody has number 7");
+    arm(&m, 1);
+    assert!(errors(&m).is_empty());
     send(&m, &[0xA1, 0xA2, 0xA3]);
     go(&mut m, 4 * FRAME);
     assert_eq!(r(&m, c + 0x40) & 7, 0, "at work");

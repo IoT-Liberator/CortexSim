@@ -6,6 +6,8 @@ MEMORY
   RAM (rwx)  : ORIGIN = 0x00208000, LENGTH = 8K
 }
 ENTRY(entry)
+/* A ROM function called directly; as `made_up` in src/plan.rs. */
+made_up = 0x00001001;
 SECTIONS
 {
   .header : {

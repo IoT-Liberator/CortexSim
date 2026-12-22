@@ -19,7 +19,7 @@ const GATES: u32 = 0x4000_0200;
 const DMA: u32 = 0x4002_7000;
 /// Channel 4.
 const CH: u32 = DMA + 4 * 0x58;
-const HANDSHAKE: u32 = 9;
+const HANDSHAKE: u32 = 1;
 const BLOCK: u32 = 64;
 const FOREVER: u32 = u32::MAX;
 
@@ -63,6 +63,14 @@ macro_rules! call {
 
 global_asm!(".section .entry,\"ax\"", ".global entry", ".thumb_func", "entry:", "ldr r0, =boot", "bx r0", ".ltorg");
 
+// A direct call into the ROM, as linkers write them.
+global_asm!(
+    ".thumb_func", "made_up_directly:", "push {{r4, lr}}", "bl made_up", "pop {{r4, pc}}",
+);
+extern "C" {
+    fn made_up_directly(a: u32, b: u32, c: u32) -> u32;
+}
+
 #[no_mangle]
 extern "C" fn boot() {
     if call!("boot_mode_query") == 0 && rd(BOOT_FLAG) & 1 != 0 {
@@ -104,7 +112,7 @@ extern "C" fn start() {
 }
 
 extern "C" fn main() {
-    call!("trace_log", 0x2100_0000u32, 0, 0);
+    call!("trace_log", 0x0ABC_0000u32, 0, 0);
     let mut w = 0u32;
     let (at, p) = (IMAGE + 0x400, addr_of_mut!(w) as u32);
     call!("flash_read", at, 4, p);
@@ -114,7 +122,7 @@ extern "C" fn main() {
         call!("flash_write", at, 4, p);
     }
     put(STATE_AFTER, rd(at));
-    put(MADE_UP, call!("made_up", 1, 2, 3));
+    put(MADE_UP, unsafe { made_up_directly(1, 2, 3) });
     unsafe {
         call!("semaphore_create", addr_of_mut!(SEM_FRAME) as u32, 0, 1);
         call!("semaphore_create", addr_of_mut!(SEM_NEVER) as u32, 0, 1);
@@ -147,7 +155,7 @@ extern "C" fn app(parameter: u32) {
     }
     let mut n = [0u8; 4];
     let p = addr_of_mut!(n) as u32;
-    call!("nv_load", p, 0x10, 4);
+    put(NEVER_STORED, call!("nv_load", p, 0x10, 4));
     n[0] = n[0].wrapping_add(1);
     unsafe { write_volatile(p as *mut u8, n[0]) };
     call!("nv_store", p, 0x10, 4);
@@ -188,6 +196,7 @@ extern "C" fn link(_: u32) {
     }
     put(TIMEOUT_TICKS, systick_now());
     call!("delay", 5);
+    services();
     put(DELAY_TICKS, systick_now());
 
     for (pin, f) in [(26, 0x23), (27, 0x24)] {
@@ -217,6 +226,25 @@ extern "C" fn link(_: u32) {
         }
         add(FRAMES, 1);
     }
+}
+
+extern "C" fn on_timer(_: u32) {
+    add(TIMER_RUNS, 1);
+}
+extern "C" fn on_event(a: u32, b: u32, c: u32, d: u32) {
+    put(CALLED_WITH, a | b << 8 | c << 16 | d << 24);
+}
+fn services() {
+    let (mut t, mut n) = (0u32, 0u32);
+    let p = addr_of_mut!(t) as u32;
+    call!("timer_create", p, c"second".as_ptr() as u32, 1, 10, 1, on_timer as *const () as u32);
+    call!("timer_start", unsafe { read_volatile(&t) });
+    call!("nameless_1", addr_of_mut!(n) as u32, 0, 1);
+    put(SERVICE_NUMBER, unsafe { read_volatile(&n) });
+    let m = call!("nameless_2", 0, 36, 0, 0);
+    wr(m + 32, 0x55);
+    put(MEMORY, m);
+    put(CALLBACK, on_event as *const () as u32);
 }
 
 fn uart_on() {

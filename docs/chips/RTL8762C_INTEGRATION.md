@@ -52,6 +52,7 @@ same run, bit for bit.
 | `pads()` | pad set-up and functions chosen through ROM, by the application's numbering |
 | `set_reset(true/false)` | reset line. Letting go boots again: flash and stored data stay, RAM is cleared, bytes in flight are lost |
 | `nv()` | stored-data area; save it to keep it across runs |
+| `call(function, args)` | have the ROM's own task call a function of the application with up to four values, as the Bluetooth stack or a driver would |
 | `post(queue, item)` | put an item into the application's n-th queue, as the Bluetooth stack would |
 | `mcu`, `os` | the machine and the kernel stand-in, for inspection |
 
@@ -75,7 +76,10 @@ irq_record 0 1 2          # byte offsets: line, priority, enable
 tick_ms 1                 # kernel tick
 seed 1                    # random stand-ins; same seed, same run
 nv 1024                   # size of the stored-data area
-returns nv_load 0         # what a stand-in returns on success
+returns nv_store 0        # what a stand-in returns on success
+bind unknown_1 timer_create     # serve this function with that stand-in
+call 500 0x810501 1 2     # 500 ms after the scheduler starts, call this
+                          #   function of the application with these values
 stub some_function 0      # answer it with this, do nothing
 ```
 
@@ -97,7 +101,11 @@ model: every one used is listed in `Os::stubbed` and in the run report.
 `pin_function_select`, `flash_read`, `flash_write`, `nv_load`, `nv_store`,
 `task_create`, `scheduler_start`, `queue_create`, `queue_send`,
 `queue_receive`, `semaphore_create`, `semaphore_take`, `semaphore_give`,
-`delay`.
+`delay`, `timer_create`, `timer_start`, `timer_stop`, `memory_allocate`.
+
+Timer callbacks and `call` run in a service task above every task of the
+application; they may not wait for long. A function whose name in the table
+says nothing gets its stand-in through `bind`.
 
 These do less than their name says:
 
@@ -105,6 +113,7 @@ These do less than their name says:
 |---|---|
 | `trace_log`, `text_log`, `trace_register_string` | nothing, return 0 |
 | `register_low_power_hook`, `register_low_power_veto` | nothing, return 0 |
+| `service_add` | writes a service number, counting from 1, to the first argument; the service itself goes nowhere |
 | `boot_mode_query` | always 0, the normal start |
 | `read_16_bytes_entropy_or_id`, `random_or_counter` | repeatable numbers from `seed` |
 
@@ -117,11 +126,13 @@ Any other function stops the run with its address, name and caller.
   equal priority do not take turns.
 - Kernel functions return 1 on success and 0 otherwise; flash and stored-data
   functions return 0.
-- Stored data never written reads 0xFF and the load reports success.
+- A load of stored data that is all 0xFF counts as never stored: it returns 1
+  and leaves the buffer alone (FW: applications test this).
 - ROM functions take one cycle, copies one cycle a byte.
 - UART: see the list in `crates/core/src/rtl8762c/uart.rs`. The quiet time
   that ends a message (two frames) is the one most likely to matter.
-- DMA handshake numbers are learnt from the first transfer.
+- The service task has 4 KiB of stack and is more urgent than the application.
+- A timer may be named by its handle or by the variable that holds it.
 
 ## Trying an image
 
