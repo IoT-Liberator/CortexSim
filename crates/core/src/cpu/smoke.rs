@@ -204,6 +204,26 @@ fn parse_can_flag(map: &str) -> u32 {
     panic!("canRxArmed not found in map");
 }
 
+/// The upstream demo runs 39 checks; three of them expect what an
+/// STM32F103 does not do, so 36 pass:
+/// - FLASH writes ACR = 0x25 and expects it back, but bit 5 (PRFTBS) is a
+///   read-only status of bit 4, so ACR reads 0x05 (PM0075 3.1);
+/// - RTC and RTC Alarm IRQ write the counter, prescaler and alarm
+///   without entering configuration mode (CRL.CNF) and with no RTCCLK
+///   selected, so the registers keep their values (RM0008 18.3.4).
+fn assert_periph39(out: &str, what: &str) {
+    let failed: Vec<&str> = out
+        .lines()
+        .filter(|l| l.contains("] FAIL"))
+        .map(|l| l.split(']').next().unwrap().trim_start_matches('['))
+        .collect();
+    assert!(
+        out.contains("SUMMARY pass=36 fail=3") && failed == ["FLASH", "RTC", "RTC Alarm IRQ"],
+        "unexpected periph39 result {what}, failed {failed:?}:\n{}",
+        tail(out, 6000)
+    );
+}
+
 #[test]
 #[ignore = "requires upstream demo files in S50_STM32_FIXTURES"]
 fn periph39_full_run_native() {
@@ -235,7 +255,7 @@ fn periph39_full_run_native() {
     let (done, can_done) = pump_periph39_loop(&mut cpu, &mut mem, can_flag);
     let out = get_uart_output();
     assert!(cpu.fault.is_none(), "cpu faulted: {:?}", cpu.fault);
-    assert!(out.contains("SUMMARY pass=39 fail=0"), "39/39 missing after {done} instr, can={can_done}:\n{}", tail(&out, 6000));
+    assert_periph39(&out, &format!("after {done} instr, can={can_done}"));
 }
 
 /// Shared periph39 emulation loop (200M cap, AB stdin, CAN autopilot).
@@ -306,7 +326,7 @@ fn periph39_inline_irqs_native() {
     let (done, can_done) = pump_periph39_loop(&mut cpu, &mut mem, can_flag);
     let out = get_uart_output();
     assert!(cpu.fault.is_none(), "cpu faulted: {:?}", cpu.fault);
-    assert!(out.contains("SUMMARY pass=39 fail=0"), "39/39 missing after {done} instr, can={can_done}:\n{}", tail(&out, 6000));
+    assert_periph39(&out, &format!("after {done} instr, can={can_done}"));
 }
 
 fn tail(s: &str, n: usize) -> String {
