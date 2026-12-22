@@ -33,9 +33,8 @@ EXTI, AFIO/TIM2, ADC and BMI160 work of that morning.
    ```
 
    `Cargo.lock` records the exact commit; keep it committed and build with
-   `--locked`. The repository is private: the first fetch needs network and
-   your Git credentials (`CARGO_NET_GIT_FETCH_WITH_CLI=true` makes Cargo use
-   the `git` command and its credential helper). After that `--offline` works.
+   `--locked`. The repository is public: the first fetch needs only network.
+   After that `--offline` works.
    RobotSim's `env.sh` moves `CARGO_HOME` into `.work/cargo`, so fetch once
    after sourcing it.
 2. `Cargo.toml` of the workspace: remove `"crates/stm32"` from `members` and

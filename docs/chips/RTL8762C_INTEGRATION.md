@@ -65,7 +65,7 @@ profile answers them.
 ## Profile
 
 ```text
-stack 0x203800            # main stack at the start (required)
+stack 0x202C00            # main stack at the start (required)
 heap 0x20C000 0x214000    # RAM for task stacks (required)
 hook 0x201000             # after the entry function: call the function whose
 hook 0x201004             #   address the application stored here, in order

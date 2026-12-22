@@ -1,17 +1,34 @@
 # CortexSim
 
-A deterministic, instance-based Cortex-M emulator for RobotSim and the
-purifier MCUs, grown from RobotSim's core (`crates/core`, MIT, see NOTICE). Milestone M1:
-the STM32F412RE on the AC-M6-B01 board running app-3h.
+A deterministic Cortex-M emulator, shared by the open source projects of
+IoT-Liberator: RobotSim and the purifier firmware. It runs a firmware image
+headless, with the devices of its board, in virtual time. It grew from
+RobotSim's core (MIT, see NOTICE).
+
+## Chips
+
+| Chip | Core | Used in | Document |
+|---|---|---|---|
+| STM32F103 | M3 | Roborock S50 (RobotSim) | [differences from RobotSim's own core](docs/ROBOTSIM_MIGRATION.md#what-is-different-on-the-f103) |
+| STM32F412RE | M4F | Air Purifier 3H | [STM32F412](docs/chips/STM32F412.md) |
+| GD32F303RC | M4F | Air Purifier 4 Pro | [GD32F303RC](docs/chips/GD32F303RC.md) |
+| STM32F030C8 | M0 | Air Purifier 3C | [STM32F030C8](docs/chips/STM32F030C8.md) |
+| RTL8762CMF | M4F | SwitchBot robots (Bluetooth) | [RTL8762C](docs/chips/RTL8762C.md), [in a board simulator](docs/chips/RTL8762C_INTEGRATION.md) |
+
+**No chip model was checked on silicon.** The models follow documents, and
+the tests compare them with those documents. The only board is AC-M6-B01, the
+Air Purifier 3H. The other chips have their models and tests, but no board
+with sensors, display or fan yet.
 
 ## Layout
 
-| crate | what |
+| Path | What |
 |---|---|
-| `crates/core` (`cortexsim-core`) | Thumb-2 interpreter (M0/M3/M4F), FPv4-SP, DSP, NVIC/SCB/SysTick, chip descriptions (`chip.rs`), STM32F4 models (`f4/`), the `Mcu` API (`mcu.rs`) with an event scheduler and idle fast-forward; RobotSim's F1 models stay for the F103 |
-| `crates/purifier` (`cortexsim-purifier`) | ELF loader, AC-M6-B01 board wiring, SHT3x, 24C64, touch, SSD1327 sink, PMS feed, the MIIO host (the rules of `sim/renode/tests/MiioHost.py`) |
-| `crates/runner` (`cortexsim-run`) | headless runner |
-| `tools/diffuzz` | differential fuzzing of FPv4-SP and DSP instructions against Unicorn |
+| `crates/core` (`cortexsim-core`) | Thumb-2 interpreter (M0, M3, M4F), FPv4-SP, DSP, NVIC, SCB, SysTick; chip descriptions (`chip/`) and their peripheral models; the `Mcu` API (`mcu.rs`) with an event scheduler and idle fast-forward |
+| `crates/purifier` (`cortexsim-purifier`) | the AC-M6-B01 board: fan, SHT3x, EEPROM, touch, SSD1327, laser PM sensor, filter RFID, buzzer and LEDs, and the MIIO host on the other end of the serial line |
+| `crates/runner` | `cortexsim-run` (a 3H firmware image), `cortexsim-rtl8762c` (an RTL8762C application, with a report of where it stopped) |
+| `probes/` | small firmware of our own that measures a chip model |
+| `tools/diffuzz` | differential fuzzing against Unicorn |
 
 ## Use
 
@@ -44,18 +61,23 @@ recorded as a `StrictError` and stops the run (`Stop::Strict`). Nothing
 reads as a silent 0. The F1 path (no description) keeps RobotSim's
 behaviour.
 
-## M1 simplifications (stubs)
+## Simplifications
 
-- EEPROM starts erased (Renode's test resource writes a marker); 8 KiB, 32-byte pages.
-- No fan model: tach input PA0 is held low; TIM5 PWM duty is recorded only.
-- PMS sensor: a fixed frame (PM2.5 = 86) every 1000 ms, whole frame at once (no byte pacing).
-- SSD1327: a sink that keeps the frame buffer; touch controller answers but reports no touches.
-- GPIO pull-ups/pull-downs are modelled for input levels.
-- What the STM32F412 models cover, simplify and report as unmodelled:
-  docs/chips/STM32F412.md.
-- Instruction timing: one instruction per cycle (no flash wait states or pipeline).
-- Still F1/S50-specific inside `cortexsim-core` (not moved out in M1): `ext_devices/bq24773.rs`,
-  `peripherals/bosch.rs`, the F1 memory map and RCC hooks used when no `ChipDesc` is given.
+- Timing: one instruction per cycle, without flash wait states or pipeline.
+- The fan model has parameters for speed, delay, coasting and braking. The
+  defaults follow the firmware repository's Renode model and are not measured
+  on a fan (`crates/purifier/src/devices/fan.rs`).
+- The PM sensor sends whole frames byte by byte at 9600 baud, by default the
+  same values every second. Tests can change values, timing and faults.
+- The display keeps the 128x128 picture and applies the panel settings. The
+  touch key reports what a test presses; its pulse width is a placeholder.
+- The EEPROM starts erased except for a marker text at 0x20, as in the Renode
+  model, unless a test gives its contents.
+- Pull-ups and pull-downs count for input levels.
+- Each chip's document lists what its models cover, simplify and refuse.
+- Still specific to RobotSim's S50 inside `cortexsim-core`:
+  `ext_devices/bq24773.rs`, `peripherals/bosch.rs`, and the F1 memory map and
+  RCC hooks used when no `ChipDesc` is given.
 
 ## History and upstream
 
@@ -69,8 +91,8 @@ no history of its own), and our commits follow. Later RobotSim snapshots are
 commits on the branch line tagged `robotsim-core-<date>`, merged into `main`.
 RobotSim itself moves to this crate as docs/ROBOTSIM_MIGRATION.md describes.
 
-The repository is private and standalone (not a GitHub fork, which would
-make it public). To take later upstream changes:
+The repository is public and stands on its own: GitHub does not list it as a
+fork. To take later upstream changes:
 
 ```sh
 git remote add upstream https://github.com/danish9661/STM32F1-emulator.git  # once
