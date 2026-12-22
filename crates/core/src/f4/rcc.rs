@@ -290,7 +290,46 @@ impl Default for Rcc {
 
 const BASE: u32 = 0x4002_3800;
 
+/// RCC_CSR flags of the resets a board can cause (RM0402 §6.3.21).
+pub const CSR_PINRSTF: u32 = 1 << 26;
+pub const CSR_SFTRSTF: u32 = 1 << 28;
+pub const CSR_IWDGRSTF: u32 = 1 << 29;
+
+impl Rcc {
+    /// RTCCLK from RTCEN, RTCSEL and the oscillators (RM0402 §6.2.8).
+    fn update_rtc_clock(&self, sys: &System) {
+        let hub = &sys.p.f4;
+        let hz = if self.bdcr & (1 << 15) == 0 {
+            0
+        } else {
+            match (self.bdcr >> 8) & 3 {
+                1 if self.bdcr & 1 != 0 => hub.lse_hz.get(),
+                2 if self.lsi.on => 32_000,
+                3 => {
+                    let pre = (self.cfgr >> 16) & 0x1F;
+                    if pre < 2 { 0 } else { Self::hse_hz(sys) / pre }
+                }
+                _ => 0,
+            }
+        };
+        hub.rtc_hz.set(hz);
+    }
+}
+
 impl Peripheral for Rcc {
+    /// A system reset: clocks back to the HSI, every gate and reset bit at
+    /// its reset value. The backup domain (BDCR) and the reset flags (CSR
+    /// bits 24..31, cleared by RMVF or a power-on reset) are kept; the
+    /// flags of this reset's cause are added.
+    fn system_reset(&mut self, sys: &System) {
+        let flags = self.csr_flags | sys.p.f4.reset_flags.take();
+        let bdcr = self.bdcr;
+        *self = Rcc::new();
+        self.csr_flags = flags;
+        self.bdcr = bdcr;
+        self.publish(sys, F4Hub::now(sys));
+    }
+
     fn peek(&self, offset: u32) -> Option<u32> {
         match offset {
             0x04 => Some(self.pllcfgr),
@@ -325,7 +364,11 @@ impl Peripheral for Rcc {
             0x58 => self.lpenr[AHB3],
             0x60 => self.lpenr[APB1],
             0x64 => self.lpenr[APB2],
-            0x70 => self.bdcr,
+            0x70 => {
+                // LSERDY: the board's crystal (none: never ready).
+                let lse = self.bdcr & 1 != 0 && sys.p.f4.lse_hz.get() != 0;
+                self.bdcr | u32::from(lse) << 1
+            }
             0x74 => u32::from(self.lsi.on) | u32::from(self.lsi.ready(now)) << 1 | self.csr_flags,
             0x80 => self.sscgr,
             0x84 => self.plli2scfgr,
@@ -391,12 +434,20 @@ impl Peripheral for Rcc {
             0x60 => self.lpenr[APB1] = v,
             0x64 => self.lpenr[APB2] = v,
             0x70 => {
-                self.bdcr = v & 0x0001_830D;
-                if v & 0x0000_0001 != 0 {
-                    // LSE oscillator (RTCEN and RTCSEL are kept; the RTC
-                    // itself is not in the chip table, so any access to
-                    // it is reported as unmapped).
-                    sys.strict_unmodelled(BASE + offset, true);
+                // Backup domain: writable only with PWR_CR.DBP.
+                if sys.p.f4.backup_writable.get() {
+                    if v & (1 << 16) != 0 {
+                        // BDRST: the backup domain (LSE, RTC selection,
+                        // RTC and backup registers) held at reset values.
+                        self.bdcr = 1 << 16;
+                        let hub = &sys.p.f4;
+                        hub.backup_resets.set(hub.backup_resets.get() + 1);
+                    } else {
+                        // RTCSEL is write-once until a backup domain reset.
+                        let sel = if self.bdcr & (3 << 8) != 0 { self.bdcr & (3 << 8) } else { v & (3 << 8) };
+                        self.bdcr = (v & 0x0000_800D) | sel;
+                    }
+                    self.update_rtc_clock(sys);
                 }
             }
             0x74 => {
@@ -406,6 +457,7 @@ impl Peripheral for Rcc {
                 if v & (1 << 24) != 0 {
                     self.csr_flags = 0;
                 }
+                self.update_rtc_clock(sys);
             }
             0x80 => self.sscgr = v,
             0x84 => self.plli2scfgr = v,

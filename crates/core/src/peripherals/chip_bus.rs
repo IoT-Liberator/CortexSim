@@ -35,6 +35,7 @@ impl Peripherals {
             chip: Some(chip),
             fpexc: core::cell::Cell::new(true),
         };
+        ps.f4.timer_pins.set(chip.timer_pins);
         {
             let mut ports = ps.f4.ports.borrow_mut();
             for (i, port) in ports.iter_mut().enumerate() {
@@ -76,6 +77,8 @@ impl Peripherals {
                 }
                 Model::Iwdg => Box::new(f4::misc::Iwdg::new(d.base)),
                 Model::F4Pwr => Box::new(f4::misc::Pwr::new(d.base)),
+                Model::F4Rtc => Box::new(f4::rtc::Rtc::new(d.base, irq(0), irq(1))),
+                Model::F4Dma { index } => Box::new(f4::dma::Dma::new(index, d.base, d.irqs)),
                 Model::F4Dbgmcu => Box::new(f4::misc::Dbgmcu::new(d.base, chip.idcode)),
             };
             bus.register(d.base, d.base + d.size, false, p);
@@ -203,3 +206,88 @@ impl Peripherals {
         }
     }
 }
+
+impl Peripherals {
+    /// A system reset of the chip (RM0402 §6.1.2): every model goes back
+    /// to its reset state, except those in another reset domain (DBGMCU,
+    /// the debug blocks ITM/DWT, the backup domain). `flags` are the RCC_CSR
+    /// flags of the cause. Timers go first so their pins stop before the
+    /// GPIO ports return to inputs; RCC goes last so models see the reset
+    /// clock tree from then on. The NVIC, SysTick, SCB and FPU registers
+    /// return to their reset values; the core registers are the caller's.
+    pub fn f4_system_reset(&self, sys: &System, flags: u32) {
+        let Some(chip) = self.chip else { return };
+        sys.p.f4.reset_flags.set(flags);
+        let order = |m: &Model| match m {
+            Model::Tim { .. } => 0,
+            Model::GpioV2 { .. } => 2,
+            Model::F4Rcc => 3,
+            _ => 1,
+        };
+        let mut ds: Vec<_> = chip.periphs.iter().collect();
+        ds.sort_by_key(|d| order(&d.model));
+        for d in ds {
+            if let Some(raw) = self.slot_by_name(d.name) {
+                if let Ok(mut p) = unsafe { &*raw }.try_borrow_mut() {
+                    p.system_reset(sys);
+                }
+            }
+        }
+        {
+            let mut n = self.nvic.borrow_mut();
+            let shared = n.shared.clone();
+            *n = super::nvic::Nvic::default();
+            n.shared = shared;
+            n.strict_order = true;
+        }
+        sys.set_intr_masks(0, 0);
+        let replace = |addr: u32, p: Box<dyn Peripheral>| {
+            let bus = self.bus.borrow();
+            if let Some(s) = bus.get(addr) {
+                *s.peripheral.borrow_mut() = p;
+            }
+        };
+        if let Some(st) = super::systick::SysTick::new("SysTick") {
+            replace(0xE000_E010, st);
+        }
+        let mut scb = Scb::for_chip(chip.cpuid, chip.ccr_reset);
+        scb.set_vtor(0);
+        replace(0xE000_ED00, Box::new(scb));
+        if chip.core == crate::chip::CoreKind::M4F {
+            replace(0xE000_EF30, Box::new(FpuRegs::default()));
+        }
+        sys.request_resched();
+    }
+}
+
+impl Peripherals {
+    /// The next DMA item any controller can move now: (controller slot
+    /// name, item).
+    pub fn f4_dma_next(&self, sys: &System) -> Option<(&'static str, f4::dma::Beat)> {
+        let req = sys.p.f4.dma_requests.get();
+        for name in ["DMA1", "DMA2"] {
+            if let Some(raw) = self.slot_by_name(name) {
+                if let Ok(mut p) = unsafe { &*raw }.try_borrow_mut() {
+                    if let Some(d) = p.any_mut().and_then(|a| a.downcast_mut::<f4::dma::Dma>()) {
+                        if let Some(b) = d.next_beat(req) {
+                            return Some((name, b));
+                        }
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    /// An item of `stream` on controller `name` moved.
+    pub fn f4_dma_done(&self, sys: &System, name: &str, stream: u8) {
+        if let Some(raw) = self.slot_by_name(name) {
+            if let Ok(mut p) = unsafe { &*raw }.try_borrow_mut() {
+                if let Some(d) = p.any_mut().and_then(|a| a.downcast_mut::<f4::dma::Dma>()) {
+                    d.beat_done(sys, stream as usize);
+                }
+            }
+        }
+    }
+}
+

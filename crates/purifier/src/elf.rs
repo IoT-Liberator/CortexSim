@@ -75,6 +75,11 @@ impl Elf {
         Ok(Elf { entry, segments, symbols })
     }
 
+    /// Address of a symbol by name.
+    pub fn symbol(&self, name: &str) -> Option<u32> {
+        self.symbols.iter().find(|s| s.2 == name).map(|s| s.0)
+    }
+
     /// The symbol containing `addr`, with the offset into it.
     pub fn symbolize(&self, addr: u32) -> Option<(&str, u32)> {
         let i = self.symbols.partition_point(|s| s.0 <= addr);

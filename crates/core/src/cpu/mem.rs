@@ -60,6 +60,10 @@ pub struct FlatMemory {
     /// Last unmapped access (read or write), for diagnostics. Reads of
     /// unmapped memory return 0; writes are dropped.
     pub bad: Cell<Option<u32>>,
+    /// Reads below the flash size at address 0 return flash (the STM32
+    /// boot alias with BOOT0 low and SYSCFG_MEMRMP 0). Writes there stay
+    /// unmapped.
+    pub boot_alias: bool,
     /// The system this memory belongs to: peripheral windows, the MPU and
     /// watchpoints are reached through it.
     pub(crate) sys: Rc<WasmSystem>,
@@ -74,6 +78,7 @@ impl FlatMemory {
             flash_base: 0x08000000,
             ram_base: 0x20000000,
             bad: Cell::new(None),
+            boot_alias: false,
             sys,
         }
     }
@@ -247,6 +252,9 @@ impl Memory for FlatMemory {
             }
             return self.read16_slow(addr);
         }
+        if let Some(a) = self.alias(addr, 2) {
+            return self.read16(a);
+        }
         // Unmapped: legacy lands bad on the LAST byte touched (addr+1).
         self.mark_bad(addr.wrapping_add(1), false);
         0
@@ -322,6 +330,9 @@ impl Memory for FlatMemory {
                     | ((unsafe { *r.data.get_unchecked(o + 3) as u32 }) << 24);
             }
             return self.read32_slow(addr);
+        }
+        if let Some(a) = self.alias(addr, 4) {
+            return self.read32(a);
         }
         // Unmapped: legacy lands bad on the LAST byte touched (addr+3).
         self.mark_bad(addr.wrapping_add(3), false);
@@ -543,6 +554,8 @@ impl FlatMemory {
         } else if let Some(idx) = self.extra_idx(addr) {
             let r = &self.extra[idx];
             unsafe { *r.data.get_unchecked((addr - r.base) as usize) }
+        } else if let Some(a) = self.alias(addr, 1) {
+            unsafe { *self.flash.get_unchecked((a - self.flash_base) as usize) }
         } else {
             self.mark_bad(addr, false);
             0
@@ -566,6 +579,13 @@ impl FlatMemory {
     /// Record an access outside every region (strict mode reports it).
     #[cold]
     #[inline(never)]
+    /// The flash address a read of `len` bytes at `addr` aliases, if any.
+    #[cold]
+    fn alias(&self, addr: u32, len: u32) -> Option<u32> {
+        (self.boot_alias && (addr as u64 + len as u64) <= self.flash.len() as u64)
+            .then(|| self.flash_base + addr)
+    }
+
     fn mark_bad(&self, addr: u32, write: bool) {
         self.bad.set(Some(addr));
         self.sys.strict_record(addr, write, crate::system::StrictKind::Unmapped);

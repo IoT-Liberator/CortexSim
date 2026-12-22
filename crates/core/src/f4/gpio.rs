@@ -3,7 +3,7 @@
 //! can drive inputs and observe outputs while the bus is busy. Output level
 //! changes are logged as pin events and seen by EXTI.
 
-use super::{F4Hub, PinEvent, PortState};
+use super::{F4Hub, PinEvent, PortState, Wave, WaveEvent};
 use crate::peripherals::Peripheral;
 use crate::system::System;
 
@@ -40,6 +40,13 @@ impl GpioPort {
     /// EXTI edges).
     fn change(&self, sys: &System, f: impl FnOnce(&mut PortState)) {
         let hub: &F4Hub = &sys.p.f4;
+        let tpins: Vec<(u8, Wave)> = hub
+            .timer_pins
+            .get()
+            .iter()
+            .filter(|t| t.port == self.port)
+            .map(|t| (t.pin, hub.pin_wave(self.port, t.pin)))
+            .collect();
         let (before, after) = {
             let mut ports = hub.ports.borrow_mut();
             let st = &mut ports[self.port as usize];
@@ -47,11 +54,22 @@ impl GpioPort {
             f(st);
             (before, st.idr())
         };
+        let now = F4Hub::now(sys);
+        let mut seen = 0u32;
+        for (pin, old) in tpins {
+            if seen & (1 << pin) != 0 {
+                continue;
+            }
+            seen |= 1 << pin;
+            let new = hub.pin_wave(self.port, pin);
+            if new != old {
+                hub.wave_events.borrow_mut().push(WaveEvent { cycle: now, port: self.port, pin, wave: new });
+            }
+        }
         let diff = before ^ after;
         if diff == 0 {
             return;
         }
-        let now = F4Hub::now(sys);
         for pin in 0..16u8 {
             if diff & (1 << pin) != 0 {
                 let level = after & (1 << pin) != 0;

@@ -40,6 +40,7 @@ impl Scb {
     }
 
     pub fn vtor(&self) -> u32 { self.vtor }
+    pub fn set_vtor(&mut self, v: u32) { self.vtor = v & self.vtor_mask; }
 
     /// SCB of a described chip: its CPUID, CCR reset value, and VTOR
     /// TBLOFF bits [29:7] (ARMv7-M B3.2.5; the table must still be aligned

@@ -13,7 +13,9 @@
 pub mod rcc;
 pub mod flash;
 pub mod gpio;
+pub mod dma;
 pub mod exti;
+pub mod rtc;
 pub mod usart;
 pub mod i2c;
 pub mod spi;
@@ -219,6 +221,52 @@ pub struct PinEvent {
     pub level: bool,
 }
 
+/// What a pin carries: a steady level, or a periodic waveform (a timer
+/// channel in PWM mode). Times are picoseconds of virtual time.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Wave {
+    Level(bool),
+    /// High for `high_ps` from each rising edge, one every `period_ps`,
+    /// one of them at `rise_ps`.
+    Periodic { rise_ps: u64, period_ps: u64, high_ps: u64 },
+}
+
+impl Wave {
+    pub fn freq_hz(&self) -> f64 {
+        match *self {
+            Wave::Periodic { period_ps, .. } if period_ps > 0 => 1e12 / period_ps as f64,
+            _ => 0.0,
+        }
+    }
+    /// Fraction of time high (0..=1).
+    pub fn duty(&self) -> f64 {
+        match *self {
+            Wave::Level(l) => f64::from(u8::from(l)),
+            Wave::Periodic { period_ps, high_ps, .. } => high_ps as f64 / period_ps.max(1) as f64,
+        }
+    }
+    /// Level at time `t_ps` (not before the wave started).
+    pub fn level_at(&self, t_ps: u64) -> bool {
+        match *self {
+            Wave::Level(l) => l,
+            Wave::Periodic { rise_ps, period_ps, high_ps } => {
+                let p = period_ps.max(1);
+                let d = (t_ps as i128 - rise_ps as i128).rem_euclid(p as i128) as u64;
+                d < high_ps
+            }
+        }
+    }
+}
+
+/// A change of what a timer-capable pin carries.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WaveEvent {
+    pub cycle: u64,
+    pub port: u8,
+    pub pin: u8,
+    pub wave: Wave,
+}
+
 pub const PORTS: usize = 8;
 
 /// Pin state shared by the GPIO models, EXTI/SYSCFG and the board.
@@ -293,6 +341,24 @@ pub struct F4Hub {
     /// Bytes waiting to be received, with the cycle each may start
     /// arriving (index 1..=6).
     pub uart_rx: RefCell<[VecDeque<u8>; 7]>,
+    /// Bit n: USARTn transmits in zero time (a simulator-only log
+    /// channel, as Renode's UARTs behave); otherwise at the BRR rate.
+    pub uart_instant_tx: std::cell::Cell<u8>,
+    /// RTCCLK in Hz as RCC selects it (0: no clock or RTCEN clear).
+    pub rtc_hz: std::cell::Cell<u32>,
+    /// LSE crystal on the board (Hz; 0: none, LSERDY never sets).
+    pub lse_hz: std::cell::Cell<u32>,
+    /// Backup domain resets (RCC_BDCR.BDRST) so far; the RTC resets
+    /// itself when it sees a new one.
+    pub backup_resets: std::cell::Cell<u32>,
+    /// PWR_CR.DBP: backup-domain registers (RTC, BKP, RCC_BDCR) writable.
+    pub backup_writable: std::cell::Cell<bool>,
+    /// TIMx_CR2.MMS of each timer (by timer number).
+    pub tim_mms: std::cell::Cell<[u8; 16]>,
+    /// DMA request lines asserted now (bit per [`dma::Request`]).
+    pub dma_requests: std::cell::Cell<u32>,
+    /// RCC_CSR reset flags a system reset in progress adds.
+    pub reset_flags: std::cell::Cell<u32>,
     pub i2c_devs: RefCell<[Vec<(u8, I2cRef)>; 4]>,
     pub spi_devs: RefCell<[Option<SpiRef>; 6]>,
     /// AIRCR SYSRESETREQ or IWDG expiry: the board must reset the chip.
@@ -310,7 +376,14 @@ pub struct F4Hub {
     pub flash_programmed: std::cell::Cell<u64>,
     /// Sector erases started by the flash model, applied by the runner to
     /// guest memory: (address, length).
-    pub flash_erase_req: RefCell<Vec<(u32, u32)>>,
+    /// Sector erases started: (address, length, start cycle, end cycle).
+    pub flash_erase_req: RefCell<Vec<(u32, u32, u64, u64)>>,
+    /// Timer channel pins of the chip.
+    pub timer_pins: std::cell::Cell<&'static [crate::chip::TimPin]>,
+    /// Current output of each timer channel (index timer, channel).
+    pub tim_wave: RefCell<[[Wave; 4]; 16]>,
+    /// Changes of what timer-capable pins carry, in time order.
+    pub wave_events: RefCell<Vec<WaveEvent>>,
 }
 
 impl F4Hub {
@@ -328,6 +401,13 @@ impl F4Hub {
                 exti_irq[l] = exti_irqs[6];
             }
         }
+        // Internal lines 16 (PVD), 17 (RTC alarm), 18 (OTG wake-up),
+        // 21 (tamper/time stamp), 22 (RTC wake-up), when listed.
+        if exti_irqs.len() >= 12 {
+            for (l, &irq) in [16, 17, 18, 21, 22].iter().zip(&exti_irqs[7..12]) {
+                exti_irq[*l] = irq;
+            }
+        }
         Self {
             clocks: RefCell::new(ClockTree::new(Clocks::HSI_16MHZ)),
             ports: RefCell::new([PortState::default(); PORTS]),
@@ -337,6 +417,14 @@ impl F4Hub {
             pin_events: RefCell::new(Vec::new()),
             uart_tx: RefCell::new(Default::default()),
             uart_rx: RefCell::new(Default::default()),
+            uart_instant_tx: std::cell::Cell::new(0),
+            reset_flags: std::cell::Cell::new(0),
+            rtc_hz: std::cell::Cell::new(0),
+            lse_hz: std::cell::Cell::new(0),
+            backup_writable: std::cell::Cell::new(false),
+            backup_resets: std::cell::Cell::new(0),
+            dma_requests: std::cell::Cell::new(0),
+            tim_mms: std::cell::Cell::new([0; 16]),
             i2c_devs: RefCell::new(Default::default()),
             spi_devs: RefCell::new(Default::default()),
             reset_request: std::cell::Cell::new(None),
@@ -346,7 +434,54 @@ impl F4Hub {
             flash_pg: std::cell::Cell::new(false),
             flash_programmed: std::cell::Cell::new(0),
             flash_erase_req: RefCell::new(Vec::new()),
+            timer_pins: std::cell::Cell::new(&[]),
+            tim_wave: RefCell::new([[Wave::Level(false); 4]; 16]),
+            wave_events: RefCell::new(Vec::new()),
         }
+    }
+
+    /// The timer channel routed to a pin by its alternate function.
+    pub fn pin_timer(&self, port: u8, pin: u8) -> Option<(u8, u8)> {
+        let ports = self.ports.borrow();
+        let s = &ports[port as usize];
+        if s.mode(pin) != 2 {
+            return None;
+        }
+        let af = ((s.afr[(pin / 8) as usize] >> (4 * (pin % 8))) & 0xF) as u8;
+        self.timer_pins
+            .get()
+            .iter()
+            .find(|t| t.port == port && t.pin == pin && t.af == af)
+            .map(|t| (t.timer, t.channel))
+    }
+
+    /// What pin `pin` of `port` carries now.
+    pub fn pin_wave(&self, port: u8, pin: u8) -> Wave {
+        if let Some((t, c)) = self.pin_timer(port, pin) {
+            return self.tim_wave.borrow()[t as usize][c as usize];
+        }
+        Wave::Level(self.level(port, pin))
+    }
+
+    /// A timer channel's output changed at `cycle`.
+    pub fn set_tim_wave(&self, timer: u8, channel: u8, cycle: u64, wave: Wave) {
+        {
+            let mut w = self.tim_wave.borrow_mut();
+            if w[timer as usize][channel as usize] == wave {
+                return;
+            }
+            w[timer as usize][channel as usize] = wave;
+        }
+        for t in self.timer_pins.get() {
+            if t.timer == timer && t.channel == channel && self.pin_timer(t.port, t.pin) == Some((timer, channel)) {
+                self.wave_events.borrow_mut().push(WaveEvent { cycle, port: t.port, pin: t.pin, wave });
+            }
+        }
+    }
+
+    /// Picoseconds of virtual time at `cycle`.
+    pub fn ps(&self, cycle: u64) -> u64 {
+        self.clocks.borrow().ps(cycle) as u64
     }
 
     /// A level-sensitive interrupt source (`source` is a unique id, e.g. the
@@ -396,6 +531,22 @@ impl F4Hub {
             e.pr |= bit;
             if e.imr & bit != 0 {
                 let irq = self.exti_irq[pin as usize];
+                if irq != 0xFFFF {
+                    sys.p.nvic.borrow_mut().set_intr_pending(irq as i32);
+                }
+            }
+        }
+    }
+
+    /// A rising edge on an internal EXTI line (RTC alarm 17, tamper and
+    /// time stamp 21, wake-up 22).
+    pub fn exti_internal_edge(&self, sys: &System, line: u8) {
+        let bit = 1u32 << line;
+        let mut e = self.exti.borrow_mut();
+        if e.rtsr & bit != 0 {
+            e.pr |= bit;
+            if e.imr & bit != 0 {
+                let irq = self.exti_irq[line as usize];
                 if irq != 0xFFFF {
                     sys.p.nvic.borrow_mut().set_intr_pending(irq as i32);
                 }

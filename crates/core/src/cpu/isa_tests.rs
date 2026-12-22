@@ -294,6 +294,23 @@ fn ldrex_strex_pair() {
     assert_eq!(mem.read32(0x20003000), 0, "failed strex must not store");
 }
 
+/// LDREX/STREX with an offset: imm8 counts words (imm32 = imm8:'00').
+/// ldrex r0,[r1,#128] = E851 0F20; strex r2,r3,[r1,#128] = E841 3220.
+#[test]
+fn ldrex_strex_offset_is_scaled_by_four() {
+    let _held = crate::test_util::lock();
+    // str r2,[r1,#0x80] (F8C1 2080); ldrex r0,[r1,#0x80]; strex r2,r3,[r1,#0x80]
+    let (cpu, mem) = run_snippet(
+        &[0xF8C1, 0x2080, 0xE851, 0x0F20, 0xE841, 0x3220, 0xE7FE],
+        &[(1, 0x20003000), (2, 0xDEAD_BEEF), (3, 0x1234_5678)],
+    );
+    assert!(cpu.fault.is_none(), "ldrex/strex fault: {:?}", cpu.fault);
+    assert_eq!(cpu.regs.r[0], 0xDEAD_BEEF, "ldrex read the wrong word");
+    assert_eq!(cpu.regs.r[2], 0, "strex failed");
+    assert_eq!(mem.read32(0x20003080), 0x1234_5678, "strex stored elsewhere");
+    assert_eq!(mem.read32(0x20003020), 0, "imm8 taken as bytes");
+}
+
 /// LDREXB/STREXB + LDREXH/STREXH pairs. ldrexb r4,[r2] = E8D2 4F4F.
 /// STREXB/H are Rt:1111:010:H:Rd (ARMv7-M A7.7.168-169): strexb r2,r0,[r1]
 /// assembles to E8C1 0F42. (The vendored test used E8C1 024F, a shape

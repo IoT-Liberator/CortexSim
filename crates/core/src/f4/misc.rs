@@ -34,6 +34,12 @@ impl Iwdg {
 }
 
 impl Peripheral for Iwdg {
+    /// Any reset stops the watchdog (RM0402 §19.3.2: once started it
+    /// runs until the next reset).
+    fn reset_model(&mut self, sys: &System) {
+        *self = Iwdg::new(self.base);
+        sys.request_resched();
+    }
     fn read(&mut self, sys: &System, offset: u32) -> u32 {
         match offset {
             0x04 => self.pr,
@@ -93,6 +99,10 @@ impl Pwr {
 }
 
 impl Peripheral for Pwr {
+    fn reset_model(&mut self, sys: &System) {
+        *self = Pwr::new(self.base);
+        sys.p.f4.backup_writable.set(false);
+    }
     fn peek(&self, offset: u32) -> Option<u32> {
         match offset {
             0x00 => Some(self.cr),
@@ -114,6 +124,7 @@ impl Peripheral for Pwr {
         match offset {
             0x00 => {
                 self.cr = v & 0x000F_FFFF;
+                sys.p.f4.backup_writable.set(v & (1 << 8) != 0);
                 // CWUF/CSBF are strobes clearing CSR flags.
                 if v & 4 != 0 {
                     self.csr &= !1;
@@ -154,6 +165,8 @@ impl Dbgmcu {
 }
 
 impl Peripheral for Dbgmcu {
+    /// DBGMCU is reset by power-on only (RM0402 §38.16).
+    fn system_reset(&mut self, _sys: &System) {}
     fn read(&mut self, sys: &System, offset: u32) -> u32 {
         match offset {
             0x00 => self.idcode,

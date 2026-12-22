@@ -52,6 +52,38 @@ pub struct Mcu {
     /// Changes slice boundaries, so traces may differ from a normal run.
     pub profile: Option<std::collections::HashMap<u32, u64>>,
     strict_seen: usize,
+    /// Held after a reset with nothing to run (see [`Mcu::system_reset`]).
+    pub halted: bool,
+    /// System resets so far.
+    pub resets: u32,
+    /// What a reset during a sector erase leaves in the sector.
+    pub torn_erase: TornErase,
+    /// Sector erases a reset interrupted so far.
+    pub torn_erases: u32,
+    erasing: Option<Erasing>,
+}
+
+/// The state of a sector whose erase a reset interrupts. On silicon it is
+/// undefined (neither erased nor intact); these are deterministic choices
+/// for fault-injection tests.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum TornErase {
+    /// Erased in address order in proportion to the elapsed erase time;
+    /// the rest keeps its old content.
+    #[default]
+    Progress,
+    /// Fully erased, as if the erase had finished.
+    Erased,
+    /// Old content kept, as if the erase had not started.
+    Untouched,
+}
+
+/// The sector erase in progress: its old content and timing.
+struct Erasing {
+    addr: u32,
+    old: Vec<u8>,
+    start: u64,
+    end: u64,
 }
 
 impl Mcu {
@@ -59,6 +91,7 @@ impl Mcu {
         let sys = Rc::new(System::new_chip(chip));
         let mut mem = FlatMemory::new(sys.clone(), chip.flash_size as usize, chip.ram_size as usize);
         mem.flash_base = chip.flash_base;
+        mem.boot_alias = chip.flash_base == 0x0800_0000;
         mem.ram_base = chip.ram_base;
         // Erased flash reads 0xFF.
         mem.flash.iter_mut().for_each(|b| *b = 0xFF);
@@ -73,7 +106,7 @@ impl Mcu {
         cpu.fpu = chip.core == CoreKind::M4F;
         cpu.dsp = chip.core == CoreKind::M4F;
         cpu.v6m = chip.core == CoreKind::M0;
-        Mcu { chip, sys, mem, cpu, stats: Stats::default(), stop_on_strict: true, profile: None, strict_seen: 0 }
+        Mcu { chip, sys, mem, cpu, stats: Stats::default(), stop_on_strict: true, profile: None, strict_seen: 0, halted: false, resets: 0, torn_erase: TornErase::default(), torn_erases: 0, erasing: None }
     }
 
     /// Load a memory image (an ELF PT_LOAD segment at its load address).
@@ -148,11 +181,85 @@ impl Mcu {
         None
     }
 
+    /// A system reset (after [`Stop::ResetRequest`], or a board's NRST):
+    /// peripherals back to their reset state (see
+    /// `Peripherals::f4_system_reset`), memory kept. With `boot` the core
+    /// starts from the vector table at that address, as a boot loader
+    /// that hands straight over would; without, it stays halted, as
+    /// Renode 1.16.1 leaves it and as the stock loader waiting for an
+    /// update looks from outside (no code of it is in the image).
+    /// `flags` are the RCC_CSR flags of the cause.
+    pub fn system_reset(&mut self, flags: u32, boot: Option<u32>) {
+        let sys = self.sys.clone();
+        self.apply_flash_erases();
+        self.interrupt_erase(sys.instruction_count());
+        sys.p.f4_system_reset(&sys, flags);
+        self.apply_flash_erases();
+        self.cpu.reset(&sys, 0, 0);
+        match boot {
+            Some(vtor) => {
+                self.halted = false;
+                self.start_at_vector_table(vtor);
+            }
+            None => {
+                self.halted = true;
+                self.cpu.sleeping = true;
+            }
+        }
+        self.resets += 1;
+    }
+
+    /// Move the DMA items whose requests are up (see `f4::dma`), at most
+    /// a bounded number per slice boundary.
+    fn apply_dma(&mut self) {
+        let sys = self.sys.clone();
+        for _ in 0..1024 {
+            let Some((name, b)) = sys.p.f4_dma_next(&sys) else { return };
+            let is_bus = |a: u32| (0x4000_0000..0x6000_0000).contains(&a);
+            let v = if b.src_periph || is_bus(b.src) {
+                sys.p.read(&sys, b.src, b.src_size as u8)
+            } else {
+                (0..b.src_size).fold(0u32, |v, i| v | (self.mem.read8_raw(b.src.wrapping_add(i)) as u32) << (8 * i))
+            };
+            if b.dst_periph || is_bus(b.dst) {
+                sys.p.write(&sys, b.dst, b.dst_size as u8, v);
+            } else {
+                for i in 0..b.dst_size {
+                    self.mem.write8_raw(b.dst.wrapping_add(i), (v >> (8 * i)) as u8);
+                }
+            }
+            sys.p.f4_dma_done(&sys, name, b.stream);
+        }
+    }
+
     fn apply_flash_erases(&mut self) {
-        let reqs: Vec<(u32, u32)> = self.sys.p.f4.flash_erase_req.borrow_mut().drain(..).collect();
-        for (a, l) in reqs {
+        let reqs: Vec<(u32, u32, u64, u64)> = self.sys.p.f4.flash_erase_req.borrow_mut().drain(..).collect();
+        for (a, l, start, end) in reqs {
+            let o = (a - self.mem.flash_base) as usize;
+            let old = self.mem.flash[o..o + l as usize].to_vec();
+            self.erasing = Some(Erasing { addr: a, old, start, end });
             self.mem.flash_erase(a, l);
         }
+    }
+
+    /// A reset during a sector erase: leave the sector as `torn_erase`
+    /// says.
+    fn interrupt_erase(&mut self, now: u64) {
+        let Some(e) = self.erasing.take() else { return };
+        if now >= e.end {
+            return;
+        }
+        let keep_from = match self.torn_erase {
+            TornErase::Erased => return,
+            TornErase::Untouched => 0,
+            TornErase::Progress => {
+                let done = (now - e.start) as u128 * e.old.len() as u128 / (e.end - e.start) as u128;
+                done as usize
+            }
+        };
+        let o = (e.addr - self.mem.flash_base) as usize;
+        self.mem.flash[o + keep_from..o + e.old.len()].copy_from_slice(&e.old[keep_from..]);
+        self.torn_erases += 1;
     }
 
     /// Run until cycle `until`, a stop condition, or `host` returns false.
@@ -168,6 +275,9 @@ impl Mcu {
             let now = sys.instruction_count();
             sys.p.service_due(&sys, now);
             self.apply_flash_erases();
+            if sys.p.f4.dma_requests.get() != 0 {
+                self.apply_dma();
+            }
             let host_next = match host(&sys, now) {
                 Ok(t) => t,
                 Err(()) => return Stop::Host,
@@ -188,7 +298,7 @@ impl Mcu {
             sys.take_resched();
             self.stats.slices += 1;
             if self.cpu.sleeping {
-                let wake = sys.p.nvic.borrow().has_pending_masked(0, self.cpu.regs.basepri);
+                let wake = !self.halted && sys.p.nvic.borrow().has_pending_masked(0, self.cpu.regs.basepri);
                 if wake {
                     self.cpu.sleeping = false;
                     sys.cpu_sleeping.set(false);
@@ -215,3 +325,232 @@ impl Mcu {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::chip::STM32F412RE;
+
+    fn w(m: &Mcu, a: u32, v: u32) {
+        m.sys.p.write(&m.sys, a, 4, v);
+    }
+    fn r(m: &Mcu, a: u32) -> u32 {
+        m.sys.p.read(&m.sys, a, 4)
+    }
+
+    const FLASH_CR: u32 = 0x4002_3C10;
+
+    #[test]
+    fn an_unlocked_flash_cr_modify_does_not_lock_again() {
+        let m = Mcu::new(&STM32F412RE);
+        assert_eq!(r(&m, FLASH_CR) >> 31, 1, "locked at reset");
+        w(&m, 0x4002_3C04, 0x4567_0123);
+        w(&m, 0x4002_3C04, 0xCDEF_89AB);
+        let cr = r(&m, FLASH_CR);
+        assert_eq!(cr >> 31, 0, "unlocked");
+        // A read-modify-write sets SER without touching LOCK.
+        w(&m, FLASH_CR, cr | 2);
+        assert_eq!(r(&m, FLASH_CR), 2);
+    }
+
+    #[test]
+    fn a_system_reset_restores_peripherals_and_keeps_memory() {
+        let mut m = Mcu::new(&STM32F412RE);
+        m.mem.load(&[0x5A], 0x2000_0000);
+        // TIM5 ARR, GPIOA MODER, VTOR, RCC APB1ENR, NVIC ISER0, PRIMASK.
+        w(&m, 0x4002_3840, 1 << 3);
+        w(&m, 0x4000_0C2C, 1234);
+        w(&m, 0x4002_0000, 0x5555_5555);
+        w(&m, 0xE000_ED08, 0x0800_C000);
+        w(&m, 0xE000_E100, 1 << 6);
+        m.sys.set_intr_masks(1, 0);
+        m.system_reset(crate::f4::rcc::CSR_SFTRSTF | crate::f4::rcc::CSR_PINRSTF, None);
+        assert_eq!(r(&m, 0x4002_3840), 0, "APB1ENR");
+        assert_eq!(r(&m, 0x4000_0C2C), 0xFFFF_FFFF, "TIM5 ARR");
+        assert_eq!(r(&m, 0x4002_0000), 0xA800_0000, "GPIOA MODER (debug pins AF)");
+        assert_eq!(r(&m, 0xE000_ED08), 0, "VTOR");
+        assert_eq!(r(&m, 0xE000_E100), 0, "ISER0");
+        assert_eq!(m.sys.irq.primask.get(), 0);
+        let csr = r(&m, 0x4002_3874);
+        assert_eq!(csr & (1 << 28), 1 << 28, "SFTRSTF");
+        assert_eq!(m.mem.read8(0x2000_0000), 0x5A, "SRAM kept");
+        assert!(m.halted);
+        assert_eq!(m.resets, 1);
+    }
+
+    /// A core spinning in place (`b .`) from a minimal vector table.
+    fn spinning() -> Mcu {
+        let mut m = Mcu::new(&STM32F412RE);
+        let mut img = Vec::new();
+        img.extend(0x2000_1000u32.to_le_bytes());
+        img.extend(0x0800_0009u32.to_le_bytes());
+        img.extend([0xFE, 0xE7]);
+        m.load(&img, 0x0800_0000);
+        m.start_at_vector_table(0x0800_0000);
+        m
+    }
+
+    fn run_for(m: &mut Mcu, cycles: u64) {
+        let until = m.now() + cycles;
+        assert_eq!(m.run_until(until, &mut |_, _| Ok(None)), Stop::Reached);
+    }
+
+    #[test]
+    fn reads_at_address_zero_see_the_flash() {
+        let mut m = spinning();
+        assert_eq!(m.mem.read32(0), 0x2000_1000, "initial SP through the boot alias");
+        assert_eq!(m.mem.read16(8), 0xE7FE);
+        assert_eq!(m.mem.read8(4), 0x09);
+        assert_eq!(m.mem.bad.get(), None);
+        run_for(&mut m, 100);
+    }
+
+    #[test]
+    fn dma_moves_usart_receive_bytes_into_a_circular_buffer() {
+        let mut m = spinning();
+        // Clocks of DMA2 and USART6; USART6 at 115200 Bd from 16 MHz.
+        w(&m, 0x4002_3830, 1 << 22);
+        w(&m, 0x4002_3844, 1 << 5);
+        let u = 0x4001_1400;
+        w(&m, u + 0x08, 139);
+        w(&m, u + 0x14, 1 << 6); // DMAR
+        w(&m, u + 0x0C, (1 << 13) | (1 << 2)); // UE, RE
+        // DMA2 stream 1, channel 5, peripheral to memory, MINC, CIRC,
+        // half and full transfer interrupts, 4 items.
+        let s1 = 0x4002_6400 + 0x10 + 0x18;
+        w(&m, s1 + 0x04, 4);
+        w(&m, s1 + 0x08, u + 0x04);
+        w(&m, s1 + 0x0C, 0x2000_0100);
+        w(&m, s1, (5 << 25) | (1 << 10) | (1 << 8) | (1 << 4) | (1 << 3) | 1);
+        for b in [0x11u8, 0x22, 0x33, 0x44, 0x55, 0x66] {
+            m.sys.p.f4.uart_rx.borrow_mut()[6].push_back(b);
+        }
+        m.sys.p.rx_byte(&m.sys, u, 0);
+        // Six frames of 10 bits at 115200 Bd: about 8.4k cycles at 16 MHz.
+        run_for(&mut m, 12_000);
+        let ram: Vec<u8> = (0..4).map(|i| m.mem.read8(0x2000_0100 + i)).collect();
+        assert_eq!(ram, [0x55, 0x66, 0x33, 0x44], "wrapped after four items");
+        assert_eq!(r(&m, s1 + 0x04), 2, "NDTR reloaded and two items in");
+        assert_eq!(r(&m, s1) & 1, 1, "still enabled (circular)");
+        // LISR stream 1: HTIF (bit 10) and TCIF (bit 11).
+        assert_eq!(r(&m, 0x4002_6400) & (3 << 10), 3 << 10);
+        w(&m, 0x4002_6408, 3 << 10);
+        assert_eq!(r(&m, 0x4002_6400) & (3 << 10), 0, "cleared by LIFCR");
+        assert_eq!(m.sys.strict_errors(), 0);
+    }
+
+    #[test]
+    fn dma_memory_to_memory_copies_at_once_and_stops() {
+        let mut m = spinning();
+        w(&m, 0x4002_3830, 1 << 22);
+        for (i, b) in [1u8, 2, 3, 4, 5, 6, 7, 8].iter().enumerate() {
+            m.mem.write8(0x2000_0200 + i as u32, *b);
+        }
+        let s0 = 0x4002_6400 + 0x10;
+        w(&m, s0 + 0x04, 2);
+        w(&m, s0 + 0x08, 0x2000_0200);
+        w(&m, s0 + 0x0C, 0x2000_0300);
+        // Memory to memory, word sizes, both increments.
+        w(&m, s0, (2 << 6) | (1 << 9) | (1 << 10) | (2 << 11) | (2 << 13) | 1);
+        run_for(&mut m, 10);
+        assert_eq!(m.mem.read32(0x2000_0300), 0x0403_0201);
+        assert_eq!(m.mem.read32(0x2000_0304), 0x0807_0605);
+        assert_eq!(r(&m, s0) & 1, 0, "disabled at the end");
+        assert_eq!(r(&m, 0x4002_6400) & (1 << 5), 1 << 5, "TCIF0");
+    }
+
+    #[test]
+    fn the_rtc_counts_on_the_lsi_and_survives_a_system_reset() {
+        let mut m = spinning();
+        // PWR clock, DBP, LSI on, RTCSEL = LSI, RTCEN.
+        w(&m, 0x4002_3840, 1 << 28);
+        w(&m, 0x4000_7000, 1 << 8);
+        w(&m, 0x4002_3874, 1);
+        w(&m, 0x4002_3870, (2 << 8) | (1 << 15));
+        // Unlock, init mode, prescalers for 32 kHz (125 x 256), 12:34:56
+        // on 2024-12-31 (a Tuesday).
+        let rtc = 0x4000_2800;
+        w(&m, rtc + 0x24, 0xCA);
+        w(&m, rtc + 0x24, 0x53);
+        w(&m, rtc + 0x0C, 1 << 7);
+        run_for(&mut m, 2000); // INITF after two RTCCLK periods
+        assert_ne!(r(&m, rtc + 0x0C) & (1 << 6), 0, "INITF");
+        w(&m, rtc + 0x10, (124 << 16) | 255);
+        w(&m, rtc + 0x00, 0x0012_3456);
+        w(&m, rtc + 0x04, 0x0024_5231);
+        w(&m, rtc + 0x0C, 0);
+        w(&m, rtc + 0x24, 0xFF);
+        // Three seconds at 16 MHz.
+        run_for(&mut m, 48_000_000);
+        assert_eq!(r(&m, rtc), 0x0012_3459);
+        w(&m, rtc + 0x50, 0xBEEF);
+        m.system_reset(crate::f4::rcc::CSR_SFTRSTF, Some(0x0800_0000));
+        assert_eq!(r(&m, rtc + 0x50), 0xBEEF, "backup register kept");
+        assert_eq!(r(&m, rtc + 0x04), 0x0024_5231, "date kept");
+        // Write-protected again (DBP cleared by the reset).
+        w(&m, rtc + 0x50, 1);
+        assert_eq!(r(&m, rtc + 0x50), 0xBEEF);
+    }
+
+    /// Unlock the flash interface and start erasing sector 2 (0x08008000,
+    /// 16 KiB) with parallelism `psize`; the sector holds 0x00 first.
+    fn start_sector2_erase(m: &mut Mcu, psize: u32) {
+        m.load(&[0u8; 0x4000], 0x0800_8000);
+        w(m, 0x4002_3C04, 0x4567_0123);
+        w(m, 0x4002_3C04, 0xCDEF_89AB);
+        let cr = (psize << 8) | (2 << 3) | 2;
+        w(m, FLASH_CR, cr);
+        w(m, FLASH_CR, cr | (1 << 16));
+    }
+    const FLASH_SR_BSY: u32 = 1 << 16;
+    const MS: u64 = 16_000; // cycles at 16 MHz
+
+    #[test]
+    fn the_sector_erase_time_follows_the_parallelism() {
+        for (psize, ms) in [(0, 400), (1, 300), (2, 250)] {
+            let mut m = spinning();
+            start_sector2_erase(&mut m, psize);
+            run_for(&mut m, (ms - 1) * MS);
+            assert_ne!(r(&m, 0x4002_3C0C) & FLASH_SR_BSY, 0, "x{} busy before {ms} ms", 8 << psize);
+            run_for(&mut m, 2 * MS);
+            assert_eq!(r(&m, 0x4002_3C0C) & FLASH_SR_BSY, 0, "x{} done after {ms} ms", 8 << psize);
+            assert_eq!(m.mem.read32(0x0800_8000), 0xFFFF_FFFF);
+        }
+        assert_eq!(crate::f4::flash::erase_us(5, 0), 2_000_000);
+        assert_eq!(crate::f4::flash::erase_us(4, 1), 700_000);
+    }
+
+    #[test]
+    fn a_reset_during_an_erase_leaves_the_sector_torn() {
+        let sector = |m: &Mcu| -> (usize, usize) {
+            let erased = (0..0x4000u32).filter(|i| m.mem.read8(0x0800_8000 + i) == 0xFF).count();
+            (erased, 0x4000 - erased)
+        };
+        // x32: 250 ms; reset after 100 ms (40 %).
+        let mut m = spinning();
+        start_sector2_erase(&mut m, 2);
+        run_for(&mut m, 100 * MS);
+        m.system_reset(crate::f4::rcc::CSR_SFTRSTF, Some(0x0800_0000));
+        let (erased, kept) = sector(&m);
+        assert!((erased as i64 - 0x4000 * 4 / 10).abs() < 64, "erased {erased}, kept {kept}");
+        assert_eq!(m.mem.read8(0x0800_8000), 0xFF, "erased from the start");
+        assert_eq!(m.mem.read8(0x0800_BFFF), 0x00, "old content at the end");
+        assert_eq!(m.torn_erases, 1);
+
+        let mut m = spinning();
+        m.torn_erase = TornErase::Untouched;
+        start_sector2_erase(&mut m, 2);
+        run_for(&mut m, 100 * MS);
+        m.system_reset(crate::f4::rcc::CSR_SFTRSTF, Some(0x0800_0000));
+        assert_eq!(sector(&m), (0, 0x4000));
+
+        // A reset after the erase finished changes nothing.
+        let mut m = spinning();
+        start_sector2_erase(&mut m, 2);
+        run_for(&mut m, 260 * MS);
+        m.system_reset(crate::f4::rcc::CSR_SFTRSTF, Some(0x0800_0000));
+        assert_eq!(sector(&m), (0x4000, 0));
+        assert_eq!(m.torn_erases, 0);
+    }
+}
+

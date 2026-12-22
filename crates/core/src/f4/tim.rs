@@ -9,7 +9,7 @@
 //! Not modelled (reported): center-aligned modes, input capture, encoder
 //! and slave/master modes, DMA requests, repetition counter > 0, break.
 
-use super::{Domain, F4Hub};
+use super::{Domain, F4Hub, Wave};
 use crate::peripherals::Peripheral;
 use crate::system::System;
 
@@ -45,6 +45,8 @@ pub struct Tim {
     psc_cnt: u64,
     /// Cycle the counter state above refers to.
     at: u64,
+    /// Gate level the published output waves were computed with.
+    gate_published: bool,
 }
 
 /// Internal trigger ITR0-3 -> master timer (RM0402 tables 61, 66).
@@ -68,7 +70,7 @@ impl Tim {
             psc: 0, psc_active: 0,
             arr: if bits32 { 0xFFFF_FFFF } else { 0xFFFF },
             arr_active: if bits32 { 0xFFFF_FFFF } else { 0xFFFF },
-            rcr: 0, ccr: [0; 4], ccr_active: [0; 4], bdtr: 0, dcr: 0, or: 0, psc_cnt: 0, at: 0,
+            rcr: 0, ccr: [0; 4], ccr_active: [0; 4], bdtr: 0, dcr: 0, or: 0, psc_cnt: 0, at: 0, gate_published: false,
         }
     }
 
@@ -258,8 +260,9 @@ impl Tim {
         let mut best: Option<u64> = None;
         let mut take = |s: u64| best = Some(best.map_or(s, |b: u64| b.min(s)));
         let to_update = if !self.down() { arr.saturating_sub(cnt) + 1 } else { cnt + 1 };
-        // An update stops a one-pulse timer: schedule it even if masked.
-        if self.dier & 1 != 0 || self.cr1 & (1 << 3) != 0 {
+        // An update stops a one-pulse timer, and loads preloaded values
+        // that change an output: schedule it even if masked.
+        if self.dier & 1 != 0 || self.cr1 & (1 << 3) != 0 || self.preload_pending() {
             take(to_update);
         }
         for c in 0..self.channels as usize {
@@ -279,6 +282,75 @@ impl Tim {
             take(d.min(to_update));
         }
         best
+    }
+
+    /// A preloaded ARR/CCR differs from the active one while it shapes an
+    /// enabled output.
+    fn preload_pending(&self) -> bool {
+        let outputs = (0..self.channels as usize).any(|c| self.ccer & (1 << (4 * c)) != 0);
+        if !outputs {
+            return false;
+        }
+        (self.cr1 & (1 << 7) != 0 && self.arr != self.arr_active)
+            || (0..self.channels as usize).any(|c| {
+                self.ccer & (1 << (4 * c)) != 0
+                    && self.ccmr[c / 2] >> (8 * (c % 2)) & (1 << 3) != 0
+                    && self.ccr[c] != self.ccr_active[c]
+            })
+    }
+
+    fn gate_open_at(&self, sys: &System, cycle: u64) -> bool {
+        self.gate_master().map_or(true, |m| sys.p.f4.trgo_at(m, cycle))
+    }
+
+    /// The waveform channel `c` drives on its pin at `cycle` (the counter
+    /// state must be at `cycle`).
+    fn channel_wave(&self, sys: &System, c: usize, cycle: u64) -> Wave {
+        let enabled = self.ccer & (1 << (4 * c)) != 0 && (!self.advanced || self.bdtr & (1 << 15) != 0);
+        if !enabled {
+            return Wave::Level(false);
+        }
+        let pol = self.ccer & (1 << (4 * c + 1)) != 0;
+        let mode = (self.ccmr[c / 2] >> (8 * (c % 2) + 4)) & 7;
+        if mode != 6 && mode != 7 {
+            return Wave::Level(self.pwm_level(c).unwrap_or(pol));
+        }
+        if !self.running() || !self.gate_open_at(sys, cycle) {
+            return Wave::Level(self.pwm_level(c).unwrap_or(pol));
+        }
+        let steps = self.arr_now() as u64 + 1;
+        let ccr = (self.ccr_now(c) as u64).min(steps);
+        // Steps with OCxREF active, starting at count 0 (PWM1) or ccr.
+        let (active, start) = if mode == 6 { (ccr, 0) } else { (steps - ccr, ccr) };
+        if active == 0 {
+            return Wave::Level(pol);
+        }
+        if active == steps {
+            return Wave::Level(!pol);
+        }
+        let hz = sys.p.f4.clocks.borrow().current().hz(self.domain).max(1) as u128;
+        let div = self.psc_active as u128 + 1;
+        let ps = |ticks: u128| (ticks * 1_000_000_000_000 / hz) as u64;
+        let period_ps = ps(steps as u128 * div);
+        let active_ps = ps(active as u128 * div);
+        // Time of the current period's start (count 0).
+        let into = self.cnt as u128 * div + self.psc_cnt as u128;
+        let now_ps = sys.p.f4.ps(cycle);
+        let period0 = now_ps.saturating_sub(ps(into));
+        let act_start = period0 + ps(start as u128 * div);
+        if !pol {
+            Wave::Periodic { rise_ps: act_start, period_ps, high_ps: active_ps }
+        } else {
+            Wave::Periodic { rise_ps: act_start + active_ps, period_ps, high_ps: period_ps - active_ps }
+        }
+    }
+
+    fn publish_waves(&mut self, sys: &System, cycle: u64) {
+        self.gate_published = self.gate_open_at(sys, cycle);
+        for c in 0..self.channels as usize {
+            let w = self.channel_wave(sys, c, cycle);
+            sys.p.f4.set_tim_wave(self.index, c as u8, cycle, w);
+        }
     }
 
     /// Output level of channel `c` in PWM mode 1/2 (for inspection).
@@ -301,9 +373,29 @@ impl Tim {
         self.advance(sys, now);
     }
 
+    /// Next cycle at which the gate master's TRGO differs from the gate
+    /// level the output waves were published with.
+    fn gate_change(&self, sys: &System) -> Option<u64> {
+        let m = self.gate_master()?;
+        if self.ccer & 0x1111 == 0 {
+            return None;
+        }
+        let t = sys.p.f4.trgo.borrow();
+        let v = &t[m];
+        let last = v.last()?;
+        if last.1 == self.gate_published {
+            return None;
+        }
+        let first = v.iter().rev().take_while(|x| x.0 > self.at).last().map_or(last.0, |x| x.0);
+        Some(first.max(self.at))
+    }
+
     fn check_config(&self, sys: &System, offset: u32) {
         let unsupported = (self.cr1 >> 5) & 3 != 0 // center-aligned
             || (self.smcr & 0x7 != 0 && self.gate_master().is_none()) // slave modes but gated
+            // Gated by a master whose TRGO is not "enable" (only reset and
+            // enable master modes are modelled).
+            || self.gate_master().is_some_and(|m| sys.p.f4.tim_mms.get()[m] > 1)
             || self.smcr & 0xFF00 != 0 // external trigger
             || self.dier & 0x5F00 != 0 // DMA requests
             || (0..self.channels as u32).any(|c| (self.ccmr[(c / 2) as usize] >> (8 * (c % 2))) & 3 != 0) // input capture
@@ -370,11 +462,11 @@ impl Peripheral for Tim {
             }
             0x04 => {
                 self.cr2 = v & 0x7FFD;
-                let mms = (self.cr2 >> 4) & 7;
-                if mms > 1 {
-                    // Only reset and enable master modes are modelled.
-                    sys.strict_unmodelled(self.base + offset, true);
-                }
+                // Master mode: TRGO only matters to a slave timer that
+                // uses it; the slave checks the mode (`check_config`).
+                let mut mms = sys.p.f4.tim_mms.get();
+                mms[self.index as usize] = ((self.cr2 >> 4) & 7) as u8;
+                sys.p.f4.tim_mms.set(mms);
                 self.publish_trgo(sys, F4Hub::now(sys));
             }
             0x08 => self.smcr = v & 0xFFF7,
@@ -427,18 +519,27 @@ impl Peripheral for Tim {
         }
         self.check_config(sys, offset);
         self.update_irq(sys);
+        let now = F4Hub::now(sys);
+        self.publish_waves(sys, now);
         sys.request_resched();
     }
 
     fn next_event(&self, sys: &System) -> Option<u64> {
-        let steps = self.steps_to_event()?;
-        let div = self.psc_active as u64 + 1;
-        let ticks = (steps * div).saturating_sub(self.psc_cnt);
-        Some(sys.p.f4.clocks.borrow().cycles_for_ticks(self.domain, self.at, ticks.max(1)))
+        let gate = self.gate_change(sys);
+        let ev = self.steps_to_event().map(|steps| {
+            let div = self.psc_active as u64 + 1;
+            let ticks = (steps * div).saturating_sub(self.psc_cnt);
+            sys.p.f4.clocks.borrow().cycles_for_ticks(self.domain, self.at, ticks.max(1))
+        });
+        match (gate, ev) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        }
     }
 
     fn service(&mut self, sys: &System, now: u64) {
         self.advance(sys, now);
+        self.publish_waves(sys, now);
     }
 
     fn pwm_duty(&self, channel: u32) -> Option<u32> {
@@ -458,6 +559,10 @@ impl Peripheral for Tim {
 
     fn reset_model(&mut self, sys: &System) {
         *self = Tim::new(self.index, self.base, self.bits32, self.channels, self.advanced, self.irq_up, self.irq_cc);
+        let mut mms = sys.p.f4.tim_mms.get();
+        mms[self.index as usize] = 0;
+        sys.p.f4.tim_mms.set(mms);
         self.update_irq(sys);
+        self.publish_waves(sys, F4Hub::now(sys));
     }
 }
