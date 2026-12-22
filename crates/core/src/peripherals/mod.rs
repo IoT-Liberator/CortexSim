@@ -32,6 +32,7 @@ pub mod itm;
 pub mod swd;
 pub mod fpu_regs;
 pub mod chip_bus;
+pub mod scs_v6m;
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -746,6 +747,10 @@ impl Peripherals {
         }
     }
 
+    fn is_v6m(&self) -> bool {
+        self.chip.is_some_and(|c| c.core == crate::chip::CoreKind::M0)
+    }
+
     pub fn read(&self, sys: &System, addr: u32, size: u8) -> u32 {
         // Hot lane: the peripheral bus proper (0x4000_0000..0xE000_0000 minus
         // the bit-band alias window). Polling firmware (USB ISTR, UART SR,
@@ -796,6 +801,9 @@ impl Peripherals {
             } else {
                 value
             };
+        }
+        if self.is_v6m() {
+            return self.v6m_slot(sys, addr, size, None);
         }
         if let Some((addr, bit_number)) = Self::bitbanding(addr) {
             return (self.read(sys, addr, 1) >> bit_number) & 1;
@@ -878,6 +886,11 @@ impl Peripherals {
                     }
                 }
             }
+            if self.f4.f0.on {
+                // STM32F0: the model's bridge knows what a narrow write does.
+                self.v6m_slot(sys, addr, size, Some(value));
+                return;
+            }
             let (addr, byte_offset) = if Self::is_register(addr) {
                 Self::align_addr_4(addr)
             } else {
@@ -898,6 +911,10 @@ impl Peripherals {
             } else {
                 sys.strict_record(addr, true, crate::system::StrictKind::Unmapped);
             }
+            return;
+        }
+        if self.is_v6m() {
+            self.v6m_slot(sys, addr, size, Some(value));
             return;
         }
         if let Some((addr, bit_number)) = Self::bitbanding(addr) {

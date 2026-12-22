@@ -13,6 +13,10 @@ pub struct IrqShared {
     pub hint: Cell<bool>,
     pub primask: Cell<u32>,
     pub basepri: Cell<u32>,
+    /// Transitions from not pending to pending so far, and how many of
+    /// them the core has turned into events (ARMv6-M SEVONPEND).
+    pub pends: Cell<u32>,
+    pub pends_seen: Cell<u32>,
 }
 
 const IRQ_COUNT: usize = 97;
@@ -97,6 +101,9 @@ impl Nvic {
         // the hot-loop hint mirror (conservative — invalid IRQs also mark;
         // a spurious hint costs one wasted borrow, never a missed IRQ).
         self.shared.hint.set(true);
+        if !self.is_pending(irq) {
+            self.shared.pends.set(self.shared.pends.get().wrapping_add(1));
+        }
         if irq < 0 {
             self.pending |= 1u128 << (IRQ_OFFSET + irq);
         } else if let Some((idx, mask)) = Self::irq_reg_idx(irq) {

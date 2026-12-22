@@ -11,6 +11,8 @@
 
 mod stm32f412;
 pub use stm32f412::STM32F412RE;
+mod stm32f030;
+pub use stm32f030::STM32F030C8;
 
 use crate::f4::Clocks;
 
@@ -60,6 +62,8 @@ pub enum Model {
     /// DMA controller with eight streams; controller number.
     F4Dma { index: u8 },
     F4Dbgmcu,
+    /// A peripheral of the STM32F0 family.
+    F0(crate::f0::Kind),
 }
 
 impl Model {
@@ -71,6 +75,7 @@ impl Model {
             Model::Tim { .. } => 0,
             Model::GpioV2 { .. } => 2,
             Model::F4Rcc => 3,
+            Model::F0(k) => k.reset_order(),
             _ => 1,
         }
     }

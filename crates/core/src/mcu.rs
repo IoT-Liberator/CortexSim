@@ -298,7 +298,12 @@ impl Mcu {
             sys.take_resched();
             self.stats.slices += 1;
             if self.cpu.sleeping {
-                let wake = !self.halted && sys.p.nvic.borrow().has_pending_masked(0, self.cpu.regs.basepri);
+                let wake = !self.halted
+                    && if self.cpu.v6m {
+                        self.cpu.v6m_try_wake(&sys)
+                    } else {
+                        sys.p.nvic.borrow().has_pending_masked(0, self.cpu.regs.basepri)
+                    };
                 if wake {
                     self.cpu.sleeping = false;
                     sys.cpu_sleeping.set(false);
