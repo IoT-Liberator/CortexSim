@@ -1,0 +1,14 @@
+[package]
+name = "probe-rtl8762c"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+publish = false
+description = "Probe firmware for the RTL8762C models of cortexsim-core"
+
+[workspace]
+
+[profile.release]
+opt-level = "s"
+panic = "abort"
+debug = 1
