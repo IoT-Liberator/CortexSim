@@ -167,6 +167,37 @@ fn nested_irq_preempts_mid_handler() {
     assert_eq!(cpu.regs.msp, 0x200001C0);
 }
 
+/// A thread on the PSP, a handler that saves registers on the MSP and is
+/// itself interrupted: the MSP is back where it was after both returned.
+/// (An RTOS loses a frame of its main stack per nesting otherwise.)
+#[test]
+fn a_nested_return_leaves_the_msp_of_a_psp_thread_balanced() {
+    let _held = crate::test_util::lock();
+    init();
+    let sys = sys();
+    let mut mem = crate::test_util::flat_memory(0x100, 0x200);
+    // IRQ7 @ 0x80: push {r4, lr}; svc #0; pop {r4, pc}. SVCall @ 0xA0: bx lr.
+    mem.load(&[0x10, 0xB5, 0x00, 0xDF, 0x10, 0xBD], 0x08000080);
+    mem.load(&[0x70, 0x47], 0x080000A0);
+    mem.load(&[0x81u8, 0x00, 0x00, 0x08], 0x08000000 + 23 * 4);
+    mem.load(&[0xA1u8, 0x00, 0x00, 0x08], 0x08000000 + 11 * 4);
+    let mut cpu = Cpu::new(0x200001C0, 0x080000C1);
+    cpu.dsp = false;
+    cpu.deliver_irqs = true;
+    cpu.regs.control = 2;
+    cpu.regs.r[13] = 0x20000100;
+    set_intr_masks(0, 0);
+    cpu.raise_sync(sys, &mut mem, 7);
+    let mut guard = 0;
+    while cpu.ipsr != 0 && guard < 20 && cpu.fault.is_none() {
+        cpu.run(sys, &mut mem, 1);
+        guard += 1;
+    }
+    assert!(cpu.fault.is_none(), "{:?}", cpu.fault);
+    assert_eq!((cpu.ipsr, cpu.regs.r[13]), (0, 0x20000100), "PSP");
+    assert_eq!(cpu.regs.msp, 0x200001C0, "MSP");
+}
+
 /// SVC inside a handler balances the NVIC active stack: after the inner
 /// return the outer entry must still be active (observed via
 /// is_in_interrupt), and the end state is fully unwound.
