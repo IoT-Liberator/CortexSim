@@ -24,7 +24,8 @@ SwiftUI, WinUI and GTK4 interfaces may follow.
 ## Open
 
 - The exact chip of the Smartmi, and what BOARDS.md marks as inferred.
-- Use in the CI of the firmware repositories. They still use Renode.
+- Use in the CI of the firmware repositories. It runs there beside Renode, which
+  goes once both agree.
 - Moving RobotSim's Bosch IMU and bq24773 out of `cortexsim-core`, behind the
   device interface the purifier board uses.
 - RTL8762CMF: running a real application to its main loop. What the ROM does is
