@@ -6,7 +6,7 @@
 //!
 //! New code of this repository.
 
-use crate::chip::{ChipDesc, CoreKind, Family};
+use crate::chip::{ChipDesc, CoreKind, Family, RegionKind};
 use crate::cpu::{Cpu, FlatMemory, Memory};
 use crate::f4::dma::Step;
 use crate::system::{StrictError, System};
@@ -30,6 +30,9 @@ pub enum Stop {
     /// A data watchpoint tripped (address, 1 write / 2 read); the access
     /// completed and the CPU stands behind it. `resume_watch` continues.
     Watch(u32, u32),
+    /// Execution entered a mask ROM without content, or data was read
+    /// from it (RTL8762C).
+    Rom(crate::rtl8762c::rom::RomStop),
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -54,7 +57,7 @@ pub struct Mcu {
     /// and adds each chunk's instruction count to the PC it started at.
     /// Changes slice boundaries, so traces may differ from a normal run.
     pub profile: Option<std::collections::HashMap<u32, u64>>,
-    strict_seen: usize,
+    pub(crate) strict_seen: usize,
     /// Held after a reset with nothing to run (see [`Mcu::system_reset`]).
     pub halted: bool,
     /// System resets so far.
@@ -64,6 +67,8 @@ pub struct Mcu {
     /// Sector erases a reset interrupted so far.
     pub torn_erases: u32,
     erasing: Option<Erasing>,
+    /// Host functions standing in for mask ROM code (RTL8762C).
+    pub rom: crate::rtl8762c::rom::RomHooks,
     /// Stop or standby mode, entered at a cycle.
     low_power: Option<(LowPower, u64)>,
 }
@@ -116,12 +121,32 @@ impl Mcu {
                 mem.load(&w.value.to_le_bytes(), w.addr);
             }
         }
+        for r in chip.regions() {
+            match r.kind {
+                RegionKind::Ram => mem.map_extra(r.base, r.size as usize),
+                RegionKind::FlashMirror => mem.flash_mirror = Some(r.base),
+                RegionKind::OptionalRam | RegionKind::MissingRom => {}
+            }
+        }
         let mut cpu = Cpu::new(0, 0);
         cpu.deliver_irqs = true;
         cpu.fpu = chip.core == CoreKind::M4F;
         cpu.dsp = chip.core == CoreKind::M4F;
         cpu.v6m = chip.core == CoreKind::M0;
-        Mcu { chip, sys, mem, cpu, stats: Stats::default(), stop_on_strict: true, profile: None, strict_seen: 0, halted: false, resets: 0, torn_erase: TornErase::default(), torn_erases: 0, erasing: None, low_power: None }
+        Mcu { chip, sys, mem, cpu, stats: Stats::default(), stop_on_strict: true, profile: None, strict_seen: 0, halted: false, resets: 0, torn_erase: TornErase::default(), torn_erases: 0, erasing: None, rom: Default::default(), low_power: None }
+    }
+
+    /// Map an optional RAM region of the chip (zeroed). False: the chip has
+    /// no such region, or it is mapped already.
+    pub fn map_region(&mut self, name: &str) -> bool {
+        let r = self.chip.regions().iter().find(|r| r.name == name && r.kind == RegionKind::OptionalRam);
+        match r {
+            Some(r) if self.mem.extra.iter().all(|e| e.base != r.base) => {
+                self.mem.map_extra(r.base, r.size as usize);
+                true
+            }
+            _ => false,
+        }
     }
 
     /// Load a memory image (an ELF PT_LOAD segment at its load address).
@@ -190,6 +215,9 @@ impl Mcu {
             let e = self.sys.strict.errors.borrow()[self.strict_seen];
             self.strict_seen = n;
             if self.stop_on_strict {
+                if self.sys.p.f4.rtl.in_rom(e.addr) {
+                    return Some(Stop::Rom(self.rom_stop(e.addr, false)));
+                }
                 return Some(Stop::Strict(e));
             }
         }
@@ -461,6 +489,11 @@ impl Mcu {
             sys.batch_progress_store(0);
             sys.advance_instruction_count(n as u64);
             self.stats.executed += n as u64;
+            if let Some(pc) = sys.p.f4.rtl.rom_entry.take() {
+                if let Some(s) = self.rom_call(pc) {
+                    return s;
+                }
+            }
         }
     }
 }

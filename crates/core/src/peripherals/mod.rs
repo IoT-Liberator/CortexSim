@@ -862,6 +862,9 @@ impl Peripherals {
         if self.is_v6m() {
             return self.v6m_slot(sys, addr, size, None);
         }
+        if self.f4.rtl.on && crate::rtl8762c::core_refuses(sys, addr, None) {
+            return 0;
+        }
         if let Some((addr, bit_number)) = Self::bitbanding(addr) {
             if self.word_bitband() {
                 return (self.read(sys, addr & !3, 4) >> (8 * (addr & 3) + bit_number as u32)) & 1;
@@ -950,8 +953,9 @@ impl Peripherals {
                     }
                 }
             }
-            if self.f4.f0.on {
-                // STM32F0: the model's bridge knows what a narrow write does.
+            if self.f4.f0.on || self.f4.rtl.on {
+                // STM32F0: the model's bridge knows what a narrow write does;
+                // RTL8762C: the models refuse narrow writes, without a read first.
                 self.v6m_slot(sys, addr, size, Some(value));
                 return;
             }
@@ -988,6 +992,9 @@ impl Peripherals {
         }
         if self.is_v6m() {
             self.v6m_slot(sys, addr, size, Some(value));
+            return;
+        }
+        if self.f4.rtl.on && crate::rtl8762c::core_refuses(sys, addr, Some(value)) {
             return;
         }
         if let Some((addr, bit_number)) = Self::bitbanding(addr) {
