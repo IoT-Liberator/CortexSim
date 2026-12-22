@@ -1,4 +1,5 @@
-//! Realtek RTL8762C, by default the CMF variant with 512 KiB of flash.
+//! Realtek RTL8762C, described as the RTL8762CMF: 512 KiB of flash inside
+//! the package.
 //!
 //! All addresses, interrupt numbers and sizes of the chip live in this file
 //! so that a measurement on a part can correct them in one place. Marks:
@@ -8,6 +9,8 @@
 //!   RTL8762C series product page.
 //! - PUBLIC: another public source says it of this chip.
 //! - SIBLING: true of the RTL8752H, unconfirmed here.
+//! - USER: the project owner; the variant from a package marking, the sizes
+//!   as stated.
 //! - UNKNOWN: nobody public says; the emulator stops instead of guessing.
 //!
 //! New code of this repository. No Realtek SDK, header or firmware was used.
@@ -51,12 +54,16 @@ static PERIPHS: &[PeriphDesc] = &[
     r("GDMA", Kind::Gdma, 0x4002_7000, 0x400, &[20, 21, 22, 23, 24, 25]),
 ];
 
+/// Variant: USER, package marking. RAM: USER gives 160 KiB in all; UG 6.1-6.4
+/// split it into 112 KiB data RAM (`ram_size`), 32 KiB buffer RAM and 16 KiB
+/// cache memory (`REGIONS`). Package pins are not modelled.
 pub static RTL8762CMF: ChipDesc = ChipDesc {
     name: "RTL8762CMF",
     // VENDOR-PUBLIC (WEB).
     core: CoreKind::M4F,
     family: Family::Rtl8762c,
-    // Window VENDOR-PUBLIC (UG 6.1, FAQ 7.2.1.5); size of the CMF WEB.
+    // Window VENDOR-PUBLIC (UG 6.1, FAQ 7.2.1.5). Size, and that the flash
+    // is integrated: WEB and USER.
     flash_base: 0x0080_0000,
     flash_size: 512 * 1024,
     // VENDOR-PUBLIC (UG 6.3).
