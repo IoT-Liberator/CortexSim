@@ -502,12 +502,10 @@ fn name(i: Img) -> &'static str {
 /// with the offer; the application enters its bootloader; the bootloader
 /// takes the image, copies it and starts it.
 ///
-/// Fails here at `verdict confirmed`: the copy takes ~6.4 s on the part,
-/// the ESP32's probe of service 91 times out after 4 s (MIOT_RPC_MS)
-/// while the MCU is silent, and the verdict `mismatch` then stands
-/// (RENODE_COMPARISON.md, e2e_update). Run with `--ignored`.
+/// Needs the ESP32 side with the verdict fix (Xiaomi-ESP32-Matter 6c395a2):
+/// before it, a probe that had waited out the copy unsent was read as a
+/// silent MCU (RENODE_COMPARISON.md, e2e_update).
 #[test]
-#[ignore = "verdict mismatch: the ESP32 decides during the bootloader's copy (RENODE_COMPARISON.md)"]
 fn upgrade_from_the_stock_application_to_this_firmware() {
     let Some(mut s) = E2e::power_on_with(Img::Stock, "upgrade") else { return };
     s.stock_application_should_be_running();
