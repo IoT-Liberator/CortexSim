@@ -284,3 +284,31 @@ fn live_regs_tracks_it_slots_and_the_active_exception() {
     step(1);
     assert_eq!(live_regs()[19], 0);
 }
+
+#[test]
+fn a_priority_zero_interrupt_does_not_preempt_hardfault() {
+    let _held = crate::test_util::lock();
+    load(&[]);
+    let mut nvic = sys().p.nvic.borrow_mut();
+    nvic.enable_irq(30);
+    nvic.set_intr_pending(30); // priority 0, the most urgent programmable level
+    nvic.push_active(irq::HARD_FAULT);
+    assert!(!nvic.has_pending_masked(0, 0), "priority 0 preempted HardFault (-1)");
+    nvic.clear_current_interrupt();
+    nvic.push_active(irq::NMI);
+    assert!(!nvic.has_pending_masked(0, 0), "priority 0 preempted NMI (-2)");
+    nvic.clear_current_interrupt();
+    assert!(nvic.has_pending_masked(0, 0));
+}
+
+#[test]
+fn a_byte_store_to_an_ipr_word_keeps_the_other_lines() {
+    let _held = crate::test_util::lock();
+    load(&[]);
+    const IPR21: u32 = 0xE000_E454; // lines 84..87
+    periph_write(IPR21, 4, 0x4040_4040);
+    periph_write(IPR21, 1, 0x60); // NVIC_SetPriority(84, 6): strb to lane 0
+    assert_eq!(periph_read(IPR21, 4), 0x4040_4060);
+    periph_write(IPR21 + 1, 1, 0x70);
+    assert_eq!(periph_read(IPR21, 4), 0x4040_7060);
+}

@@ -424,7 +424,8 @@ impl Mcu {
     /// write watcher subscribes, disables when the last one leaves).
     pub fn rustcpu_write_tap(&self, on: bool) {
         let sys = self.sys();
-        sys.write_tap.set(on);
+        sys.js_tap.set(on);
+        sys.write_tap.set(on || sys.write_watch.borrow().is_some());
         if !on {
             sys.write_log.borrow_mut().clear();
         }

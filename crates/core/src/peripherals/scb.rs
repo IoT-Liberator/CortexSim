@@ -147,7 +147,8 @@ impl Peripheral for Scb {
             0x04 => {
                 use crate::peripherals::nvic::irq;
                 let nvic = _sys.p.nvic.borrow();
-                (self.icsr & 0x1ff)
+                // VECTACTIVE is the core's IPSR (read-only).
+                _sys.vect_active.get()
                     | (nvic.get_pending_vector() << 12)
                     | (u32::from(nvic.has_external_pending()) << 22)
                     | (u32::from(nvic.is_pending(irq::SYSTICK)) << 26)

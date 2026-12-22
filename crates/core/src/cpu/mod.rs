@@ -152,6 +152,7 @@ impl Cpu {
         self.it_n = 0;
         self.it_idx = 0;
         self.ipsr = 0;
+        sys.vect_active.set(0);
         self.exc_stack.clear();
         self.sleeping = false;
         sys.cpu_sleeping.set(false);
@@ -310,6 +311,7 @@ impl Cpu {
         self.regs.r[14] = exc_return;
         self.regs.r[13] = self.regs.msp;
         self.ipsr = vector;
+        sys.vect_active.set(vector);
         // ExceptionTaken: the handler starts with no FP context.
         self.regs.control &= !4;
         if irq == crate::peripherals::nvic::irq::HARD_FAULT && sys.swd.vc_harderr() {
@@ -320,6 +322,29 @@ impl Cpu {
         let vtor = sys.p.read(sys, 0xE000ED08, 4);
         let handler = mem.read32((vtor & !0x7F).wrapping_add(vector * 4));
         self.regs.r[15] = handler | 1;
+    }
+
+    /// An undefined instruction at the current PC: CFSR.UNDEFINSTR, then
+    /// UsageFault if SHCSR.USGFAULTENA and it can preempt, else HardFault
+    /// (HFSR.FORCED), taken at once with the faulting PC stacked.
+    pub fn raise_undefined(&mut self, sys: &WasmSystem, mem: &mut FlatMemory) {
+        use crate::peripherals::nvic::irq;
+        // SCB bookkeeping and the escalation choice; the pend it makes is
+        // replaced by the synchronous entry below.
+        sys.p.raise_fault(sys, 3, 0);
+        let usage = sys.p.nvic.borrow().is_pending(irq::USAGE_FAULT);
+        let can_preempt = {
+            let nvic = sys.p.nvic.borrow();
+            nvic.effective_priority(irq::USAGE_FAULT) < nvic.current_priority(self.regs.basepri)
+                && self.regs.primask == 0
+        };
+        let target = if usage && can_preempt { irq::USAGE_FAULT } else { irq::HARD_FAULT };
+        {
+            let mut nvic = sys.p.nvic.borrow_mut();
+            nvic.clear_pending(irq::USAGE_FAULT);
+            nvic.clear_pending(irq::HARD_FAULT);
+        }
+        self.raise_sync(sys, mem, target);
     }
 
     /// Synchronous exception (fault, NOCP UsageFault, SVC): account it as
@@ -412,6 +437,7 @@ impl Cpu {
             Some(outer) => (16 + outer.irq) as u32,
             None => 0,
         };
+        sys.vect_active.set(self.ipsr);
         if to_handler != (self.ipsr != 0) {
             // EXC_RETURN disagrees with the nesting state: on silicon an
             // INVPC UsageFault; here a loud stop.

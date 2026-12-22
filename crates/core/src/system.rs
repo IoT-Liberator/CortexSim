@@ -323,6 +323,8 @@ pub struct WasmSystem {
     /// Live WFI/WFE sleep mirror for power-state queries: set when the core
     /// halts in WFI/WFE, cleared on exception entry and reset.
     pub cpu_sleeping: Cell<bool>,
+    /// The exception the core is handling (IPSR), for ICSR.VECTACTIVE.
+    pub vect_active: Cell<u32>,
     /// Interrupt masks copied from the CPU on each batch, and the
     /// pending hint, shared with the interrupt controller.
     pub irq: Rc<crate::peripherals::nvic::IrqShared>,
@@ -340,7 +342,12 @@ pub struct WasmSystem {
     pub(crate) boot_pin_high: Cell<bool>,
     /// Peripheral write tap: records (address, size, value) while enabled.
     pub(crate) write_tap: Cell<bool>,
+    /// The driver's (JS) watchers want `write_log`.
+    pub(crate) js_tap: Cell<bool>,
     pub(crate) write_log: RefCell<Vec<u32>>,
+    /// A test harness's watch on an address range: (lo, hi, writes as
+    /// (cycle, address, value)).
+    pub(crate) write_watch: RefCell<Option<(u32, u32, Vec<(u64, u32, u32)>)>>,
     pub(crate) adc: crate::peripherals::adc::Inputs,
     /// Optional GPIO output slew delay in instructions, 0 = instant.
     pub(crate) gpio_slew: Cell<u32>,
@@ -483,6 +490,7 @@ impl WasmSystem {
             i2c_start_break: Cell::new(kept.i2c_start_break),
             i2c_start_break_hit: Cell::new(kept.i2c_start_break_hit),
             cpu_sleeping: Cell::new(kept.cpu_sleeping),
+            vect_active: Cell::new(0),
             irq,
             watchdog_reset: Cell::new(kept.watchdog_reset),
             iwdg_snapshot: RefCell::new(kept.iwdg_snapshot),
@@ -491,7 +499,9 @@ impl WasmSystem {
             dbg_idcode: Cell::new(kept.dbg_idcode),
             boot_pin_high: Cell::new(kept.boot_pin_high),
             write_tap: Cell::new(false),
+            js_tap: Cell::new(false),
             write_log: RefCell::new(Vec::new()),
+            write_watch: RefCell::new(None),
             adc: kept.adc,
             gpio_slew: Cell::new(kept.gpio_slew),
             gpio_pin_events: RefCell::new(Vec::new()),
@@ -669,7 +679,27 @@ impl WasmSystem {
     // ---- Peripheral write tap -----------------------------------------
 
     pub(crate) fn record_write(&self, addr: u32, size: u8, value: u32) {
-        self.write_log.borrow_mut().extend_from_slice(&[addr, size as u32, value]);
+        if self.js_tap.get() {
+            self.write_log.borrow_mut().extend_from_slice(&[addr, size as u32, value]);
+        }
+        if let Some((lo, hi, log)) = self.write_watch.borrow_mut().as_mut() {
+            if (*lo..*hi).contains(&addr) {
+                log.push((self.effective_instruction_count(), addr, value));
+            }
+        }
+    }
+
+    /// Record every peripheral write to `lo..hi` from now on, with the
+    /// cycle it happened at (an observer, as a Renode model watching the
+    /// bus is). None stops watching.
+    pub fn watch_writes(&self, range: Option<(u32, u32)>) {
+        *self.write_watch.borrow_mut() = range.map(|(lo, hi)| (lo, hi, Vec::new()));
+        self.write_tap.set(self.js_tap.get() || range.is_some());
+    }
+
+    /// The watched writes so far, as (cycle, address, value); clears them.
+    pub fn take_watched_writes(&self) -> Vec<(u64, u32, u32)> {
+        self.write_watch.borrow_mut().as_mut().map(|w| std::mem::take(&mut w.2)).unwrap_or_default()
     }
 
     // ---- Guest memory for the bootloader responder ----------------------

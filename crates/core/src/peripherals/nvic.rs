@@ -46,7 +46,9 @@ pub struct Nvic {
     /// System exception priorities for exceptions 4..15 (SHPR1-3).
     sys_handler_priority: [u8; 16],
     /// Active exception priorities stack (top = current priority)
-    active_prio_stack: Vec<u8>,
+    /// Active exceptions' priorities (top = current), as
+    /// [`Nvic::effective_priority`]: NMI -2, HardFault -1, then 0..255.
+    active_prio_stack: Vec<i16>,
     /// Last IRQ popped by get_next_pending_intr (for same-batch fairness)
     last_popped: Option<i32>,
     pub(crate) shared: Rc<IrqShared>,
@@ -108,13 +110,7 @@ impl Nvic {
     /// Balanced by exactly one pop in `exception_return` (via
     /// `clear_current_interrupt`), including nested entries.
     pub fn push_active(&mut self, irq: i32) {
-        if irq == irq::NMI || irq == irq::HARD_FAULT {
-            if let Some(p) = Self::fixed_exception_priority(irq) {
-                self.active_prio_stack.push(p);
-                return;
-            }
-        }
-        self.active_prio_stack.push(self.exception_priority(irq));
+        self.active_prio_stack.push(self.effective_priority(irq));
     }
 
     pub fn clear_pending(&mut self, irq: i32) {
@@ -172,13 +168,25 @@ impl Nvic {
         }
     }
 
-    pub fn current_priority(&self, basepri: u32) -> u8 {
+    /// Priority as the architecture orders it: NMI -2 and HardFault -1
+    /// come before every programmable level, 0 included (ARMv7-M).
+    pub fn effective_priority(&self, irq: i32) -> i16 {
+        match irq {
+            irq::NMI => -2,
+            irq::HARD_FAULT => -1,
+            _ => i16::from(self.exception_priority(irq)),
+        }
+    }
+
+    /// The execution priority: the active exception's, or BASEPRI's, or
+    /// thread level (256, below every exception).
+    pub fn current_priority(&self, basepri: u32) -> i16 {
         if let Some(&prio) = self.active_prio_stack.last() {
             prio
         } else if basepri & 0xFF != 0 {
-            (basepri & 0xFF) as u8
+            (basepri & 0xFF) as i16
         } else {
-            0xFF
+            0x100
         }
     }
 
@@ -193,9 +201,9 @@ impl Nvic {
                 return false;
             }
         }
-        let prio = self.exception_priority(irq);
+        let prio = self.effective_priority(irq);
         let current = self.current_priority(basepri);
-        prio < current && (basepri == 0 || u32::from(prio) < basepri || irq == irq::NMI || irq == irq::HARD_FAULT)
+        prio < current && (basepri == 0 || prio < (basepri & 0xFF) as i16 || irq == irq::NMI || irq == irq::HARD_FAULT)
     }
 
     fn find_highest_pending(&self, primask: u32, basepri: u32) -> Option<i32> {
@@ -274,7 +282,7 @@ impl Nvic {
             self.pending_reg[idx] &= !mask;
             self.active[idx] |= mask;
         }
-        let prio = self.exception_priority(irq);
+        let prio = self.effective_priority(irq);
         self.active_prio_stack.push(prio);
         Some(irq)
     }
