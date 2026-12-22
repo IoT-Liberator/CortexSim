@@ -413,3 +413,25 @@ impl Peripheral for Gated {
         self.inner.flash_store(sys, addr, size, v, cells)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::testkit::*;
+    use crate::chip::STM32F030C8;
+
+    #[test]
+    fn a_peripheral_without_its_clock_reads_zero_and_is_reported() {
+        // The flash interface clock is on after reset; the RCC, EXTI, RTC
+        // and IWDG have no enable bit.
+        for d in STM32F030C8.periphs {
+            let gated = STM32F030C8.gates.iter().any(|g| g.name == d.name) && d.name != "FLASH";
+            let m = chip();
+            let off = if d.name == "SPI1" || d.name == "SPI2" { 4 } else { 0 };
+            w(&m, d.base + off, 1);
+            assert_eq!(!errors(&m).is_empty(), gated, "{}", d.name);
+            if gated {
+                assert_eq!(r(&m, d.base + off), 0, "{}", d.name);
+            }
+        }
+    }
+}

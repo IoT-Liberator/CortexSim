@@ -336,7 +336,7 @@ impl Peripheral for Rcc {
             0x24 => {
                 self.osc[LSI].set(v & 1 != 0, now, START_US[LSI]);
                 if v & 1 << 24 != 0 {
-                    self.flags &= 1 << 23;
+                    self.flags = 0; // RMVF, V18PWRRSTF included
                 }
             }
             0x28 => self.write_rstr(sys, AHB, offset, v),

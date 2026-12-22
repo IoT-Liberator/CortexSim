@@ -223,7 +223,9 @@ impl Peripheral for Dma {
             let (ps, ms) = (1 << (c.ccr >> 8 & 3), 1 << (c.ccr >> 10 & 3));
             let p = (c.cpar & !(ps - 1)).wrapping_add(if c.ccr & 1 << 6 != 0 { ps * c.done } else { 0 });
             let m = (c.cmar & !(ms - 1)).wrapping_add(if c.ccr & 1 << 7 != 0 { ms * c.done } else { 0 });
-            if !self.mapped(p) || !self.mapped(m) {
+            // The flash takes no DMA writes.
+            let dst = if c.ccr & 1 << 4 != 0 { p } else { m };
+            if !self.mapped(p) || !self.mapped(m) || dst.wrapping_sub(self.mem[0].0) < self.mem[0].1 {
                 // Bus error: TEIF, the channel stops (its interrupt follows
                 // at the next service).
                 self.ch[i].flags |= 1 << 3;
@@ -328,6 +330,14 @@ mod tests {
         w(&m, D + 8 + 20, 1);
         w(&m, D + 0xC + 20, 1);
         assert_eq!(errors(&m), [D + 0xC + 20], "CNDTR is protected while enabled");
+        // Into the flash.
+        w(&m, D + 0x5C, 1);
+        w(&m, D + 0x60, 0x2000_0000);
+        w(&m, D + 0x64, 0x0800_8000);
+        w(&m, D + 0x58, 1 << 14 | 1);
+        run(&mut m, 10);
+        assert_eq!(r(&m, D) >> 16, 0b1001);
+        assert_eq!(m.mem.read8(0x0800_8000), 0xFF);
     }
 
     #[test]

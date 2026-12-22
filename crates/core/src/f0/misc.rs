@@ -2,7 +2,7 @@
 //! (§20), PWR (§6), CRC (§5), and the RTC (§21, the F4 model with the
 //! registers the F030x8 lacks reported). DBGMCU is the F4 one.
 
-use super::{cycle_of, now_ps, ps_at, F4Hub, LSI_HZ, PS};
+use super::{cycle_of, now_ps, ps_at, LSI_HZ, PS};
 use crate::peripherals::Peripheral;
 use crate::system::System;
 
@@ -391,8 +391,6 @@ impl Peripheral for Rtc {
         self.inner.reset_model(sys)
     }
 }
-
-const _: fn(&System) -> u64 = F4Hub::now;
 
 #[cfg(test)]
 mod tests {

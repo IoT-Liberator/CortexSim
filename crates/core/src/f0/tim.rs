@@ -408,7 +408,7 @@ impl Tim {
         if self.cr1 & OPM != 0 && !soft {
             self.cr1 &= !CEN;
         }
-        if self.bdtr & (AOE | BKE) == AOE || self.bdtr & AOE != 0 && !self.breaking(sys) {
+        if self.bdtr & AOE != 0 && !self.breaking(sys) {
             self.bdtr |= MOE;
         }
         self.trgo(sys, cycle, 2);
@@ -797,7 +797,7 @@ impl Tim {
         let lock = self.bdtr >> 8 & 3;
         match offset {
             0x00 => {
-                let mask = 0x8F & if k.ch == 0 { 0x8F } else { !0 } | if k.ch > 0 { 0x300 } else { 0 } | if k.center { 0x70 } else { 0 };
+                let mask = 0x8F | if k.ch > 0 { 0x300 } else { 0 } | if k.center { 0x70 } else { 0 };
                 bad(v & !mask != 0);
                 let v = v & mask;
                 let was = self.cr1;
@@ -806,9 +806,6 @@ impl Tim {
                 bad(was & CEN != 0 && (was ^ v) & 0x60 != 0 && was & 0x60 == 0);
                 if v & CEN != 0 && was & CEN == 0 {
                     self.trgo(sys, now, 1);
-                    if self.down() && self.cnt == 0 && !self.center() {
-                        // Underflow comes with the next clock.
-                    }
                 }
             }
             0x04 if k.cr2 != 0 => {
