@@ -40,10 +40,33 @@ pub enum Wait {
     Semaphore(u32),
     Receive { queue: u32, buffer: u32 },
     Send { queue: u32, item: Vec<u8> },
+    /// The service task: nothing to call.
+    Work,
+}
+
+/// Whose task it is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Owner {
+    Application,
+    /// Sleeps when nobody else runs.
+    Idle,
+    /// Calls functions of the application for timers and the host.
+    Service,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Timer {
+    pub period: u32,
+    pub repeats: bool,
+    callback: u32,
+    due: Option<u64>,
+    /// Times it ran out.
+    pub fired: u64,
 }
 
 #[derive(Clone, Debug)]
 pub struct Task {
+    pub owner: Owner,
     pub priority: u32,
     /// Lowest address of the stack.
     pub stack: u32,
@@ -85,6 +108,12 @@ pub struct Os {
     /// By handle.
     pub queues: BTreeMap<u32, Queue>,
     pub semaphores: BTreeMap<u32, (u32, u32)>,
+    pub timers: BTreeMap<u32, Timer>,
+    /// Services the application registered.
+    pub services: u32,
+    /// Function calls the service task has made, and those it still owes.
+    pub calls_made: u64,
+    calls: VecDeque<(u32, [u32; 4])>,
     pub pads: BTreeMap<u32, Pad>,
     /// The stored-data area.
     pub nv: Vec<u8>,
@@ -141,6 +170,11 @@ const FUNCTIONS: &[(&str, Fun)] = &[
     ("semaphore_take", semaphore_take),
     ("semaphore_give", semaphore_give),
     ("delay", delay),
+    ("timer_create", timer_create),
+    ("timer_start", timer_start),
+    ("timer_stop", timer_stop),
+    ("memory_allocate", |o, c| Ok(RomReturn::Value(o.allocate(length(c.arg(1))?)?))),
+    ("service_add", service_add),
 ];
 
 /// The names [`install`] has a stand-in for.
@@ -151,7 +185,7 @@ pub fn names() -> impl Iterator<Item = &'static str> {
 /// The stand-in's result says nothing about how it went, so a profile may
 /// choose the value.
 pub fn has_fixed_result(name: &str) -> bool {
-    let varies = matches!(name, "queue_send" | "queue_receive" | "semaphore_take" | "semaphore_give" | "delay" | "random_or_counter");
+    let varies = matches!(name, "queue_send" | "queue_receive" | "semaphore_take" | "semaphore_give" | "delay" | "random_or_counter" | "nv_load" | "memory_allocate");
     names().any(|n| n == name) && !varies
 }
 
@@ -183,6 +217,11 @@ pub fn install(m: &mut Mcu, p: &Profile, nv: Vec<u8>) -> Rc<RefCell<Os>> {
     for (name, f) in FUNCTIONS {
         m.rom.on_name(name, bind(*f, name));
     }
+    for (name, function) in &p.binds {
+        if let Some((n, f)) = FUNCTIONS.iter().find(|f| f.0 == function) {
+            m.rom.on_name(name, bind(*f, n));
+        }
+    }
     for (name, value) in &p.stubs {
         let (o, name2, value) = (os.clone(), name.clone(), *value);
         m.rom.on_name(name, move |_| {
@@ -193,6 +232,7 @@ pub fn install(m: &mut Mcu, p: &Profile, nv: Vec<u8>) -> Rc<RefCell<Os>> {
     m.rom.on(own::BOOT, bind(next_hook, ""));
     m.rom.on(own::TASK_END, bind(|_, _| Err("a task function returned".into()), ""));
     m.rom.on(own::IDLE, |_| RomReturn::Sleep);
+    m.rom.on(own::SERVICE, bind(serve, ""));
     m.rom.on(own::SWITCH, bind(switch, ""));
     m.rom.on(own::TICK, bind(tick, ""));
     m.rom.on(own::STRAY, bind(|_, c| Err(format!("exception {} has no handler", c.cpu.ipsr)), ""));
@@ -296,6 +336,14 @@ impl Os {
         room
     }
 
+    /// Have the service task call `f` with `args`.
+    pub fn call(&mut self, sys: &System, f: u32, args: [u32; 4]) {
+        self.calls.push_back((f | 1, args));
+        if let Some(n) = self.waiter(|w| *w == Wait::Work) {
+            self.ready(sys, n, 0);
+        }
+    }
+
     /// Put an item into queue `n`, counted from 0 in order of creation, as
     /// the Bluetooth stack in ROM would. False: no such queue, another item
     /// size, or no room.
@@ -396,6 +444,10 @@ fn nv_range(o: &Os, c: &RomCall) -> Result<std::ops::Range<usize>, String> {
 fn nv_load(o: &mut Os, c: &mut RomCall) -> Result<RomReturn, String> {
     let r = nv_range(o, c)?;
     let to = c.arg(0);
+    if o.nv[r.clone()].iter().all(|b| *b == 0xFF) {
+        // Never stored: failure, and the caller's buffer stays as it is.
+        return Ok(RomReturn::Value(1));
+    }
     store(c.mem, to, &o.nv[r]);
     o.nv_reads += 1;
     Ok(RomReturn::Value(0))
@@ -411,7 +463,8 @@ fn nv_store(o: &mut Os, c: &mut RomCall) -> Result<RomReturn, String> {
 // ---- kernel ------------------------------------------------------------------
 
 /// A new task as if it had been interrupted at its first instruction.
-fn new_task(o: &mut Os, mem: &mut dyn Memory, entry: u32, parameter: u32, size: u32, priority: u32) -> Result<usize, String> {
+#[allow(clippy::too_many_arguments)]
+fn new_task(o: &mut Os, mem: &mut dyn Memory, entry: u32, parameter: u32, size: u32, priority: u32, owner: Owner) -> Result<usize, String> {
     let size = length(size)?.next_multiple_of(8);
     if size < 0x80 {
         return Err("a stack too small for one interrupt".into());
@@ -422,14 +475,14 @@ fn new_task(o: &mut Os, mem: &mut dyn Memory, entry: u32, parameter: u32, size: 
         mem.write32(psp + 4 * i as u32, v);
     }
     o.order += 1;
-    o.tasks.push(Task { priority, stack, wait: None, until: None, result: None, order: o.order, psp, lr: EXC_RETURN_PSP, r: [0; 8], s: [0; 16] });
+    o.tasks.push(Task { owner, priority, stack, wait: None, until: None, result: None, order: o.order, psp, lr: EXC_RETURN_PSP, r: [0; 8], s: [0; 16] });
     Ok(o.tasks.len() - 1)
 }
 
 fn task_create(o: &mut Os, c: &mut RomCall) -> Result<RomReturn, String> {
     let (handle, entry, parameter, size, priority) = (c.arg(0), c.arg(2), c.arg(3), c.arg(4), c.arg(5));
     let h = o.allocate(16)?;
-    new_task(o, c.mem, entry, parameter, size, priority)?;
+    new_task(o, c.mem, entry, parameter, size, priority, Owner::Application)?;
     if handle != 0 {
         c.mem.write32(handle, h);
     }
@@ -449,7 +502,9 @@ fn scheduler_start(o: &mut Os, c: &mut RomCall) -> Result<RomReturn, String> {
     if o.current.is_some() || c.cpu.ipsr != 0 {
         return Err("the scheduler is started twice or from an interrupt".into());
     }
-    let idle = new_task(o, c.mem, own::IDLE, 0, 0x100, 0)?;
+    let idle = new_task(o, c.mem, own::IDLE, 0, 0x100, 0, Owner::Idle)?;
+    // As kernels do it, above every task of the application.
+    new_task(o, c.mem, own::SERVICE, 0, 0x1000, u32::MAX, Owner::Service)?;
     // Below every task of the application, whatever number it chose.
     o.tasks[idle].order = u64::MAX;
     let n = choose(o).unwrap();
@@ -509,7 +564,69 @@ fn tick(o: &mut Os, c: &mut RomCall) -> Result<RomReturn, String> {
             o.ready(c.sys, n, done);
         }
     }
+    let now = o.ticks;
+    let mut calls = Vec::new();
+    for (h, t) in o.timers.iter_mut().filter(|(_, t)| t.due.is_some_and(|d| d <= now)) {
+        t.fired += 1;
+        t.due = t.repeats.then(|| now + u64::from(t.period));
+        // Kernels hand a timer callback the timer.
+        calls.push((t.callback, [*h, 0, 0, 0]));
+    }
+    let ms = now * u64::from(o.p.tick_ms);
+    while o.p.calls.first().is_some_and(|c| u64::from(c.0) <= ms) {
+        let (_, f, args) = o.p.calls.remove(0);
+        calls.push((f, args));
+    }
+    for (f, args) in calls {
+        o.call(c.sys, f, args);
+    }
     Ok(RomReturn::Unchanged)
+}
+
+/// The service task between two calls.
+fn serve(o: &mut Os, c: &mut RomCall) -> Result<RomReturn, String> {
+    c.cpu.regs.r[14] = own::SERVICE | 1;
+    let Some((f, args)) = o.calls.pop_front() else { return o.block(c, Wait::Work, FOREVER) };
+    c.cpu.regs.r[..4].copy_from_slice(&args);
+    c.cpu.regs.r[15] = f;
+    o.calls_made += 1;
+    Ok(RomReturn::Jump)
+}
+
+/// (handle, name, id, period, repeats, callback)
+fn timer_create(o: &mut Os, c: &mut RomCall) -> Result<RomReturn, String> {
+    let (period, repeats, callback) = (c.arg(3).div_ceil(o.p.tick_ms).max(1), c.arg(4) != 0, c.arg(5));
+    let h = o.allocate(16)?;
+    o.timers.insert(h, Timer { period, repeats, callback, due: None, fired: 0 });
+    c.mem.write32(c.arg(0), h);
+    Ok(RomReturn::Value(1))
+}
+fn timer_start(o: &mut Os, c: &mut RomCall) -> Result<RomReturn, String> {
+    let now = o.ticks;
+    let t = timer(o, c)?;
+    t.due = Some(now + u64::from(t.period));
+    Ok(RomReturn::Value(1))
+}
+fn timer_stop(o: &mut Os, c: &mut RomCall) -> Result<RomReturn, String> {
+    timer(o, c)?.due = None;
+    Ok(RomReturn::Value(1))
+}
+
+/// The timer a call names. Whether by its handle or by the variable that
+/// holds it is not known; no handle is the address of such a variable, so
+/// both work.
+fn timer<'a>(o: &'a mut Os, c: &mut RomCall) -> Result<&'a mut Timer, String> {
+    let a = c.arg(0);
+    let h = if o.timers.contains_key(&a) { a } else { c.mem.read32(a) };
+    o.timers.get_mut(&h).ok_or_else(|| "not a timer".into())
+}
+
+/// Registering a service with the Bluetooth stack, which is not modelled:
+/// only the number it gets is written, as a byte, counting from 1.
+fn service_add(o: &mut Os, c: &mut RomCall) -> Result<RomReturn, String> {
+    o.services += 1;
+    c.mem.write8(c.arg(0), o.services as u8);
+    Ok(RomReturn::Value(1))
 }
 
 fn delay(o: &mut Os, c: &mut RomCall) -> Result<RomReturn, String> {

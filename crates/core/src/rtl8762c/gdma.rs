@@ -10,8 +10,8 @@
 //! per slice. With a peripheral, one item moves per request; a burst is
 //! served item by item while its request is up.
 //!
-//! The handshake number of each request is UNKNOWN (F7): transfers with a
-//! peripheral need `Shared::handshakes` filled in.
+//! Handshake numbers other than that of UART0's receiver are UNKNOWN (F7):
+//! transfers with such a peripheral need `Shared::handshakes` filled in.
 //!
 //! Reported: linked lists and automatic reload (which channels have them is
 //! UNKNOWN), scatter and gather, software handshake, a second bus master,
@@ -100,7 +100,6 @@ pub struct Gdma {
     base: u32,
     irqs: &'static [u16],
     handshakes: Rc<RefCell<Vec<(u8, Req)>>>,
-    learn: Rc<Cell<bool>>,
     req: Rc<Cell<u32>>,
     on: bool,
     ch: [Channel; CHANNELS],
@@ -111,11 +110,11 @@ pub struct Gdma {
 }
 
 impl Gdma {
-    pub fn new(base: u32, irqs: &'static [u16], handshakes: Rc<RefCell<Vec<(u8, Req)>>>, learn: Rc<Cell<bool>>, req: Rc<Cell<u32>>) -> Self {
+    pub fn new(base: u32, irqs: &'static [u16], handshakes: Rc<RefCell<Vec<(u8, Req)>>>, req: Rc<Cell<u32>>) -> Self {
         // Software handshake until configured (INFERRED), so a transfer with
         // a peripheral that never selected its handshake is refused.
         let c = Channel { cfg_lo: 0xC00, ..Channel::default() };
-        Gdma { base, irqs, handshakes, learn, req, on: false, ch: [c; CHANNELS], raw: [0; 5], mask: [0; 5] }
+        Gdma { base, irqs, handshakes, req, on: false, ch: [c; CHANNELS], raw: [0; 5], mask: [0; 5] }
     }
 
     fn update(&self, sys: &System) {
@@ -154,22 +153,17 @@ impl Gdma {
             3 => (true, true),
             _ => return None, // the peripheral controls the flow
         };
-        let find = |hw: bool, num: u32, addr: u32, reads: bool| {
-            let mut t = self.handshakes.borrow_mut();
-            let known = t.iter().find(|h| hw && u32::from(h.0) == num).map(|h| h.1);
-            known.or_else(|| {
-                let r = Req::of_register(addr, reads).filter(|_| hw && self.learn.get())?;
-                t.push((num as u8, r));
-                Some(r)
-            })
+        let find = |hw: bool, num: u32| {
+            let t = self.handshakes.borrow();
+            t.iter().find(|h| hw && u32::from(h.0) == num).map(|h| h.1)
         };
         c.src_req = None;
         c.dst_req = None;
         if from {
-            c.src_req = Some(find(c.cfg_lo & 1 << 11 == 0, c.cfg_hi >> 7 & 15, c.src, true)?);
+            c.src_req = Some(find(c.cfg_lo & 1 << 11 == 0, c.cfg_hi >> 7 & 15)?);
         }
         if to {
-            c.dst_req = Some(find(c.cfg_lo & 1 << 10 == 0, c.cfg_hi >> 11 & 15, c.dst, false)?);
+            c.dst_req = Some(find(c.cfg_lo & 1 << 10 == 0, c.cfg_hi >> 11 & 15)?);
         }
         c.unit = match (from, to) {
             (true, true) if sw != dw => return None,
@@ -364,7 +358,7 @@ impl Peripheral for Gdma {
         self.ch.iter().any(|c| c.on)
     }
     fn reset_model(&mut self, sys: &System) {
-        *self = Gdma::new(self.base, self.irqs, self.handshakes.clone(), self.learn.clone(), self.req.clone());
+        *self = Gdma::new(self.base, self.irqs, self.handshakes.clone(), self.req.clone());
         self.update(sys);
     }
 }

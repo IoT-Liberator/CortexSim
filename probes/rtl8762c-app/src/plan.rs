@@ -12,7 +12,7 @@ pub const BOOT_FLAG: u32 = 0x0020_1008;
 /// The unused entry of the RAM vector table.
 pub const UNUSED_VECTOR: u32 = 0x0003_0F01;
 
-pub const FUNCTIONS: [(&str, u32); 22] = [
+pub const FUNCTIONS: [(&str, u32); 26] = [
     ("copy_bytes", 0x3_0000),
     ("zero_fill", 0x3_0020),
     ("trace_log", 0x3_0040),
@@ -34,8 +34,14 @@ pub const FUNCTIONS: [(&str, u32); 22] = [
     ("semaphore_give", 0x3_0240),
     ("delay", 0x3_0260),
     ("read_16_bytes_entropy_or_id", 0x3_0280),
-    // Has no stand-in: the test answers it from the profile.
-    ("made_up", 0x3_02A0),
+    ("timer_create", 0x3_02C0),
+    ("timer_start", 0x3_02E0),
+    // Names a table may have for functions nobody has named yet.
+    ("nameless_1", 0x3_0300),
+    ("nameless_2", 0x3_0320),
+    // Has no stand-in: the test answers it from the profile. More than
+    // 8 MiB below the image, which makes the call's encoding a rare one.
+    ("made_up", 0x1000),
 ];
 
 // Result slots.
@@ -55,3 +61,10 @@ pub const FULL: u32 = 12;
 pub const FRAMES: u32 = 13;
 pub const REFUSED_WAIT: u32 = 14;
 pub const DMA_BLOCKS: u32 = 15;
+pub const TIMER_RUNS: u32 = 16;
+pub const SERVICE_NUMBER: u32 = 17;
+pub const MEMORY: u32 = 18;
+pub const NEVER_STORED: u32 = 19;
+/// Address of the function the host calls, and what it got.
+pub const CALLBACK: u32 = 20;
+pub const CALLED_WITH: u32 = 21;

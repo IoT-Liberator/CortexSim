@@ -27,6 +27,7 @@ pub(crate) mod own {
     pub const SWITCH: u32 = FIRST + 12;
     pub const TICK: u32 = FIRST + 16;
     pub const STRAY: u32 = FIRST + 20;
+    pub const SERVICE: u32 = FIRST + 24;
 }
 
 /// Why and where the run met the missing ROM.

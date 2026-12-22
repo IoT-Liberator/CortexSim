@@ -2001,3 +2001,36 @@ fn triple_subs_cmp_bcc_matches_legacy() {
 
 
 
+
+/// BL and B.W over their whole range, on both decoder paths: J1 and J2 may
+/// each be 0 or 1 in either direction.
+#[test]
+fn long_branches_reach_everywhere() {
+    crate::init();
+    let sys = crate::sys();
+    let at = 0x2000_2000u32;
+    let mut forms = std::collections::BTreeSet::new();
+    for off in [-0x100_0000i32, -0xC0_1234, -0x80_2468, -0x80_0002, -0x80_0000, -0x40_0002, -0x1000, 4, 0x3F_FFFE, 0x40_0000, 0x80_0000, 0xC0_0000, 0xFF_FFFE] {
+        let u = off as u32;
+        let s = u >> 31;
+        let (j1, j2) = ((u >> 23 & 1) ^ s ^ 1, (u >> 22 & 1) ^ s ^ 1);
+        forms.insert((s, j1, j2));
+        for link in [true, false] {
+            let hi = 0xF000 | s << 10 | (u >> 12 & 0x3FF);
+            let lo = if link { 0xD000 } else { 0x9000 } | j1 << 13 | j2 << 11 | (u >> 1 & 0x7FF);
+            for hoist in [true, false] {
+                super::thumb::hoist_off(!hoist);
+                let mut cpu = Cpu::new(0x2000_8000, at | 1);
+                let mut mem = crate::test_util::flat_memory(0x1000, 0x10000);
+                mem.write16(at, hi as u16);
+                mem.write16(at + 2, lo as u16);
+                cpu.regs.r[14] = 7;
+                cpu.run(sys, &mut mem, 1);
+                super::thumb::hoist_off(false);
+                assert_eq!(cpu.regs.r[15] & !1, at.wrapping_add(4).wrapping_add(u), "{off:#x} {link} {hoist}");
+                assert_eq!(cpu.regs.r[14], if link { at + 5 } else { 7 });
+            }
+        }
+    }
+    assert_eq!(forms.len(), 8, "all combinations of S, J1 and J2");
+}

@@ -2844,7 +2844,7 @@ pub fn exec32(
         // the branch/BL groups split o2[15:14] 10/11 disjointly) and the
         // shared bodies execute — hoist_live() gates for the differential
         // suites, checked last.
-        if (o1 & 0xF800) == 0xF000 && (o2 & 0xC000) == 0xC000 && (o2 & 0xF000) == 0xF000 && hoist_live() {
+        if (o1 & 0xF800) == 0xF000 && (o2 & 0xD000) == 0xD000 && hoist_live() {
             return bl_body(cpu, sys, mem, o1, o2, pc, op1, op2);
         }
         if (o1 & 0xF800) == 0xF000 && (o2 & 0xC000) == 0x8000 && (o2 & 0x1000) != 0 && hoist_live() {
@@ -3191,12 +3191,13 @@ pub fn exec32(
             // i.e. on every real forward wide conditional.)
             return bccw_body(cpu, sys, mem, o1, o2, pc, op1, op2);
         }
-        // BL (Fxxx) / BLX-imm (Exxx, ARM state: impossible on Cortex-M)
+        // BL (op2 11x1: Dxxx where J1 is 0, Fxxx) / BLX-imm (Exxx, ARM state:
+        // impossible on Cortex-M)
         if o2 & 0xC000 == 0xC000 {
-            if o2 & 0xF000 == 0xF000 {
+            if o2 & 0xD000 == 0xD000 {
                 return bl_body(cpu, sys, mem, o1, o2, pc, op1, op2);
             }
-            // BLX-imm (Exxx) targets ARM state, Cxxx/Dxxx unallocated here.
+            // BLX-imm (Cxxx, Exxx) targets ARM state.
             return fault(cpu, pc, op1, op2, 4);
         }
         // MOVW / MOVT (F2 group, exact masks so F6/F7 never match).

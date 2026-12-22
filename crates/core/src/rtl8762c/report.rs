@@ -11,7 +11,7 @@ use std::fmt::Write;
 
 use super::app::{App, Profile};
 use super::image::{ImageError, StartState};
-use super::os::{Os, Wait};
+use super::os::{Os, Owner, Wait};
 use super::rom::RomTable;
 use crate::chip::RTL8762CMF;
 use crate::mcu::{Mcu, Stop};
@@ -81,27 +81,29 @@ fn kernel(m: &Mcu, os: &Os, s: &mut String) {
     _ = writeln!(s, "scheduler: {}", if os.current.is_some() { "running" } else { "not started" });
     let place = |h: &u32| os.queues.keys().position(|k| k == h).unwrap_or(0);
     let sem = |h: &u32| os.semaphores.keys().position(|k| k == h).unwrap_or(0);
-    // The last one is the idle task of the emulator while nothing was
-    // created later; it is the one without priority.
     for (n, t) in os.tasks.iter().enumerate() {
         let state = match &t.wait {
             None if os.current == Some(n) => "running".to_string(),
             None => "ready".into(),
+            Some(Wait::Work) => "waits for something to call".into(),
             Some(Wait::Delay) => "delayed".into(),
             Some(Wait::Semaphore(h)) => format!("waits for semaphore {}", sem(h)),
             Some(Wait::Receive { queue, .. }) => format!("waits for an item in queue {}", place(queue)),
             Some(Wait::Send { queue, .. }) => format!("waits for room in queue {}", place(queue)),
         };
-        _ = writeln!(s, "  task {n}, priority {}: {state}", t.priority);
+        _ = match t.owner {
+            Owner::Application => writeln!(s, "  task {n}, priority {}: {state}", t.priority),
+            Owner::Idle => writeln!(s, "  task {n}, idle: {state}"),
+            Owner::Service => writeln!(s, "  task {n}, calls for timers and profile: {state}"),
+        };
     }
     _ = writeln!(s, "queues: {}  semaphores: {}  pads set up: {}", os.queues.len(), os.semaphores.len(), os.pads.len());
+    let fired: u64 = os.timers.values().map(|t| t.fired).sum();
+    _ = writeln!(s, "timers: {}, ran out {fired} times  services: {}  calls into the application: {}", os.timers.len(), os.services, os.calls_made);
     _ = writeln!(s, "stored data: {} reads, {} writes  flash writes: {}", os.nv_reads, os.nv_writes, os.flash_writes);
     let rtl = &m.sys.p.f4.rtl;
     let line = rtl.uart.borrow();
     _ = writeln!(s, "UART0: {} Bd, {} bytes sent, {} overruns", line.baud, line.from_chip.len(), line.overruns);
-    for (n, r) in rtl.handshakes.borrow().iter() {
-        _ = writeln!(s, "DMA handshake {n}: {r:?}");
-    }
 }
 
 /// The reason without values read from the image, addresses excepted.

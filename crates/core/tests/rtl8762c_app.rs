@@ -11,6 +11,7 @@ use cortexsim_core::cpu::Memory;
 use cortexsim_core::mcu::Stop;
 use cortexsim_core::rtl8762c::app::{App, Profile};
 use cortexsim_core::rtl8762c::image::StartState;
+use cortexsim_core::rtl8762c::os::Owner;
 use cortexsim_core::rtl8762c::report::{self, Options};
 use cortexsim_core::rtl8762c::rom::RomTable;
 use plan::*;
@@ -67,7 +68,7 @@ fn table() -> RomTable {
     RomTable::parse(&t, 0x6_0000).unwrap()
 }
 const PROFILE: &str = "
-    stack 0x203800
+    stack 0x202C00
     heap 0x20C000 0x214000
     hook 0x201000
     hook 0x201004
@@ -75,6 +76,8 @@ const PROFILE: &str = "
     default_vector 0x30F01
     irq_record 0 1 2
     stub made_up 77
+    bind nameless_1 service_add
+    bind nameless_2 memory_allocate
 ";
 fn profile() -> Profile {
     Profile::parse(PROFILE).unwrap()
@@ -112,7 +115,10 @@ fn the_application_reaches_its_main_loop() {
     is(FLOAT_ERRORS, 0, "floating point across task switches");
     let os = a.os.borrow();
     assert_eq!(os.stubbed["made_up"], (77, 1));
-    assert_eq!(os.tasks.iter().filter(|t| t.wait.is_some()).count(), 2, "both tasks wait");
+    assert_eq!(os.tasks.iter().filter(|t| t.owner == Owner::Application && t.wait.is_some()).count(), 2, "both tasks wait");
+    is(NEVER_STORED, 1, "nothing stored yet");
+    is(SERVICE_NUMBER, 1, "first service");
+    assert!((0x20_C000..0x21_4000).contains(&get(&a, MEMORY)));
     assert_eq!((os.pads[&26].function, os.pads[&27].setup), (Some(0x23), Some([1, 1, 1, 0, 1])));
     assert!(a.mcu.sys.strict.errors.borrow().is_empty());
 }
@@ -146,7 +152,7 @@ fn messages_on_the_wire_are_echoed_with_real_timing() {
     assert_eq!(get(&a, DMA_BLOCKS), 1);
     assert_eq!(get(&a, REFUSED_WAIT), 0);
     assert_eq!(get(&a, FLOAT_ERRORS), 0);
-    assert_eq!(*a.mcu.sys.p.f4.rtl.handshakes.borrow(), [(9, cortexsim_core::rtl8762c::Req::Uart0Rx)]);
+    assert_eq!(*a.mcu.sys.p.f4.rtl.handshakes.borrow(), [(1, cortexsim_core::rtl8762c::Req::Uart0Rx)]);
 }
 
 #[test]
@@ -195,6 +201,26 @@ fn the_host_can_stand_in_for_the_stack_and_two_runs_agree() {
 }
 
 #[test]
+fn the_service_task_calls_the_application() {
+    let Some(mut a) = app() else { return };
+    run(&mut a, 200 * MS);
+    // Created after some 8 ms, then every 10.
+    assert_eq!(get(&a, TIMER_RUNS), 19);
+    let f = get(&a, CALLBACK);
+    a.call(f, [1, 2, 3, 4]);
+    run(&mut a, 201 * MS);
+    assert_eq!(get(&a, CALLED_WITH), 0x0403_0201);
+    assert_eq!(a.os.borrow().calls_made, 20);
+    // The same from the profile, at its time.
+    let p = Profile::parse(&format!("{PROFILE}\ncall 50 {f:#x} 9 8")).unwrap();
+    let mut b = App::new(image().unwrap(), IMAGE, &table(), &p, None).unwrap();
+    run(&mut b, 49 * MS);
+    assert_eq!(get(&b, CALLED_WITH), 0);
+    run(&mut b, 52 * MS);
+    assert_eq!(get(&b, CALLED_WITH), 0x0809);
+}
+
+#[test]
 fn the_report_says_where_it_stopped_and_nothing_of_the_image() {
     let Some(img) = image() else { return };
     let o = Options { at: IMAGE, start: StartState::default(), ms: 20, go_on: false, cache_ram: false };
@@ -206,7 +232,7 @@ fn the_report_says_where_it_stopped_and_nothing_of_the_image() {
     let mut p = profile();
     p.stubs.clear();
     let s = report::run(img, &table(), Some(&p), &o);
-    assert!(s.contains("stop: call of missing ROM function 0x000302a0, name made_up"), "{s}");
+    assert!(s.contains("stop: call of missing ROM function 0x00001000, name made_up"), "{s}");
     assert!(s.contains("scheduler: not started"), "{s}");
     assert!(!s.contains("main") && !s.contains("link"), "text of the image");
     // Without the layout of the interrupt record its function refuses.
@@ -223,12 +249,12 @@ fn the_report_says_where_it_stopped_and_nothing_of_the_image() {
 
 #[test]
 fn profiles_with_mistakes_name_the_line() {
-    let good = "stack 0x203800\nheap 0x20C000 0x214000\n";
+    let good = "stack 0x202C00\nheap 0x20C000 0x214000\n";
     assert!(Profile::parse(good).is_ok());
-    for bad in ["stack", "ram8 0x200000 256", "tick_ms 0", "returns queue_receive 1", "returns nobody 1", "what 1", "hook 12z"] {
+    for bad in ["stack", "ram8 0x200000 256", "tick_ms 0", "returns queue_receive 1", "returns nobody 1", "returns nv_load 1", "bind x nobody", "call 1", "call 1 2 3 4 5 6 7", "what 1", "hook 12z"] {
         let e = Profile::parse(&format!("{good}{bad}")).unwrap_err();
         assert_eq!(e, "profile line 3: not understood", "{bad}");
     }
-    assert!(Profile::parse("stack 0x203800").is_err());
-    assert!(Profile::parse(&format!("{good}returns nv_load 1")).is_ok());
+    assert!(Profile::parse("stack 0x202C00").is_err());
+    assert!(Profile::parse(&format!("{good}returns nv_store 1")).is_ok());
 }

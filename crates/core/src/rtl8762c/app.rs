@@ -30,6 +30,8 @@ use crate::mcu::{Mcu, Stop};
 /// | `tick_ms N` | kernel tick, default 1 |
 /// | `seed N` | start of the random stand-ins, default 1 |
 /// | `nv N` | size of the stored-data area in bytes, default 1024 |
+/// | `bind NAME F` | serve the ROM function NAME with the stand-in F |
+/// | `call MS A V...` | MS ms after the scheduler starts, call the application's function at A with up to four values, as the ROM would |
 /// | `stub NAME V` | answer the ROM function NAME with V and do nothing |
 /// | `returns NAME V` | what a stand-in returns on success |
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -46,6 +48,9 @@ pub struct Profile {
     pub nv: usize,
     pub stubs: BTreeMap<String, u32>,
     pub returns: BTreeMap<String, u32>,
+    pub binds: Vec<(String, String)>,
+    /// Time in ms, function, arguments; in order of time.
+    pub calls: Vec<(u32, u32, [u32; 4])>,
 }
 
 impl Default for Profile {
@@ -62,6 +67,8 @@ impl Default for Profile {
             nv: 1024,
             stubs: BTreeMap::new(),
             returns: BTreeMap::new(),
+            binds: Vec::new(),
+            calls: Vec::new(),
         }
     }
 }
@@ -98,6 +105,11 @@ impl Profile {
             }
             return Some(());
         }
+        if let ("bind", [name, f]) = (key, args) {
+            os::names().find(|n| n == f)?;
+            self.binds.push((name.to_string(), f.to_string()));
+            return Some(());
+        }
         let v: Vec<u32> = args.iter().map(num).collect::<Option<_>>()?;
         match (key, v[..].as_ref()) {
             ("stack", &[a]) => self.stack = a,
@@ -108,6 +120,12 @@ impl Profile {
             ("ram32", &[a, v]) => self.ram.push((a, 4, v)),
             ("default_vector", &[v]) => self.default_vector = Some(v),
             ("irq_record", &[i, p, e]) => self.irq_record = Some([i, p, e]),
+            ("call", &[ms, f, ref rest @ ..]) if rest.len() <= 4 => {
+                let mut args = [0; 4];
+                args[..rest.len()].copy_from_slice(rest);
+                self.calls.push((ms, f, args));
+                self.calls.sort_by_key(|c| c.0);
+            }
             ("tick_ms", &[n]) if (1..=100).contains(&n) => self.tick_ms = n,
             ("seed", &[n]) => self.seed = n,
             ("nv", &[n]) if n <= 0x8_0000 => self.nv = n as usize,
@@ -148,7 +166,6 @@ impl App {
         m.rom.set_names(table);
         let st = StartState { stack: Stack::Main(p.stack), ..StartState::default() };
         m.start_rtl_image(image, at, &st)?;
-        m.sys.p.f4.rtl.learn_handshakes.set(true);
         m.sys.p.f4.rtl.seed_word.set(p.seed.wrapping_mul(0x9E37_79B9));
         let os = os::install(&mut m, p, nv);
         for &(a, n, v) in &p.ram {
@@ -248,6 +265,13 @@ impl App {
     /// The stored-data area, to be kept across runs.
     pub fn nv(&self) -> Vec<u8> {
         self.os.borrow().nv.clone()
+    }
+
+    /// Call the application's function `f` in the ROM's own task, as the
+    /// Bluetooth stack or a driver would. It runs once the scheduler does.
+    pub fn call(&mut self, f: u32, args: [u32; 4]) {
+        let sys = self.mcu.sys.clone();
+        self.os.borrow_mut().call(&sys, f, args);
     }
 
     /// Put `item` into the application's queue `n` (order of creation), as
