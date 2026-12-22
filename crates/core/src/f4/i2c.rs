@@ -421,8 +421,4 @@ impl Peripheral for I2c {
         *self = I2c::new(self.index, self.base, self.irq_ev, self.irq_er);
         self.update_irq(sys);
     }
-
-    fn any_mut(&mut self) -> Option<&mut dyn std::any::Any> {
-        Some(self)
-    }
 }

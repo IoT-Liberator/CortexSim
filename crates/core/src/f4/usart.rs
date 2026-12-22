@@ -354,8 +354,4 @@ impl Peripheral for Usart {
         *self = Usart::new(self.index, self.base, self.irq);
         sys.p.f4.irq_level(sys, self.irq, self.base, false);
     }
-
-    fn any_mut(&mut self) -> Option<&mut dyn std::any::Any> {
-        Some(self)
-    }
 }

@@ -361,8 +361,12 @@ impl Peripheral for Dma {
         self.update_m2m(sys);
     }
 
-    fn any_mut(&mut self) -> Option<&mut dyn std::any::Any> {
-        Some(self)
+    fn dma_next(&mut self, requests: u32) -> Option<Beat> {
+        self.next_beat(requests)
+    }
+
+    fn dma_done(&mut self, sys: &System, stream: usize) {
+        self.beat_done(sys, stream);
     }
 }
 

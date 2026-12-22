@@ -625,7 +625,11 @@ impl FlatMemory {
     #[cold]
     #[inline(never)]
     fn flash_store(&mut self, addr: u32, size: u32, v: u32) {
-        if self.sys.p.f4.flash_pg.get() {
+        let own_rules = self.sys.p.chip.is_some_and(|c| c.family != crate::chip::Family::Stm32F4);
+        if own_rules {
+            let o = (addr - self.flash_base) as usize;
+            self.sys.p.chip_flash_store(&self.sys, addr, size, v, &self.flash[o..]);
+        } else if self.sys.p.f4.flash_pg.get() {
             for k in 0..size {
                 let o = (addr + k - self.flash_base) as usize;
                 if o < self.flash.len() {

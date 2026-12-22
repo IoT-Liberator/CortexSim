@@ -219,7 +219,16 @@ pub trait Peripheral {
     }
     /// A CPU store programmed flash (FLASH model only).
     fn flash_program(&mut self, _sys: &System, _size: u32) {}
-    fn any_mut(&mut self) -> Option<&mut dyn std::any::Any> { None }
+    /// DMA controllers of described chips: the next item to move among the
+    /// asserted requests, and the completion of one of `stream`.
+    fn dma_next(&mut self, _requests: u32) -> Option<crate::f4::dma::Beat> { None }
+    fn dma_done(&mut self, _sys: &System, _stream: usize) {}
+    /// A CPU store of `size` bytes into flash at `addr`, for families whose
+    /// flash controller applies its own programming rules. `cells` is the
+    /// flash from `addr` on.
+    fn flash_store(&mut self, sys: &System, addr: u32, _size: u32, _v: u32, _cells: &[core::cell::Cell<u8>]) {
+        sys.strict_record(addr, true, crate::system::StrictKind::Unmodelled);
+    }
 }
 
 pub struct PeripheralSlot<T> {
@@ -365,7 +374,7 @@ impl Peripherals {
             dbp: core::cell::Cell::new(false),
             board_hz: core::cell::Cell::new(None),
             actrl: core::cell::Cell::new(0),
-            f4: crate::f4::F4Hub::new(&[]),
+            f4: crate::f4::F4Hub::new(None),
             chip: None,
             fpexc: core::cell::Cell::new(true),
         };
@@ -484,7 +493,7 @@ impl Peripherals {
             dbp: core::cell::Cell::new(false),
             board_hz: core::cell::Cell::new(None),
             actrl: core::cell::Cell::new(0),
-            f4: crate::f4::F4Hub::new(&[]),
+            f4: crate::f4::F4Hub::new(None),
             chip: None,
             fpexc: core::cell::Cell::new(true),
         };

@@ -1,124 +1,26 @@
-//! Chip descriptions: what makes one MCU different from another, as data.
-//!
-//! A [`ChipDesc`] names the core, the memory map, the interrupt count, the
-//! identification registers and the peripheral table (model, base address,
-//! window size, interrupt lines). [`crate::peripherals::Peripherals::from_chip`]
-//! builds the bus from it; anything the table does not cover is unmapped and
-//! reported in strict mode. Adding a chip of a modelled family is adding a
-//! table; a new family adds the models its table names.
+//! STM32F412 (RM0402, DS11139).
 //!
 //! New code of this repository.
 
-/// The CPU core of a chip.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum CoreKind {
-    /// Cortex-M0 (ARMv6-M).
-    M0,
-    /// Cortex-M3 (ARMv7-M, no DSP, no FPU).
-    M3,
-    /// Cortex-M4 with FPv4-SP (ARMv7E-M, DSP, single-precision FPU).
-    M4F,
-}
+use super::*;
 
-/// Register-layout family of the peripherals (which model variants apply).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Family {
-    /// STM32F4 (RM0090/RM0402): GPIO v2, RCC/FLASH of the F4, USART/I2C v1.
-    Stm32F4,
-    /// GigaDevice GD32F30x: the STM32F1 layout with GD32 RCU/FMC deltas.
-    Gd32F30x,
-    /// STM32F0 (RM0360): GPIO v2, USART/I2C v2, F0 RCC.
-    Stm32F0,
-}
+const AHB1: u8 = crate::f4::rcc::AHB1 as u8;
+const APB1: u8 = crate::f4::rcc::APB1 as u8;
+const APB2: u8 = crate::f4::rcc::APB2 as u8;
 
-/// Which model serves a peripheral window.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Model {
-    F4Rcc,
-    F4Flash,
-    /// GPIO with MODER/OTYPER/OSPEEDR/PUPDR/IDR/ODR/BSRR/LCKR/AFR; port index.
-    GpioV2 { port: u8 },
-    F4Syscfg,
-    Exti { lines: u8 },
-    /// USART with SR/DR/BRR/CR1-3/GTPR (STM32F1/F2/F4 layout).
-    UsartV1 { index: u8 },
-    /// I2C with CR1/CR2/OAR1/OAR2/DR/SR1/SR2/CCR/TRISE(/FLTR).
-    I2cV1 { index: u8, fltr: bool },
-    /// SPI with CR1/CR2/SR/DR/CRCPR/RXCRCR/TXCRCR(/I2SCFGR/I2SPR).
-    SpiV1 { index: u8 },
-    /// General-purpose or advanced timer; counter width in bits, channels.
-    Tim { index: u8, bits: u8, channels: u8, advanced: bool },
-    Iwdg,
-    F4Pwr,
-    /// RTC with calendar, alarms, wake-up timer and backup registers.
-    F4Rtc,
-    /// DMA controller with eight streams; controller number.
-    F4Dma { index: u8 },
-    F4Dbgmcu,
-}
-
-#[derive(Clone, Copy, Debug)]
-pub struct PeriphDesc {
-    pub name: &'static str,
-    pub model: Model,
-    pub base: u32,
-    pub size: u32,
-    /// Interrupt lines, in the order the model defines (e.g. TIM: update,
-    /// capture/compare; I2C: event, error).
-    pub irqs: &'static [u16],
-}
-
-/// A read-only identification word in system memory (unique ID, flash size).
-#[derive(Clone, Copy, Debug)]
-pub struct IdWord {
-    pub addr: u32,
-    pub value: u32,
-}
-
-#[derive(Debug)]
-pub struct ChipDesc {
-    pub name: &'static str,
-    pub core: CoreKind,
-    pub family: Family,
-    pub flash_base: u32,
-    pub flash_size: u32,
-    /// Main SRAM (contiguous on the chips modelled so far).
-    pub ram_base: u32,
-    pub ram_size: u32,
-    /// System memory window holding the identification words (read-only).
-    pub sysmem_base: u32,
-    pub sysmem_size: u32,
-    pub id_words: &'static [IdWord],
-    /// External interrupt lines of the NVIC.
-    pub irq_count: u16,
-    /// Implemented priority bits (4 on STM32F4/GD32F30x, 2 on Cortex-M0).
-    pub prio_bits: u8,
-    /// DBGMCU IDCODE (DEV_ID | REV_ID << 16).
-    pub idcode: u32,
-    /// SCB CPUID.
-    pub cpuid: u32,
-    /// CCR reset value (STKALIGN on Cortex-M4).
-    pub ccr_reset: u32,
-    pub periphs: &'static [PeriphDesc],
-    /// Timer channel outputs reachable through the GPIO alternate
-    /// functions (datasheet pin tables).
-    pub timer_pins: &'static [TimPin],
-}
-
-/// A timer channel output on a pin: `port`/`pin` with alternate function
-/// `af` carries channel `channel` (0-based) of timer `timer`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct TimPin {
-    pub port: u8,
-    pub pin: u8,
-    pub af: u8,
-    pub timer: u8,
-    pub channel: u8,
-}
-
-const fn tp(port: u8, pin: u8, af: u8, timer: u8, channel: u8) -> TimPin {
-    TimPin { port, pin, af, timer, channel }
-}
+/// Reset and enable bits (RM0402 6.3.5-6.3.14).
+static GATES: &[Gate] = &[
+    g("GPIOA", AHB1, 0), g("GPIOB", AHB1, 1), g("GPIOC", AHB1, 2), g("GPIOD", AHB1, 3),
+    g("GPIOE", AHB1, 4), g("GPIOF", AHB1, 5), g("GPIOG", AHB1, 6), g("GPIOH", AHB1, 7),
+    g("CRC", AHB1, 12), g("DMA1", AHB1, 21), g("DMA2", AHB1, 22), g("TIM2", APB1, 0),
+    g("TIM3", APB1, 1), g("TIM4", APB1, 2), g("TIM5", APB1, 3), g("TIM6", APB1, 4),
+    g("TIM7", APB1, 5), g("TIM12", APB1, 6), g("TIM13", APB1, 7), g("TIM14", APB1, 8),
+    g("WWDG", APB1, 11), g("SPI2", APB1, 14), g("SPI3", APB1, 15), g("USART2", APB1, 17),
+    g("USART3", APB1, 18), g("I2C1", APB1, 21), g("I2C2", APB1, 22), g("I2C3", APB1, 23),
+    g("PWR", APB1, 28), g("TIM1", APB2, 0), g("TIM8", APB2, 1), g("USART1", APB2, 4),
+    g("USART6", APB2, 5), g("ADC1", APB2, 8), g("SPI1", APB2, 12), g("SYSCFG", APB2, 14),
+    g("TIM9", APB2, 16), g("TIM10", APB2, 17), g("TIM11", APB2, 18),
+];
 
 /// STM32F412 LQFP64 timer channel pins (DS11139 table 11, CH1-CH4 only;
 /// complementary outputs are not listed).
@@ -135,10 +37,6 @@ pub static F412_TIMER_PINS: &[TimPin] = &[
     tp(0, 2, 3, 9, 0), tp(0, 3, 3, 9, 1), tp(1, 8, 3, 10, 0), tp(1, 9, 3, 11, 0),
     tp(1, 14, 9, 12, 0), tp(1, 15, 9, 12, 1), tp(0, 6, 9, 13, 0), tp(0, 7, 9, 14, 0),
 ];
-
-const fn p(name: &'static str, model: Model, base: u32, size: u32, irqs: &'static [u16]) -> PeriphDesc {
-    PeriphDesc { name, model, base, size, irqs }
-}
 
 /// STM32F412RE: Cortex-M4F, 512 KiB flash, 256 KiB SRAM (RM0402, DS11139).
 /// The table lists the peripherals the purifier firmware uses; any other
@@ -168,6 +66,14 @@ pub static STM32F412RE: ChipDesc = ChipDesc {
     // Cortex-M4 r0p1.
     cpuid: 0x410F_C241,
     ccr_reset: 0x0000_0200,
+    reset_clocks: Clocks::HSI_16MHZ,
+    gates: GATES,
+    // Lines 16 PVD, 17 RTC alarm, 18 OTG FS wake-up, 21 tamper and time
+    // stamp, 22 RTC wake-up.
+    exti_vectors: &[
+        (0, 0, 6), (1, 1, 7), (2, 2, 8), (3, 3, 9), (4, 4, 10), (5, 9, 23), (10, 15, 40),
+        (16, 16, 1), (17, 17, 41), (18, 18, 42), (21, 21, 2), (22, 22, 3),
+    ],
     periphs: &[
         // APB1
         p("TIM2", Model::Tim { index: 2, bits: 32, channels: 4, advanced: false }, 0x4000_0000, 0x400, &[28]),
@@ -189,9 +95,7 @@ pub static STM32F412RE: ChipDesc = ChipDesc {
         p("USART1", Model::UsartV1 { index: 1 }, 0x4001_1000, 0x400, &[37]),
         p("USART6", Model::UsartV1 { index: 6 }, 0x4001_1400, 0x400, &[71]),
         p("SYSCFG", Model::F4Syscfg, 0x4001_3800, 0x400, &[]),
-        // EXTI0..4, 9_5, 15_10, then PVD (16), RTC alarm (17), OTG FS
-        // wake-up (18), tamper and time stamp (21), RTC wake-up (22).
-        p("EXTI", Model::Exti { lines: 23 }, 0x4001_3C00, 0x400, &[6, 7, 8, 9, 10, 23, 40, 1, 41, 42, 2, 3]),
+        p("EXTI", Model::Exti { lines: 23 }, 0x4001_3C00, 0x400, &[]),
         // AHB1
         p("GPIOA", Model::GpioV2 { port: 0 }, 0x4002_0000, 0x400, &[]),
         p("GPIOB", Model::GpioV2 { port: 1 }, 0x4002_0400, 0x400, &[]),
@@ -207,9 +111,3 @@ pub static STM32F412RE: ChipDesc = ChipDesc {
     ],
     timer_pins: F412_TIMER_PINS,
 };
-
-impl ChipDesc {
-    pub fn find(&self, name: &str) -> Option<&PeriphDesc> {
-        self.periphs.iter().find(|p| p.name == name)
-    }
-}

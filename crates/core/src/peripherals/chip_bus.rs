@@ -15,12 +15,6 @@ impl Peripherals {
     /// M4F) plus one model per table entry. Every other address is
     /// unmapped and reported in strict mode.
     pub fn from_chip(chip: &'static ChipDesc, gpio: super::gpio::GpioPorts, ext: &ExtDevices) -> Self {
-        let exti_irqs = chip
-            .periphs
-            .iter()
-            .find(|p| matches!(p.model, Model::Exti { .. }))
-            .map(|p| p.irqs)
-            .unwrap_or(&[]);
         let mut ps = Peripherals {
             bus: RefCell::new(Bus::new()),
             nvic: RefCell::new({
@@ -36,7 +30,7 @@ impl Peripherals {
             dbp: core::cell::Cell::new(false),
             board_hz: core::cell::Cell::new(None),
             actrl: core::cell::Cell::new(0),
-            f4: f4::F4Hub::new(exti_irqs),
+            f4: f4::F4Hub::new(Some(chip)),
             chip: Some(chip),
             fpexc: core::cell::Cell::new(true),
         };
@@ -146,14 +140,10 @@ impl Peripherals {
     /// RCC reset bits rising in register `idx` (AHB1/AHB2/AHB3/APB1/APB2).
     pub fn f4_reset_gated(&self, sys: &System, idx: usize, bits: u32) {
         let Some(chip) = self.chip else { return };
-        for d in chip.periphs {
-            if let Some((i, b)) = f4::rcc::gate_of(d.name) {
-                if i == idx && bits & (1 << b) != 0 {
-                    if let Some(raw) = self.slot_by_name(d.name) {
-                        if let Ok(mut p) = unsafe { &*raw }.try_borrow_mut() {
-                            p.reset_model(sys);
-                        }
-                    }
+        for g in chip.gates.iter().filter(|g| usize::from(g.reg) == idx && bits & (1 << g.bit) != 0) {
+            if let Some(raw) = self.slot_by_name(g.name) {
+                if let Ok(mut p) = unsafe { &*raw }.try_borrow_mut() {
+                    p.reset_model(sys);
                 }
             }
         }
@@ -164,6 +154,15 @@ impl Peripherals {
         if let Some(raw) = self.slot_by_name("FLASH") {
             if let Ok(mut p) = unsafe { &*raw }.try_borrow_mut() {
                 p.flash_program(sys, size);
+            }
+        }
+    }
+
+    /// A CPU store into flash on a family with its own programming rules.
+    pub fn chip_flash_store(&self, sys: &System, addr: u32, size: u32, v: u32, cells: &[core::cell::Cell<u8>]) {
+        if let Some(raw) = self.slot_by_name("FLASH") {
+            if let Ok(mut p) = unsafe { &*raw }.try_borrow_mut() {
+                p.flash_store(sys, addr, size, v, cells);
             }
         }
     }
@@ -223,14 +222,8 @@ impl Peripherals {
     pub fn f4_system_reset(&self, sys: &System, flags: u32) {
         let Some(chip) = self.chip else { return };
         sys.p.f4.reset_flags.set(flags);
-        let order = |m: &Model| match m {
-            Model::Tim { .. } => 0,
-            Model::GpioV2 { .. } => 2,
-            Model::F4Rcc => 3,
-            _ => 1,
-        };
         let mut ds: Vec<_> = chip.periphs.iter().collect();
-        ds.sort_by_key(|d| order(&d.model));
+        ds.sort_by_key(|d| d.model.reset_order());
         for d in ds {
             if let Some(raw) = self.slot_by_name(d.name) {
                 if let Ok(mut p) = unsafe { &*raw }.try_borrow_mut() {
@@ -273,10 +266,8 @@ impl Peripherals {
         for name in ["DMA1", "DMA2"] {
             if let Some(raw) = self.slot_by_name(name) {
                 if let Ok(mut p) = unsafe { &*raw }.try_borrow_mut() {
-                    if let Some(d) = p.any_mut().and_then(|a| a.downcast_mut::<f4::dma::Dma>()) {
-                        if let Some(b) = d.next_beat(req) {
-                            return Some((name, b));
-                        }
+                    if let Some(b) = p.dma_next(req) {
+                        return Some((name, b));
                     }
                 }
             }
@@ -288,9 +279,7 @@ impl Peripherals {
     pub fn f4_dma_done(&self, sys: &System, name: &str, stream: u8) {
         if let Some(raw) = self.slot_by_name(name) {
             if let Ok(mut p) = unsafe { &*raw }.try_borrow_mut() {
-                if let Some(d) = p.any_mut().and_then(|a| a.downcast_mut::<f4::dma::Dma>()) {
-                    d.beat_done(sys, stream as usize);
-                }
+                p.dma_done(sys, stream as usize);
             }
         }
     }
