@@ -1,6 +1,12 @@
-//! STM32F4 embedded-flash interface (RM0402 §3.8): ACR, key unlock, CR/SR,
-//! programming and sector erase with deterministic busy times. Option bytes
-//! are readable; changing them is reported as unmodelled.
+//! STM32F4 embedded-flash interface (RM0402 §3.4-§3.8): ACR, key unlock, CR/SR,
+//! programming, sector and mass erase with deterministic busy times, the
+//! error flags, and the option bytes in OPTCR (write protection, watchdog
+//! and reset options). A program access with a wrong size, across a 128-bit
+//! row, into a protected sector or with PG clear changes nothing.
+//!
+//! Simplified: the array changes when an operation starts, and the core
+//! does not stall on flash accesses while one runs. Changing the read
+//! protection level or SPRMOD is reported.
 
 use super::F4Hub;
 use crate::peripherals::Peripheral;
@@ -42,6 +48,30 @@ pub fn sector_range(sector: u32) -> Option<(u32, u32)> {
     })
 }
 
+/// Mass erase time by parallelism (DS11139 flash characteristics, typical).
+pub fn mass_erase_us(psize: u32) -> u64 {
+    [16_000_000, 11_000_000, 8_000_000, 8_000_000][psize as usize & 3]
+}
+
+const EOP: u32 = 1;
+const OPERR: u32 = 1 << 1;
+const WRPERR: u32 = 1 << 4;
+const PGAERR: u32 = 1 << 5;
+const PGPERR: u32 = 1 << 6;
+const PGSERR: u32 = 1 << 7;
+const EOPIE: u32 = 1 << 24;
+const ERRIE: u32 = 1 << 25;
+const STRT: u32 = 1 << 16;
+const IRQ: u16 = 4;
+
+fn sector_of(addr: u32) -> u32 {
+    match addr - 0x0800_0000 {
+        a @ 0..=0xFFFF => a >> 14,
+        0x1_0000..=0x1_FFFF => 4,
+        a => 4 + (a >> 17),
+    }
+}
+
 pub struct Flash {
     acr: u32,
     key_state: u8,
@@ -50,7 +80,9 @@ pub struct Flash {
     optlocked: bool,
     cr: u32,
     sr: u32,
+    /// OPTCR as written, and as last programmed.
     optcr: u32,
+    opt_programmed: u32,
     busy_until: u64,
 }
 
@@ -65,7 +97,8 @@ impl Flash {
             // LOCK (bit 31) is kept in `locked`; CR reads OR it in.
             cr: 0,
             sr: 0,
-            optcr: 0x0FFF_AAED,
+            optcr: 0x7FFF_AAEC,
+            opt_programmed: 0x7FFF_AAEC,
             busy_until: 0,
         }
     }
@@ -77,22 +110,70 @@ impl Flash {
     fn finish(&mut self, now: u64, sys: &System) {
         if self.busy_until != 0 && now >= self.busy_until {
             self.busy_until = 0;
-            self.sr |= 1; // EOP (set when EOPIE is set; harmless otherwise)
-            if self.cr & (1 << 24) != 0 {
-                sys.p.nvic.borrow_mut().set_intr_pending(4);
+            self.cr &= !STRT;
+            self.optcr &= !2;
+            // FLASH_SR: EOP is set only with EOPIE.
+            if self.cr & EOPIE != 0 {
+                self.sr |= EOP;
             }
+            self.update_irq(sys);
         }
     }
 
-    fn program_started(&mut self, sys: &System, size: u32) {
+    fn update_irq(&self, sys: &System) {
+        let l = (self.cr & EOPIE != 0 && self.sr & EOP != 0) || (self.cr & ERRIE != 0 && self.sr & OPERR != 0);
+        sys.p.f4.irq_level(sys, IRQ, BASE, l);
+    }
+
+    /// An operation refused: its flag, and OPERR when errors interrupt.
+    fn error(&mut self, sys: &System, flag: u32) {
+        self.sr |= flag | if self.cr & ERRIE != 0 { OPERR } else { 0 };
+        self.update_irq(sys);
+    }
+
+    /// nWRP bit clear: the sector is write-protected.
+    fn protected(&self, sector: u32) -> bool {
+        self.opt_programmed & (1 << (16 + sector)) == 0
+    }
+
+    fn start(&mut self, sys: &System, us: u64) -> (u64, u64) {
         let now = F4Hub::now(sys);
-        let psize = 1u32 << ((self.cr >> 8) & 3);
-        if psize != size {
-            self.sr |= 1 << 6; // PGPERR: access size differs from PSIZE
-        }
-        let cyc = PROGRAM_US * sys.p.f4.clocks.borrow().current().hclk as u64 / 1_000_000;
-        self.busy_until = now + cyc.max(1);
+        let from = now.max(self.busy_until);
+        let cyc = us * sys.p.f4.clocks.borrow().current().hclk as u64 / 1_000_000;
+        self.busy_until = from + cyc.max(1);
         sys.request_resched();
+        (now, self.busy_until)
+    }
+
+    fn start_erase(&mut self, sys: &System) {
+        let psize = (self.cr >> 8) & 3;
+        let (addr, len, us) = if self.cr & (1 << 2) != 0 {
+            // Mass erase (also with SER set).
+            if (0..8).any(|s| self.protected(s)) {
+                return self.error(sys, WRPERR);
+            }
+            (0x0800_0000, 0x8_0000, mass_erase_us(psize))
+        } else if self.cr & (1 << 1) != 0 {
+            let snb = (self.cr >> 3) & 0xF;
+            match sector_range(snb) {
+                Some((a, l)) if !self.protected(snb) => (a, l, erase_us(snb, psize)),
+                _ => return self.error(sys, WRPERR),
+            }
+        } else {
+            // STRT without SER or MER: unpredictable.
+            sys.strict_unmodelled(BASE + 0x10, true);
+            return;
+        };
+        let (from, to) = self.start(sys, us);
+        sys.p.f4.flash_erase_req.borrow_mut().push((addr, len, from, to));
+    }
+
+    fn publish_options(&self, sys: &System) {
+        let sig = &sys.p.f4.sig;
+        let o = self.opt_programmed;
+        sig.hw_watchdog.set(o & (1 << 5) == 0);
+        sig.rst_on_stop.set(o & (1 << 6) == 0);
+        sig.rst_on_standby.set(o & (1 << 7) == 0);
     }
 }
 
@@ -166,6 +247,7 @@ impl Peripheral for Flash {
             0x0C => {
                 // Write 1 to clear EOP/OPERR/WRPERR/PGAERR/PGPERR/PGSERR/RDERR.
                 self.sr &= !(v & 0x1F3);
+                self.update_irq(sys);
             }
             0x10 => {
                 if v & (1 << 31) != 0 {
@@ -177,26 +259,16 @@ impl Peripheral for Flash {
                     sys.p.f4.flash_pg.set(false);
                     return;
                 }
-                self.cr = v & 0x0301_037F;
+                self.cr = (v & 0x0301_037F) | (self.cr & if self.busy(now) { STRT } else { 0 });
+                self.update_irq(sys);
                 sys.p.f4.flash_pg.set(self.cr & 1 != 0);
-                if v & (1 << 16) != 0 {
-                    // STRT
+                if v & STRT != 0 {
                     if self.busy(now) {
                         sys.strict_unmodelled(BASE + offset, true);
-                    } else if self.cr & (1 << 2) != 0 {
-                        // Mass erase: not used by the purifier firmware.
-                        sys.strict_unmodelled(BASE + offset, true);
-                    } else if self.cr & (1 << 1) != 0 {
-                        let snb = (self.cr >> 3) & 0xF;
-                        match sector_range(snb) {
-                            Some((addr, len)) => {
-                                let psize = (self.cr >> 8) & 3;
-                                let cyc = erase_us(snb, psize) * sys.p.f4.clocks.borrow().current().hclk as u64 / 1_000_000;
-                                self.busy_until = now + cyc;
-                                sys.p.f4.flash_erase_req.borrow_mut().push((addr, len, now, now + cyc));
-                                sys.request_resched();
-                            }
-                            None => self.sr |= 1 << 7, // PGSERR
+                    } else {
+                        self.start_erase(sys);
+                        if self.busy_until == 0 {
+                            self.cr &= !STRT;
                         }
                     }
                 }
@@ -205,9 +277,19 @@ impl Peripheral for Flash {
                 if self.optlocked {
                     return;
                 }
-                if v & 2 != 0 {
-                    // OPTSTRT: programming option bytes.
-                    sys.strict_unmodelled(BASE + offset, true);
+                self.optcr = (v & 0x8FFF_FFEC) | (self.optcr & 0x7000_0012);
+                if v & 2 != 0 && !self.busy(now) {
+                    // OPTSTRT erases and programs the option sector. The
+                    // time is not in the datasheet: taken as a 16 KiB
+                    // sector erase.
+                    if (self.optcr ^ self.opt_programmed) & 0x8000_FF00 != 0 {
+                        // Read protection level or SPRMOD.
+                        sys.strict_unmodelled(BASE + offset, true);
+                    }
+                    self.start(sys, erase_us(0, (self.cr >> 8) & 3));
+                    self.opt_programmed = self.optcr;
+                    self.optcr |= 2;
+                    self.publish_options(sys);
                 }
                 self.optlocked = v & 1 != 0;
             }
@@ -223,9 +305,11 @@ impl Peripheral for Flash {
         // ACR, CR (locked) and SR back to reset values; an operation in
         // progress ends (what an interrupted erase leaves in the array is
         // `Mcu::torn_erase`).
-        let optcr = self.optcr | 1;
+        let opt = self.opt_programmed;
         *self = Flash::new();
-        self.optcr = optcr;
+        self.optcr = opt;
+        self.opt_programmed = opt;
+        self.update_irq(sys);
         sys.p.f4.flash_pg.set(false);
     }
 
@@ -233,7 +317,31 @@ impl Peripheral for Flash {
         self.finish(now, sys);
     }
 
-    fn flash_program(&mut self, sys: &System, size: u32) {
-        self.program_started(sys, size);
+    fn flash_store(&mut self, sys: &System, addr: u32, size: u32, v: u32, cells: &[std::cell::Cell<u8>]) {
+        let now = F4Hub::now(sys);
+        self.finish(now, sys);
+        let error = if self.cr & 1 == 0 {
+            // Not an unmodelled access, but always a firmware mistake.
+            sys.strict_unmodelled(addr, true);
+            PGSERR
+        } else if self.protected(sector_of(addr)) {
+            WRPERR
+        } else if 1 << ((self.cr >> 8) & 3) != size {
+            PGPERR
+        } else if addr % 16 + size > 16 {
+            PGAERR
+        } else {
+            0
+        };
+        if error != 0 {
+            return self.error(sys, error);
+        }
+        // Programming only turns ones into zeros.
+        for (k, c) in cells.iter().take(size as usize).enumerate() {
+            c.set(c.get() & (v >> (8 * k)) as u8);
+        }
+        let n = &sys.p.f4.flash_programmed;
+        n.set(n.get() + 1);
+        self.start(sys, PROGRAM_US);
     }
 }

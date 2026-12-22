@@ -43,7 +43,7 @@ impl Bus {
             return;
         }
         let plain_write = p.plain_word_write();
-        let slot = PeripheralSlot { start, end, tick, plain_write, peripheral: RefCell::new(p) };
+        let slot = PeripheralSlot { start, end, tick, plain_write, unclocked: Cell::new(false), unclocked_at: Cell::new(0), peripheral: RefCell::new(p) };
         self.slots.retain(|s| s.end <= start || s.start >= end);
         self.slots.push(slot);
         self.slots.sort_by_key(|s| s.start);

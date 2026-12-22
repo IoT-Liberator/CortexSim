@@ -10,9 +10,12 @@
 //! (backup domain); writes need PWR_CR.DBP and, for the protected ones,
 //! the WPR key sequence.
 //!
+//! When RTCCLK stops or changes, the seconds counted so far stay and the
+//! running second starts again.
+//!
 //! Not modelled (reported when used): smooth and coarse calibration,
 //! shift, time stamp, tamper, the reference clock input, the calibration
-//! output, daylight-saving bits; alarm sub-second matching is ignored.
+//! output, daylight-saving bits, alarm sub-second matching (MASKSS).
 
 use super::F4Hub;
 use crate::peripherals::Peripheral;
@@ -30,6 +33,7 @@ const ISR_ALRBF: u32 = 1 << 9;
 const ISR_WUTF: u32 = 1 << 10;
 
 const CR_WUCKSEL: u32 = 7;
+const CR_BYPSHAD: u32 = 1 << 5;
 const CR_ALRAE: u32 = 1 << 8;
 const CR_ALRBE: u32 = 1 << 9;
 const CR_WUTE: u32 = 1 << 10;
@@ -83,6 +87,8 @@ pub struct Rtc {
     wutr: u32,
     alrmar: u32,
     alrmbr: u32,
+    /// ALRMASSR, ALRMBSSR.
+    alrssr: [u32; 2],
     bkp: [u32; 20],
     tafcr: u32,
     /// WPR: 0 locked, 1 first key seen, 2 unlocked.
@@ -95,6 +101,14 @@ pub struct Rtc {
     /// Next wake-up timer expiry and next alarm checks.
     wut_next_ps: Option<u128>,
     last_second: u64,
+    /// RTCCLK the calendar has been counting with, and up to when.
+    hz_seen: u32,
+    synced_ps: u128,
+    /// TR and DR held until DR is read: TR by a read of SSR, DR by a read
+    /// of either.
+    held: (Option<u32>, Option<u32>),
+    /// Levels of the alarm and wake-up interrupt outputs (EXTI 17, 22).
+    lines: (bool, bool),
     /// `F4Hub::backup_resets` this state belongs to.
     backup_epoch: u32,
 }
@@ -113,6 +127,7 @@ impl Rtc {
             wutr: 0xFFFF,
             alrmar: 0,
             alrmbr: 0,
+            alrssr: [0; 2],
             bkp: [0; 20],
             tafcr: 0,
             key: 0,
@@ -122,6 +137,10 @@ impl Rtc {
             init_at_ps: None,
             wut_next_ps: None,
             last_second: 0,
+            hz_seen: 0,
+            synced_ps: 0,
+            held: (None, None),
+            lines: (false, false),
             backup_epoch: 0,
         }
     }
@@ -136,7 +155,10 @@ impl Rtc {
 
     /// One ck_spre period in ps (0: no clock).
     fn second_ps(&self, sys: &System) -> u128 {
-        let hz = Self::hz(sys) as u128;
+        self.second_ps_at(Self::hz(sys))
+    }
+    fn second_ps_at(&self, hz: u32) -> u128 {
+        let hz = hz as u128;
         if hz == 0 {
             return 0;
         }
@@ -189,7 +211,24 @@ impl Rtc {
             self.backup_epoch = epoch;
             self.epoch_ps = now;
         }
-        if let Some(t) = self.init_at_ps {
+        let hz = Self::hz(sys);
+        if hz != self.hz_seen {
+            // RCC synchronises the calendar right before a change, so
+            // everything up to `synced_ps` ran on the old clock.
+            let sp = self.second_ps_at(self.hz_seen);
+            if self.running && sp != 0 && self.synced_ps > self.epoch_ps {
+                self.epoch_s += ((self.synced_ps - self.epoch_ps) / sp) as u64;
+            }
+            self.epoch_ps = now;
+            self.hz_seen = hz;
+            let p = self.wut_period_ps(sys);
+            self.wut_next_ps = (self.cr & CR_WUTE != 0 && p != 0).then_some(now + p);
+            if self.isr & (ISR_INIT | ISR_INITF) == ISR_INIT {
+                self.init_at_ps = Some(now + 2 * Self::rtcclk_ps(sys));
+            }
+        }
+        self.synced_ps = now;
+        if let Some(t) = self.init_at_ps.filter(|_| hz != 0) {
             if now >= t {
                 self.isr |= ISR_INITF;
                 self.init_at_ps = None;
@@ -217,7 +256,7 @@ impl Rtc {
                 break;
             }
             self.isr |= ISR_WUTF;
-            sys.p.f4.exti_internal_edge(sys, 22);
+            self.update_irq(sys);
             let p = self.wut_period_ps(sys);
             self.wut_next_ps = if p == 0 { None } else { Some(t + p) };
         }
@@ -241,25 +280,21 @@ impl Rtc {
 
     fn check_alarms(&mut self, sys: &System, sec: u64) {
         let (tr, dr) = self.calendar_from(sec);
-        let mut hit = false;
         if self.cr & CR_ALRAE != 0 && Self::alarm_matches(self.alrmar, tr, dr) {
             self.isr |= ISR_ALRAF;
-            hit = true;
         }
         if self.cr & CR_ALRBE != 0 && Self::alarm_matches(self.alrmbr, tr, dr) {
             self.isr |= ISR_ALRBF;
-            hit = true;
         }
-        if hit {
-            sys.p.f4.exti_internal_edge(sys, 17);
-        }
+        self.update_irq(sys);
     }
 
     fn wut_period_ps(&self, sys: &System) -> u128 {
         let ticks = self.wutr as u128 + 1;
         match self.cr & CR_WUCKSEL {
             0..=3 => {
-                let div = 16u128 >> (3 - (self.cr & 3));
+                // WUCKSEL 000 RTCCLK/16, 001 /8, 010 /4, 011 /2.
+                let div = 16u128 >> (self.cr & 3);
                 Self::rtcclk_ps(sys) * div * ticks
             }
             4 | 5 => self.second_ps(sys) * ticks,
@@ -267,10 +302,30 @@ impl Rtc {
         }
     }
 
-    fn update_irq(&self, sys: &System) {
-        // The NVIC lines are driven through EXTI 17 and 22 (edges); the
-        // flags stay until software clears them.
-        let _ = (self.irq_wkup, self.irq_alarm, sys);
+    /// Drive the interrupt outputs: a flag with its enable, seen by the
+    /// NVIC as a rising edge on EXTI 17 (alarms) and 22 (wake-up).
+    fn update_irq(&mut self, sys: &System) {
+        let on = |flag: u32, ie: u32| self.isr & flag != 0 && self.cr & ie != 0;
+        let alarm = on(ISR_ALRAF, CR_ALRAIE) || on(ISR_ALRBF, CR_ALRBIE);
+        let wake = on(ISR_WUTF, CR_WUTIE);
+        let old = std::mem::replace(&mut self.lines, (alarm, wake));
+        if alarm && !old.0 {
+            sys.p.f4.exti_internal_edge(sys, 17);
+        }
+        if wake && !old.1 {
+            sys.p.f4.exti_internal_edge(sys, 22);
+        }
+    }
+
+    /// A read of SSR (`ssr`) or TR locks the higher-order shadow registers
+    /// until DR is read (RM0402 §22.3.6), unless BYPSHAD goes around them.
+    fn hold(&mut self, ssr: bool) {
+        if self.cr & CR_BYPSHAD == 0 && self.isr & ISR_INIT == 0 {
+            if ssr {
+                self.held.0.get_or_insert(self.tr);
+            }
+            self.held.1.get_or_insert(self.dr);
+        }
     }
 
     fn writable(&self, sys: &System) -> bool {
@@ -301,8 +356,11 @@ impl Peripheral for Rtc {
         let now = Self::now_ps(sys);
         self.advance(sys, now);
         match offset {
-            0x00 => self.tr,
-            0x04 => self.dr,
+            0x00 => {
+                self.hold(false);
+                self.held.0.unwrap_or(self.tr)
+            }
+            0x04 => std::mem::take(&mut self.held).1.unwrap_or(self.dr),
             0x08 => self.cr,
             0x0C => self.isr | if self.dr & 0x00FF_0000 != 0 { ISR_INITS } else { 0 },
             0x10 => self.prer,
@@ -312,6 +370,7 @@ impl Peripheral for Rtc {
             0x20 => self.alrmbr,
             0x24 => 0,
             0x28 => {
+                self.hold(true);
                 // SSR counts down from PREDIV_S within the second.
                 let sp = self.second_ps(sys);
                 let s = (self.prer & 0x7FFF) as u128;
@@ -321,7 +380,7 @@ impl Peripheral for Rtc {
                 }
             }
             0x40 => self.tafcr,
-            0x44 | 0x48 => 0,
+            0x44 | 0x48 => self.alrssr[(offset as usize - 0x44) / 4],
             0x50..=0x9C => self.bkp[((offset - 0x50) / 4) as usize],
             _ => {
                 sys.strict_unmodelled(self.base + offset, false);
@@ -339,7 +398,8 @@ impl Peripheral for Rtc {
         }
         if offset == 0x24 {
             self.key = match (self.key, v & 0xFF) {
-                (0, 0xCA) => 1,
+                // The first key starts the sequence in any state.
+                (_, 0xCA) => 1,
                 (1, 0x53) => 2,
                 _ => 0,
             };
@@ -349,7 +409,14 @@ impl Peripheral for Rtc {
             self.bkp[((offset - 0x50) / 4) as usize] = v;
             return;
         }
-        let protected = !matches!(offset, 0x0C) || v & ISR_INIT != self.isr & ISR_INIT;
+        if offset == 0x40 {
+            // Tamper and alternate function: not write-protected.
+            self.tafcr = v & 0x0007_FFFF;
+            if v & 0x0004_000F != 0 {
+                sys.strict_unmodelled(self.base + offset, true);
+            }
+            return;
+        }
         if offset == 0x0C {
             // Flags are rc_w0; INIT needs the key.
             let clear = !v & (ISR_ALRAF | ISR_ALRBF | ISR_WUTF | ISR_RSF | (1 << 11) | (1 << 12) | (1 << 13) | (1 << 14));
@@ -363,13 +430,14 @@ impl Peripheral for Rtc {
                     self.isr &= !(ISR_INIT | ISR_INITF);
                     self.init_at_ps = None;
                     self.isr &= !ISR_RSF;
+                    self.held = (None, None);
                     self.start(now);
                 }
             }
             self.update_irq(sys);
             return;
         }
-        if protected && !self.unlocked() {
+        if !self.unlocked() {
             return;
         }
         let init = self.isr & ISR_INITF != 0;
@@ -381,9 +449,8 @@ impl Peripheral for Rtc {
             0x08 => {
                 let was = self.cr;
                 self.cr = v & 0x00FF_FF7F;
-                if v & ((1 << 23) | (1 << 11) | (1 << 4) | (1 << 5) | (3 << 16) | (1 << 7)) != 0 {
-                    // Calibration output, time stamp, bypass shadow,
-                    // reference clock, daylight saving.
+                if v & ((1 << 23) | (1 << 11) | (1 << 4) | (3 << 16) | (1 << 7)) != 0 {
+                    // Calibration output, time stamp, reference clock, daylight saving.
                     sys.strict_unmodelled(self.base + offset, true);
                 }
                 if self.cr & CR_WUTE != 0 && was & CR_WUTE == 0 {
@@ -398,20 +465,23 @@ impl Peripheral for Rtc {
                 }
                 self.isr = if self.cr & CR_ALRAE == 0 { self.isr | ISR_ALRAWF } else { self.isr & !ISR_ALRAWF };
                 self.isr = if self.cr & CR_ALRBE == 0 { self.isr | ISR_ALRBWF } else { self.isr & !ISR_ALRBWF };
-                let _ = (CR_ALRAIE, CR_ALRBIE, CR_WUTIE);
+                self.update_irq(sys);
                 sys.request_resched();
             }
             0x14 if self.cr & CR_WUTE == 0 => self.wutr = v & 0xFFFF,
             0x1C if self.cr & CR_ALRAE == 0 => self.alrmar = v,
             0x20 if self.cr & CR_ALRBE == 0 => self.alrmbr = v,
             0x14 | 0x1C | 0x20 => {}
-            0x40 => {
-                self.tafcr = v;
-                if v & 0x0004_0007 != 0 {
-                    sys.strict_unmodelled(self.base + offset, true);
+            0x44 | 0x48 => {
+                let k = (offset as usize - 0x44) / 4;
+                if self.cr & (CR_ALRAE << k) == 0 {
+                    self.alrssr[k] = v & 0x0F00_7FFF;
+                    if v >> 24 != 0 {
+                        // Sub-second comparison.
+                        sys.strict_unmodelled(self.base + offset, true);
+                    }
                 }
             }
-            0x44 | 0x48 => {}
             _ => sys.strict_unmodelled(self.base + offset, true),
         }
     }
@@ -437,9 +507,18 @@ impl Peripheral for Rtc {
         self.advance(sys, ps);
     }
 
-    /// The RTC is in the backup domain: a system reset leaves it.
-    fn system_reset(&mut self, _sys: &System) {
-        self.key = 0;
+    /// The RTC is in the backup domain: a system reset leaves it, write
+    /// protection included, except ISR.INIT, INITF and RSF (RM0402
+    /// §22.3.7, §22.6.4).
+    fn system_reset(&mut self, sys: &System) {
+        let now = Self::now_ps(sys);
+        self.advance(sys, now);
+        if self.isr & ISR_INIT != 0 {
+            self.start(now);
+            self.init_at_ps = None;
+        }
+        self.held = (None, None);
+        self.isr &= !(ISR_INIT | ISR_INITF | ISR_RSF);
     }
 }
 

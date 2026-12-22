@@ -158,6 +158,8 @@ pub(crate) fn core_refuses(sys: &System, addr: u32, write: Option<u32>) -> bool 
         // SysTick on the external reference: its rate, and whether it
         // exists, is UNKNOWN (E5; 32 kHz is SIBLING only).
         0xE000_E010 => write.is_some_and(|v| v & 5 == 1),
+        // SLEEPDEEP: what the chip's low-power modes do is UNKNOWN (E6).
+        0xE000_ED10 => write.is_some_and(|v| v & 4 != 0),
         _ => false,
     };
     if refuse {

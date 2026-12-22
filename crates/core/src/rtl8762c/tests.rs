@@ -133,9 +133,10 @@ fn unknown_core_options_are_refused() {
     r(&m, 0xE004_2000);
     r(&m, 0xE000_E01C);
     w(&m, 0xE000_E010, 1); // SysTick on the external reference
+    w(&m, 0xE000_ED10, 4); // SLEEPDEEP
     m.mem.read32(0x2200_0000);
     m.mem.write32(0x2200_0000, 1);
-    assert_eq!(errors(&m), [0x4200_0000, 0x4200_0000, 0xE004_2000, 0xE000_E01C, 0xE000_E010, 0x2200_0000, 0x2200_0000]);
+    assert_eq!(errors(&m), [0x4200_0000, 0x4200_0000, 0xE004_2000, 0xE000_E01C, 0xE000_E010, 0xE000_ED10, 0x2200_0000, 0x2200_0000]);
     assert_eq!(r(&m, 0xE000_E010), 0);
     // What is known: three priority bits, the core, SysTick on its clock.
     w(&m, 0xE000_E400, 0xFFFF_FFFF);

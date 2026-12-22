@@ -327,8 +327,21 @@ impl Slot {
     }
 
     fn timer_write(&mut self, sys: &System, index: u8, channels: u8, advanced: bool, offset: u32, v: u32) {
-        // Complementary outputs (CHxNEN) and the break input.
-        let unmodelled = (offset == 0x20 && v & 0x0444 != 0) || (offset == 0x44 && v & (1 << 12) != 0);
+        // The reused F4 timer does more than was checked or wired up for
+        // this family (its trigger and DMA signals do not reach here):
+        // such settings are reported.
+        let unmodelled = match offset {
+            // Slave modes other than gating by another timer; ETI.
+            0x08 => (v & 7 != 0 && (v & 7 != 5 || v & 0x40 != 0)) || v & 0xFF00 != 0,
+            0x0C => v & 0x5F00 != 0,            // DMA requests
+            0x14 => v & 0xE0 != 0,              // commutation, trigger, break events
+            0x18 | 0x1C => v & 0x0303 != 0,     // input capture
+            0x20 => v & 0x0444 != 0,            // complementary outputs
+            0x30 => v != 0,                     // repetition
+            0x44 => v & (1 << 12) != 0,         // break
+            0x48 | 0x4C => true,                // DMA burst
+            _ => false,
+        };
         if unmodelled {
             sys.strict_unmodelled(self.base + offset, true);
         }

@@ -1,11 +1,13 @@
-//! I2C controller of the STM32F1/F2/F4 layout (RM0402 §18.6), master mode:
+//! I2C controller of the STM32F1/F2/F4 layout (RM0402 §24.6), master mode:
 //! START/repeated START, 7-bit addressing, transmit and receive with
 //! ACK/NACK, POS, BTF clock stretching, STOP, AF on NACK. Bus timing comes
 //! from CCR and the APB1 clock (9 SCL periods per byte). Targets attach
-//! through [`super::I2cDevice`]. Slave mode, 10-bit addressing, SMBus,
-//! PEC, DMA and multi-master arbitration are not modelled: enabling them
-//! is reported.
+//! through [`super::I2cDevice`]. DMA requests (DMAEN) with the automatic
+//! NACK of the last byte (LAST) are modelled. Slave mode, 10-bit addressing,
+//! SMBus, PEC and multi-master arbitration are not: enabling them is
+//! reported.
 
+use super::dma::Request;
 use super::{Domain, F4Hub};
 use crate::peripherals::Peripheral;
 use crate::system::System;
@@ -26,8 +28,8 @@ enum Op {
     Addr { byte: u8 },
     /// Data byte shifting out.
     Tx { byte: u8 },
-    /// Data byte shifting in; `nack` decided at its start when POS is set.
-    Rx { nack_latched: Option<bool> },
+    /// Data byte shifting in.
+    Rx,
     /// STOP condition in progress.
     Stop,
 }
@@ -49,6 +51,12 @@ pub struct I2c {
     busy: bool,
     tra: bool,
     dr: Option<u8>,
+    /// Receiver: a second byte waiting in the shift register (BTF).
+    shift: Option<u8>,
+    /// POS set: whether the byte coming in now is NACKed, as ACK stood when
+    /// the byte before it ended. The first byte of a read has none before
+    /// it and is acknowledged.
+    pos_nack: bool,
     /// Operation on the bus and the cycle it ends.
     op: Option<(Op, u64)>,
     /// Target addressed by the current transfer.
@@ -82,6 +90,8 @@ impl I2c {
             busy: false,
             tra: false,
             dr: None,
+            shift: None,
+            pos_nack: false,
             op: None,
             target: None,
             addr_sr1_read: false,
@@ -119,6 +129,11 @@ impl I2c {
         let er = self.cr2 & (1 << 8) != 0 && self.sr1 & 0xDF00 != 0;
         sys.p.f4.irq_level(sys, self.irq_ev, self.base, ev);
         sys.p.f4.irq_level(sys, self.irq_er, self.base + 1, er);
+        if let (Some(rx), Some(tx)) = (Request::i2c(self.index, false), Request::i2c(self.index, true)) {
+            let on = self.cr2 & (1 << 11) != 0;
+            sys.p.f4.dma_request(sys, rx, on && self.sr1 & RXNE != 0);
+            sys.p.f4.dma_request(sys, tx, on && self.tra && self.sr1 & TXE != 0 && self.sr1 & (SB | ADDR | AF) == 0);
+        }
     }
 
     fn dev(&self, sys: &System, f: impl FnOnce(&mut dyn super::I2cDevice) -> u32) -> Option<u32> {
@@ -142,9 +157,6 @@ impl I2c {
         }
         if self.cr1 & (1 << 9) != 0 && self.msl && self.sr1 & ADDR == 0 {
             // STOP after the current byte (none in flight here).
-            if !self.tra && self.sr1 & BTF != 0 {
-                // Receiver stretched with DR full: STOP is generated now.
-            }
             self.op = Some((Op::Stop, self.after(sys, now, 1)));
             return;
         }
@@ -157,13 +169,10 @@ impl I2c {
                 self.sr1 &= !BTF;
                 self.op = Some((Op::Tx { byte: b }, self.after(sys, now, 9)));
             }
-        } else if !self.rx_after_addr && self.sr1 & BTF == 0 && !(self.sr1 & RXNE != 0 && self.dr.is_some() && false) {
+        } else if !self.rx_after_addr && self.sr1 & BTF == 0 {
             // Receive the next byte unless the receiver is stretched (DR
             // and shift register both full) or a NACKed byte ended the read.
-            if self.sr1 & RXNE == 0 || self.dr.is_some() {
-                let nack = if self.cr1 & (1 << 11) != 0 { Some(self.cr1 & (1 << 10) == 0) } else { None };
-                self.op = Some((Op::Rx { nack_latched: nack }, self.after(sys, now, 9)));
-            }
+            self.op = Some((Op::Rx, self.after(sys, now, 9)));
         }
     }
 
@@ -178,10 +187,13 @@ impl I2c {
                 Op::Start => {
                     self.cr1 &= !(1 << 8);
                     self.sr1 |= SB;
-                    self.sr1 &= !(TXE | BTF | RXNE);
+                    self.sr1 &= !(TXE | BTF);
                     self.msl = true;
                     self.busy = true;
-                    self.dr = None;
+                    // A received byte nobody read yet stays in DR.
+                    if self.sr1 & RXNE == 0 {
+                        self.dr = None;
+                    }
                 }
                 Op::Addr { byte } => {
                     let read = byte & 1 != 0;
@@ -195,6 +207,7 @@ impl I2c {
                         self.sr1 |= ADDR;
                         self.tra = !read;
                         self.rx_after_addr = read;
+                        self.pos_nack = false;
                     } else {
                         self.sr1 |= AF;
                         self.target = None;
@@ -208,14 +221,22 @@ impl I2c {
                         self.sr1 |= BTF;
                     }
                 }
-                Op::Rx { nack_latched } => {
+                Op::Rx => {
                     let b = self.dev(sys, |d| d.read(sys) as u32).unwrap_or(0xFF) as u8;
-                    let nack = nack_latched.unwrap_or(self.cr1 & (1 << 10) == 0);
+                    // LAST: the byte after the DMA's next-to-last item is
+                    // NACKed by hardware (RM0402 §24.3.7).
+                    let last = self.cr2 & (3 << 11) == 3 << 11
+                        && Request::i2c(self.index, false).is_some_and(|r| sys.p.f4.sig.dma_ending.get() & (1 << r as u8) != 0);
+                    // ACK governs the byte in the shift register, or with
+                    // POS the one after it (RM0402 §24.6.1).
+                    let no_ack = self.cr1 & (1 << 10) == 0;
+                    let nack = last || if self.cr1 & (1 << 11) != 0 { self.pos_nack } else { no_ack };
+                    self.pos_nack = no_ack;
                     if self.sr1 & RXNE != 0 {
                         // DR still full: the byte waits in the shift
                         // register and the clock is stretched (BTF).
                         self.sr1 |= BTF;
-                        self.dr = Some(b);
+                        self.shift = Some(b);
                     } else {
                         self.dr = Some(b);
                         self.sr1 |= RXNE;
@@ -276,20 +297,20 @@ impl Peripheral for I2c {
             0x10 => {
                 // Reading DR clears RXNE; a byte waiting in the shift
                 // register (BTF) moves into DR.
-                let v = self.dr.take().unwrap_or(0) as u32;
-                if self.sr1 & BTF != 0 && !self.tra {
-                    self.sr1 &= !BTF;
-                    // The stretched byte becomes readable.
-                    self.dr = Some(self.dr.unwrap_or(v as u8));
-                    self.sr1 |= RXNE;
-                    let _ = v;
-                    // Return the older byte: modelled as DR holding the
-                    // first byte and the shift register the second.
+                if self.sr1 & RXNE == 0 {
+                    // Nothing received: DR holds no defined value.
+                    0
                 } else {
-                    self.sr1 &= !RXNE;
+                    let v = self.dr.take().unwrap_or(0) as u32;
+                    if let Some(b) = self.shift.take() {
+                        self.dr = Some(b);
+                        self.sr1 &= !BTF;
+                    } else {
+                        self.sr1 &= !RXNE;
+                    }
+                    self.kick(sys, now);
+                    v
                 }
-                self.kick(sys, now);
-                v
             }
             0x14 => {
                 if self.sr1 & ADDR != 0 {
@@ -354,14 +375,11 @@ impl Peripheral for I2c {
                     self.busy = false;
                     self.tra = false;
                     self.dr = None;
+                    self.shift = None;
                 }
                 if v & (1 << 9) != 0 && self.tra && self.sr1 & BTF != 0 {
                     // STOP after the last byte transmitted.
                     self.sr1 &= !BTF;
-                }
-                if v & (1 << 9) != 0 && !self.tra && self.sr1 & BTF != 0 {
-                    // Receiver stretched: STOP is generated after the
-                    // shifted byte, which already arrived.
                 }
                 if v & ((1 << 8) | (1 << 9)) != 0 {
                     sys.request_resched();
@@ -370,14 +388,18 @@ impl Peripheral for I2c {
             }
             0x04 => {
                 self.cr2 = v & 0x1F3F;
-                if v & (1 << 11) != 0 {
-                    sys.strict_unmodelled(self.base + offset, true);
-                }
             }
-            0x08 => self.oar1 = v & 0x83FF,
+            0x08 => self.oar1 = v & 0xC3FF,
             0x0C => self.oar2 = v & 0xFF,
             0x10 => {
                 let b = (v & 0xFF) as u8;
+                // A write to DR clears RXNE and BTF too: a byte received
+                // but never read is gone.
+                if self.sr1 & RXNE != 0 {
+                    self.sr1 &= !(RXNE | BTF);
+                    self.dr = None;
+                    self.shift = None;
+                }
                 if self.sr1 & SB != 0 {
                     // Address phase.
                     self.sr1 &= !SB;
@@ -415,6 +437,10 @@ impl Peripheral for I2c {
 
     fn service(&mut self, sys: &System, now: u64) {
         self.advance(sys, now);
+    }
+
+    fn shift_time(&mut self, cycles: u64) {
+        self.op = self.op.map(|(o, t)| (o, t + cycles));
     }
 
     fn reset_model(&mut self, sys: &System) {

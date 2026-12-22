@@ -1,6 +1,6 @@
-//! USART of the STM32F1/F2/F4 layout (RM0402 §24.6): SR, DR, BRR, CR1-3,
-//! GTPR. Asynchronous 8N1/9-bit framing with byte times from BRR and the
-//! APB clock; TX through TDR and the shift register (TXE/TC), RX from the
+//! USART of the STM32F1/F2/F4 layout (RM0402 §25.6): SR, DR, BRR, CR1-3,
+//! GTPR. Asynchronous framing with 8 or 9 bits, 1 to 2 stop bits and
+//! parity, byte times from BRR and the APB clock; TX through TDR and the shift register (TXE/TC), RX from the
 //! host queue paced at the frame time (RXNE, ORE, IDLE). DMA requests:
 //! RX while RXNE with DMAR, TX while TXE with DMAT. Synchronous, LIN,
 //! smartcard, IrDA and hardware flow control are not modelled: enabling
@@ -122,8 +122,7 @@ impl Usart {
             let mut progressed = false;
             if let Some((b, end)) = self.shifting {
                 if now >= end {
-                    sys.p.f4.uart_tx.borrow_mut()[self.index as usize].push(UartByte { cycle: end, byte: b as u8 });
-                    if self.cr2 & 0 == 0 {}
+                    sys.p.f4.uart_tx.borrow_mut()[self.index as usize].push(UartByte { cycle: end, byte: self.payload(b) });
                     self.shifting = None;
                     if let Some(next) = self.tdr.take() {
                         let fc = self.frame_cycles(sys, end);
@@ -144,7 +143,7 @@ impl Usart {
                     } else if self.sr & SR_RXNE != 0 {
                         self.sr |= SR_ORE;
                     } else {
-                        self.rdr = b as u16;
+                        self.rdr = self.with_parity(b as u16);
                         self.sr |= SR_RXNE;
                     }
                     self.idle_at = Some(end + self.frame_cycles(sys, end));
@@ -165,6 +164,23 @@ impl Usart {
                 break;
             }
         }
+    }
+
+    /// The parity bit replaces the most significant data bit (RM0402
+    /// §25.4.6): what DR reads for a received `b`, and what goes out.
+    fn with_parity(&self, b: u16) -> u16 {
+        if self.cr1 & (1 << 10) == 0 {
+            return b;
+        }
+        let msb = if self.cr1 & (1 << 12) != 0 { 8 } else { 7 };
+        let data = b & ((1 << msb) - 1);
+        let odd = u32::from(self.cr1 & (1 << 9) != 0);
+        data | (((data.count_ones() + odd) & 1) as u16) << msb
+    }
+    /// The data bits of a frame, without parity.
+    fn payload(&self, w: u16) -> u8 {
+        let seven = self.cr1 & (1 << 10) != 0 && self.cr1 & (1 << 12) == 0;
+        w as u8 & if seven { 0x7F } else { 0xFF }
     }
 
     /// Start receiving the next queued byte at `at` (if any and enabled).
@@ -217,7 +233,7 @@ impl Peripheral for Usart {
                 let v = self.rdr as u32;
                 self.sr &= !SR_RXNE;
                 if let Some(b) = self.fifo.pop_front() {
-                    self.rdr = b as u16;
+                    self.rdr = self.with_parity(b as u16);
                     self.sr |= SR_RXNE;
                 }
                 if self.sr_read {
@@ -248,7 +264,11 @@ impl Peripheral for Usart {
                 self.sr &= v | !(SR_RXNE | SR_TC | (1 << 8) | (1 << 9));
             }
             0x04 => {
-                let b = (v & 0x1FF) as u16;
+                let b = self.with_parity((v & if self.cr1 & (1 << 12) != 0 { 0x1FF } else { 0xFF }) as u16);
+                if b & 0x100 != 0 && self.cr1 & (1 << 10) == 0 {
+                    // The line log carries bytes: a ninth data bit is lost.
+                    sys.strict_unmodelled(self.base + offset, true);
+                }
                 if self.sr_read {
                     self.sr &= !SR_TC;
                 }
@@ -258,7 +278,7 @@ impl Peripheral for Usart {
                     sys.strict_unmodelled(self.base + offset, true);
                 } else if sys.p.f4.uart_instant_tx.get() & (1 << self.index) != 0 {
                     // Zero-time transmitter: the byte is on the wire now.
-                    sys.p.f4.uart_tx.borrow_mut()[self.index as usize].push(UartByte { cycle: now, byte: b as u8 });
+                    sys.p.f4.uart_tx.borrow_mut()[self.index as usize].push(UartByte { cycle: now, byte: self.payload(b) });
                     self.sr |= SR_TXE | SR_TC;
                 } else if self.shifting.is_none() {
                     let fc = self.frame_cycles(sys, now);
@@ -282,13 +302,13 @@ impl Peripheral for Usart {
             0x0C => {
                 let was = self.cr1;
                 self.cr1 = v & 0xBFFF;
-                if self.cr1 & (1 << 10) != 0 || self.cr1 & 3 != 0 {
-                    // Parity, receiver wake-up, send break.
+                if self.cr1 & 3 != 0 {
+                    // Receiver wake-up, send break.
                     sys.strict_unmodelled(self.base + offset, true);
                 }
                 if was & (1 << 13) != 0 && v & (1 << 13) == 0 {
                     // UE cleared: prescalers and outputs stop, ongoing
-                    // transfers are abandoned (RM0402 §24.6.4).
+                    // transfers are abandoned (RM0402 §25.6.4).
                     self.shifting = None;
                     self.tdr = None;
                     self.receiving = None;
@@ -304,7 +324,7 @@ impl Peripheral for Usart {
                 sys.request_resched();
             }
             0x10 => {
-                self.cr2 = v & 0x7F7F;
+                self.cr2 = v & 0x7F6F;
                 if v & ((1 << 14) | (1 << 11)) != 0 {
                     // LIN mode, synchronous clock output.
                     sys.strict_unmodelled(self.base + offset, true);
@@ -312,7 +332,7 @@ impl Peripheral for Usart {
             }
             0x14 => {
                 self.cr3 = v & 0x0FFF;
-                if v & 0x0F3E != 0 {
+                if v & 0x073E != 0 {
                     // Flow control, IrDA, smartcard, half duplex.
                     sys.strict_unmodelled(self.base + offset, true);
                 }
@@ -344,6 +364,12 @@ impl Peripheral for Usart {
         self.update_irq(sys);
     }
 
+    fn shift_time(&mut self, cycles: u64) {
+        self.shifting = self.shifting.map(|(b, t)| (b, t + cycles));
+        self.receiving = self.receiving.map(|(b, t)| (b, t + cycles));
+        self.idle_at = self.idle_at.map(|t| t + cycles);
+    }
+
     /// A frame is being received.
     fn is_enabled(&self) -> bool {
         self.receiving.is_some()
@@ -357,6 +383,6 @@ impl Peripheral for Usart {
 
     fn reset_model(&mut self, sys: &System) {
         *self = Usart::new(self.index, self.base, self.irq);
-        sys.p.f4.irq_level(sys, self.irq, self.base, false);
+        self.update_irq(sys);
     }
 }

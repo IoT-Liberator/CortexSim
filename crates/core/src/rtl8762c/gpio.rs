@@ -160,6 +160,9 @@ impl Peripheral for Gpio {
         }
     }
 
+    fn schedules(&self) -> bool {
+        false
+    }
     fn reset_model(&mut self, sys: &System) {
         sys.p.f4.rtl.change(sys, |g| *g = State { ext_level: g.ext_level, ext_mask: g.ext_mask, ..State::default() });
     }
