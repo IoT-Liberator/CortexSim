@@ -112,10 +112,12 @@ pub struct Product {
     /// Contacts: high while open.
     pub guard: Pin,
     pub lid: Option<Pin>,
-    /// Keys in the order of their IDs, on the 3C the power key first: (pin, level while pressed).
+    /// Keys in the order of their IDs, on the 3C and 4 Lite the power key
+    /// first: (pin, level while pressed).
     pub keys: &'static [(Pin, bool)],
     /// Particle sensor control: low on the simulator firmware, raised by
-    /// the stock one; its effect on the sensor is not known.
+    /// the stock one; its effect on the sensor is not known (`NONE`: no such
+    /// line found).
     pub particle_control: Pin,
     pub buzzer: Pin,
     pub indicators: &'static [Pin],
@@ -351,7 +353,40 @@ pub static MB4A: Product = Product {
     held: &[],
 };
 
-pub static PRODUCTS: [&Product; 7] = [&MEB1, &MB4, &MB4A, &MB5, &MB5A, &VB4, &ZA1];
+/// The 4 Lite.
+pub static RMB1: Product = Product {
+    id: "rmb1",
+    name: "Air Purifier 4 Lite",
+    chip: &STM32F030C8,
+    load: 0x0800_2000,
+    vectors: 0x0800_2000,
+    transfer: Transfer::Padded(56_316),
+    hse_hz: 0,
+    miio: 2,
+    particles: 1,
+    gestures: None,
+    storage: 1,
+    climate_bus: 2,
+    climate: Some(Climate::Sht4x),
+    gas: false,
+    touch: None,
+    panel: Panel::Digits(Wires::Three { strobe: (B, 10), clock: (B, 7), data: (B, 11) }),
+    reader_reset: NONE,
+    fan_clock: (A, 4),
+    fan_fg: (A, 6),
+    fan_brake: NONE,
+    guard: (B, 4),
+    lid: None,
+    keys: &[((B, 14), false), ((B, 15), false)],
+    particle_control: NONE,
+    buzzer: (B, 1),
+    indicators: &[],
+    eeprom_marker: None,
+    // Low at power-on starts the factory test.
+    held: &[((A, 11), true)],
+};
+
+pub static PRODUCTS: [&Product; 8] = [&MEB1, &MB4, &MB4A, &MB5, &MB5A, &RMB1, &VB4, &ZA1];
 
 /// CRC-32 with the reflected polynomial 0xEDB88320, initial value 0 and no
 /// final inversion.

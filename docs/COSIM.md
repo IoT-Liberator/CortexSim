@@ -118,7 +118,7 @@ the 3H: `door_open`, `button`, `touch`, `fan_stalled` (0 or 1), `pm1`, `pm25`,
 The boards of the other purifiers ([BOARDS.md](BOARDS.md)) have
 `door_open` and the sensor values too (no climate on the 3C), with `pm_index` and `pm_flag` for the
 fourth and the last word of the frame; the 4 and 4 Pro `lid_open`; `key_0` to
-`key_2` (`key_1` on the Smartmi and 3C), or the bits of `touch_keys` on the Elite.
+`key_2` (`key_1` on the Smartmi, 3C and 4 Lite), or the bits of `touch_keys` on the Elite.
 Their particle sensor sends a frame every second: set `pm_period_ms` to 0 when
 the harness feeds that USART itself.
 `get` returns the fan's clock, speed and brake, the display's state, the LEDs

@@ -1,7 +1,7 @@
 //! The stock controller images of the other purifiers on their boards. The
 //! images are private and never vendored: `PEMU_MEB1_STOCK`,
 //! `PEMU_MB4_STOCK`, `PEMU_MB4A_STOCK`, `PEMU_MB5_STOCK`,
-//! `PEMU_MB5A_STOCK`, `PEMU_VB4_STOCK` and
+//! `PEMU_MB5A_STOCK`, `PEMU_RMB1_STOCK`, `PEMU_VB4_STOCK` and
 //! `PEMU_ZA1_STOCK` name transfer files as the vendor ships them; without
 //! them the tests are skipped.
 //!
@@ -43,9 +43,12 @@ fn harmless(b: &ProductBoard, addr: u32, write: bool) -> bool {
             // CR2 and SMCR of TIM14: the set-up common to all timers clears
             // their master mode bits. TIM14 has neither register.
             0x4000_2004 | 0x4000_2008 => true,
-            // OAR1 of I2C2: answers to its own address, which is 0
+            // OAR1 of I2C1 and I2C2: answers to its own address, which is 0
             // here. No other controller is on the bus to ask for it.
-            0x4000_5808 => write,
+            0x4000_5408 | 0x4000_5808 => write,
+            // AFRL of port F, which has none: PF6 and PF7 have one
+            // alternate function.
+            0x4800_1420 => true,
             _ => false,
         };
     }
@@ -124,6 +127,10 @@ fn three_c_image_runs() {
 #[test]
 fn later_three_c_image_runs() {
     stock("mb4a");
+}
+#[test]
+fn four_lite_image_runs() {
+    stock("rmb1");
 }
 #[test]
 fn four_image_runs() {

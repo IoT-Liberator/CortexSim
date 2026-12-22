@@ -5,7 +5,7 @@
 use crate::board::{AfterReset, Board, Options, SLOT_VTOR};
 use crate::devices::Ee24;
 use crate::elf::Elf;
-use crate::product::{Display, Product, ProductBoard, ProductOptions, MB4, MB4A, MB5, MB5A, MEB1, VB4, ZA1};
+use crate::product::{Display, Product, ProductBoard, ProductOptions, MB4, MB4A, MB5, MB5A, MEB1, RMB1, VB4, ZA1};
 use cortexsim_core::chip::Family;
 use cortexsim_core::mcu::{Mcu, Stop};
 use std::cell::RefCell;
@@ -70,6 +70,7 @@ pub const BOARDS: &[BoardEntry] = &[
     BoardEntry { name: "mb4a", about: "Air Purifier 3C, the later board, STM32F030C8", app_vectors: MB4A.vectors, open: |s| open_product(&MB4A, s) },
     BoardEntry { name: "mb5", about: "Air Purifier 4, GD32F303RC", app_vectors: MB5.vectors, open: |s| open_product(&MB5, s) },
     BoardEntry { name: "mb5a", about: "Air Purifier 4, the board with an STM32F412", app_vectors: MB5A.vectors, open: |s| open_product(&MB5A, s) },
+    BoardEntry { name: "rmb1", about: "Air Purifier 4 Lite, STM32F030C8", app_vectors: RMB1.vectors, open: |s| open_product(&RMB1, s) },
     BoardEntry { name: "vb4", about: "Air Purifier 4 Pro, GD32F303RC", app_vectors: VB4.vectors, open: |s| open_product(&VB4, s) },
     BoardEntry { name: "za1", about: "Smartmi Air Purifier, GD32F303RE (assumed)", app_vectors: ZA1.vectors, open: |s| open_product(&ZA1, s) },
 ];
@@ -358,7 +359,7 @@ mod tests {
             assert_eq!(b.run_until_ns(3_000_000), Stop::Reached, "{}", e.name);
             assert_eq!(b.resets().iter().map(|r| r.1).collect::<Vec<_>>(), ["power", "NRST"]);
         }
-        assert_eq!(links, [("3h", 1), ("meb1", 1), ("mb4", 1), ("mb4a", 1), ("mb5", 1), ("mb5a", 1), ("vb4", 4), ("za1", 2)]);
+        assert_eq!(links, [("3h", 1), ("meb1", 1), ("mb4", 1), ("mb4a", 1), ("mb5", 1), ("mb5a", 1), ("rmb1", 2), ("vb4", 4), ("za1", 2)]);
     }
 
     #[test]

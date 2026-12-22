@@ -12,7 +12,7 @@ RobotSim's core (MIT, see NOTICE).
 | STM32F103 | M3 | Roborock S50 (RobotSim) | [differences from RobotSim's own core](docs/ROBOTSIM_MIGRATION.md#what-is-different-on-the-f103) |
 | STM32F412RE | M4F | Air Purifier 3H, Elite | [STM32F412](docs/chips/STM32F412.md) |
 | GD32F303RC, GD32F303RE | M4F | Air Purifier 4, 4 Pro (RC), Smartmi (RE) | [GD32F303RC](docs/chips/GD32F303RC.md) |
-| STM32F030C8 | M0 | Air Purifier 3C | [STM32F030C8](docs/chips/STM32F030C8.md) |
+| STM32F030C8 | M0 | Air Purifier 3C, 4 Lite | [STM32F030C8](docs/chips/STM32F030C8.md) |
 | RTL8762CMF | M4F | SwitchBot robots (Bluetooth) | [RTL8762C](docs/chips/RTL8762C.md), [in a board simulator](docs/chips/RTL8762C_INTEGRATION.md) |
 
 **No chip model was checked on silicon.** The models follow documents, and
@@ -24,7 +24,7 @@ the tests compare them with those documents.
 |---|---|---|---|
 | Air Purifier 3H (AC-M6-B01) | STM32F412RE | every Renode suite of the firmware, and more | [comparison](docs/RENODE_COMPARISON.md) |
 | Air Purifier Elite (`meb1`) | STM32F412RE | `products.robot`, 3 scenarios, and one more | [boards](docs/BOARDS.md) |
-| Air Purifier 3C (`mb4`, `mb4a`) | STM32F030C8, inferred | none; their stock images run, see the document | [boards](docs/BOARDS.md) |
+| Air Purifier 3C (`mb4`, `mb4a`), 4 Lite (`rmb1`) | STM32F030C8, inferred | none; their stock images run, see the document | [boards](docs/BOARDS.md) |
 | Air Purifier 4 (`mb5`) | GD32F303RC | the same | [boards](docs/BOARDS.md) |
 | Air Purifier 4 (`mb5a`) | STM32F412RE, inferred | none; its stock image runs, see the document | [boards](docs/BOARDS.md) |
 | Air Purifier 4 Pro (`vb4`) | GD32F303RC | the same | [boards](docs/BOARDS.md) |
