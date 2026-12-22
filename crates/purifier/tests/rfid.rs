@@ -108,7 +108,10 @@ fn a_used_filter_s_tag_seeds_the_account() {
     with_tag(&mut s, Password::Any, 1_800_000);
     s.establish();
     wait_log(&mut s, "use=Some(1800000)", 4000);
-    s.host_run(1500);
+    // The account takes the tag's use on its next tick after the EEPROM is
+    // read, whichever of the two came first.
+    wait_log(&mut s, "filter: tag use 1800000 s taken", 4000);
+    s.host_run(300);
     let hours: u32 = s.host_get(4, 5).parse().unwrap();
     let life: u32 = s.host_get(4, 3).parse().unwrap();
     eprintln!("tag 1.8e6 weighted s: 4:5 = {hours} h, 4:3 = {life} %");
@@ -123,7 +126,8 @@ fn a_tag_behind_the_eeprom_does_not_count_and_is_overwritten() {
     with_tag(&mut s, Password::Any, 360_000);
     s.establish();
     wait_log(&mut s, "use=Some(360000)", 4000);
-    s.host_run(1500);
+    wait_log(&mut s, "filter: tag use 360000 s is behind the EEPROM", 4000);
+    s.host_run(300);
     assert_eq!(s.host_get(4, 5), "1000", "the lower tag replaced the EEPROM use");
     // The next read (door closed) writes the account's use back.
     s.b.set_door(true);
