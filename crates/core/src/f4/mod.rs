@@ -344,6 +344,14 @@ pub struct F4Hub {
     /// Bit n: USARTn transmits in zero time (a simulator-only log
     /// channel, as Renode's UARTs behave); otherwise at the BRR rate.
     pub uart_instant_tx: std::cell::Cell<u8>,
+    /// USARTs (bit per index) whose receiver keeps every received byte
+    /// in an unbounded FIFO instead of setting ORE (RXNE stays up while
+    /// it holds bytes), and whose bytes arrive at the other end's line
+    /// rate (115200 8N1) whatever BRR says. Not the part's behaviour:
+    /// Renode 1.16.1's UART works this way, and the firmware repository's
+    /// update stand-ins rely on it (they poll RXNE once per 1 ms tick and
+    /// keep the reset clock, so their BRR gives 32.9 kBd, not 115200).
+    pub uart_rx_fifo: std::cell::Cell<u8>,
     /// RTCCLK in Hz as RCC selects it (0: no clock or RTCEN clear).
     pub rtc_hz: std::cell::Cell<u32>,
     /// LSE crystal on the board (Hz; 0: none, LSERDY never sets).
@@ -418,6 +426,7 @@ impl F4Hub {
             uart_tx: RefCell::new(Default::default()),
             uart_rx: RefCell::new(Default::default()),
             uart_instant_tx: std::cell::Cell::new(0),
+            uart_rx_fifo: std::cell::Cell::new(0),
             reset_flags: std::cell::Cell::new(0),
             rtc_hz: std::cell::Cell::new(0),
             lse_hz: std::cell::Cell::new(0),

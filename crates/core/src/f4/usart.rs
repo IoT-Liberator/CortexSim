@@ -40,6 +40,8 @@ pub struct Usart {
     idle_at: Option<u64>,
     /// SR was read since the last flag change (two-step clear sequences).
     sr_read: bool,
+    /// Bytes behind RDR in the FIFO mode (`F4Hub::uart_rx_fifo`).
+    fifo: std::collections::VecDeque<u8>,
 }
 
 impl Usart {
@@ -62,6 +64,7 @@ impl Usart {
             receiving: None,
             idle_at: None,
             sr_read: false,
+            fifo: std::collections::VecDeque::new(),
         }
     }
 
@@ -136,7 +139,9 @@ impl Usart {
             if let Some((b, end)) = self.receiving {
                 if now >= end {
                     self.receiving = None;
-                    if self.sr & SR_RXNE != 0 {
+                    if self.sr & SR_RXNE != 0 && sys.p.f4.uart_rx_fifo.get() & (1 << self.index) != 0 {
+                        self.fifo.push_back(b);
+                    } else if self.sr & SR_RXNE != 0 {
                         self.sr |= SR_ORE;
                     } else {
                         self.rdr = b as u16;
@@ -169,7 +174,13 @@ impl Usart {
         }
         let b = sys.p.f4.uart_rx.borrow_mut()[self.index as usize].pop_front();
         if let Some(b) = b {
-            let fc = self.frame_cycles(sys, at);
+            let fc = if sys.p.f4.uart_rx_fifo.get() & (1 << self.index) != 0 {
+                // The other end's line rate, 115200 8N1, whatever BRR says.
+                let ps = sys.p.f4.ps(at) + 10 * 1_000_000_000_000 / 115_200;
+                (sys.p.f4.clocks.borrow().cycle_at_ps(ps as u128).max(at + 1)) - at
+            } else {
+                self.frame_cycles(sys, at)
+            };
             self.receiving = Some((b, at + fc));
             self.idle_at = None;
         }
@@ -205,6 +216,10 @@ impl Peripheral for Usart {
             0x04 => {
                 let v = self.rdr as u32;
                 self.sr &= !SR_RXNE;
+                if let Some(b) = self.fifo.pop_front() {
+                    self.rdr = b as u16;
+                    self.sr |= SR_RXNE;
+                }
                 if self.sr_read {
                     self.sr &= !(SR_ORE | SR_IDLE | SR_NF | SR_FE | SR_PE);
                 }

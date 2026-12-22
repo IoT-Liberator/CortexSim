@@ -179,9 +179,21 @@ impl Table {
             "i64" => int(0, Some(r.u64()? as i64 as i128)),
             "bool" => (r.u8()? != 0).to_string(),
             "f32" => f32::from_bits(r.u32()?).to_string(),
-            "str" | "__internal_Display" => {
+            "str" => {
                 let n = r.u32()? as usize;
                 String::from_utf8_lossy(r.take(n)?).into_owned()
+            }
+            "__internal_Display" => {
+                // Display2Format: the formatted text, then 0xFF (no length;
+                // defmt export::display).
+                let mut t = vec![];
+                loop {
+                    match r.u8()? {
+                        0xFF => break,
+                        c => t.push(c),
+                    }
+                }
+                String::from_utf8_lossy(&t).into_owned()
             }
             "[u8]" => {
                 let n = r.u32()? as usize;
@@ -361,5 +373,19 @@ mod tests {
         entries_slice(&t);
         let f = [4, 0, 3, 0, 1, 2, 0, 9, 0];
         assert_eq!(t.decode_frame(&f), "WARN opt Some(9)");
+    }
+
+    #[test]
+    fn display2format_is_text_ended_by_0xff() {
+        // defmt::error!("fault: panic {}", Display2Format(info)): the
+        // argument's own format, then the text and 0xFF, no length.
+        let mut entries = HashMap::new();
+        entries.insert(1, ("defmt_error".into(), "fault: panic {}".into()));
+        entries.insert(2, ("defmt_prim".into(), "{=__internal_Display}".into()));
+        let t = Table { entries, timestamp: None };
+        let mut f = vec![1, 0, 2, 0];
+        f.extend_from_slice(b"injected");
+        f.push(0xFF);
+        assert_eq!(t.decode_frame(&f), "ERROR fault: panic injected");
     }
 }

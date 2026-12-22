@@ -439,6 +439,38 @@ mod tests {
         assert_eq!(m.sys.strict_errors(), 0);
     }
 
+    /// Three bytes arrive while nobody reads DR: the part keeps the first
+    /// and sets ORE; the FIFO mode (Renode's UART) keeps all three, and
+    /// paces them at 115200 Bd although BRR says 32.9 kBd.
+    #[test]
+    fn usart_receive_overruns_unless_the_fifo_mode_is_on() {
+        for fifo in [false, true] {
+            let mut m = spinning();
+            w(&m, 0x4002_3844, 1 << 4);
+            let u = 0x4001_1000;
+            m.sys.p.f4.uart_rx_fifo.set(if fifo { 1 << 1 } else { 0 });
+            w(&m, u + 0x08, 0x1E6);
+            w(&m, u + 0x0C, (1 << 13) | (1 << 2));
+            m.sys.p.f4.uart_rx.borrow_mut()[1].extend([0x31u8, 0x32, 0x33]);
+            m.sys.p.rx_byte(&m.sys, u, 0);
+            // Three frames at 115200 Bd take 4.2k cycles at 16 MHz; at
+            // 32.9 kBd one takes 4.9k.
+            run_for(&mut m, 5_000);
+            let sr = r(&m, u);
+            if fifo {
+                assert_eq!(sr & (1 << 3), 0, "no ORE");
+                let got: Vec<u32> = (0..3).map(|_| r(&m, u + 0x04)).collect();
+                assert_eq!(got, [0x31, 0x32, 0x33]);
+                assert_eq!(r(&m, u) & (1 << 5), 0, "RXNE clear once empty");
+            } else {
+                assert_eq!(sr & (1 << 3 | 1 << 5), 1 << 5, "one byte in at the BRR rate, no ORE yet");
+                run_for(&mut m, 12_000);
+                assert_ne!(r(&m, u) & (1 << 3), 0, "ORE");
+                assert_eq!(r(&m, u + 0x04), 0x31, "the first byte kept");
+            }
+        }
+    }
+
     #[test]
     fn dma_memory_to_memory_copies_at_once_and_stops() {
         let mut m = spinning();

@@ -5,8 +5,12 @@ Renode 1.16.1 (`sim/renode/tests/*.robot`). Each suite listed here has a
 Rust port in `crates/purifier/tests/`, step for step, against the same
 firmware image. The images are not vendored: the tests read them from the
 environment (`PEMU_APP3H_SIM_ELF`, `PEMU_APP3H_ELF`,
-`PEMU_APP3H_BRAKE_ELF`, `PEMU_APP3H_PARAMS_UNKNOWN_ELF`) and are skipped
-when unset.
+`PEMU_APP3H_BRAKE_ELF`, `PEMU_APP3H_PARAMS_UNKNOWN_ELF`, and the builds
+the firmware's `cargo xtask sim` makes for two suites:
+`PEMU_APP3H_FAULT_ELF` = features `sim,sim-fault-inject`,
+`PEMU_APP3H_BRAKE_FAULT_ELF` = `sim,sim-fault-inject,fan-brake`,
+`PEMU_APP3H_CURVE_ELF` = `sim,sim-curve-forced`) and are skipped when
+unset. Test names are the Robot scenario names in snake case.
 
 Where the two emulators disagree, the table says which one the hardware
 evidence in the firmware repository supports, or that there is none.
@@ -28,6 +32,36 @@ evidence in the firmware repository supports, or that there is none.
 | nv.robot (extension) | tests/nv.rs | +1 new (tag fitted) | 1 |
 | (none; stock image) | tests/stock_v17.rs | 3 new | 3 |
 | (none; Renode erases at once) | tests/flash.rs | 3 new | 3 |
+| smoke.robot | tests/smoke.rs | 4 | 4 (erased loader sectors, see below) |
+| handoff.robot | tests/handoff.rs | 3 | 3 |
+| update.robot | tests/update.rs | 3 | 3 (one wait plus the flag erase time) |
+| bootattempt.robot | tests/bootattempt.rs | 5 | 5 |
+| link.robot | tests/link.rs | 5 | 5 (3 with longer first waits) |
+| events.robot | tests/events.rs | 6 | 6 |
+| filter.robot | tests/filter.rs | 8 | 8 |
+| fault.robot | tests/fault.rs | 24 | 24 (UDF log and HardFault entry differ, see below) |
+| curve.robot | tests/curve.rs | 2 | 2 (wait for the EEPROM read-out first) |
+| (none; Renode has no reader) | tests/rfid.rs | +1 new (fixed password) | 1 |
+| e2e_update.robot | tests/e2e_update.rs | 7 | 6 (copy time added to three waits); the upgrade scenario fails, see below |
+| e2e_emu.robot | not applicable | 7 | - |
+
+All 20 suites of `sim/renode/tests` at bd01619 hold 143 scenarios: 136
+are ported here; `e2e_emu.robot` (7) runs the real ESP32 image in
+Espressif's esp-emu, a second emulator this repository does not drive.
+The inputs of `e2e_update.robot` are all the firmware repository's own:
+the stand-in loader and stock application of `sim/standin`, the packed
+sim build signed with a key drawn for the run, and the ESP32-side process
+`sim/e2e/build-host.sh` builds from the ESP32 sources
+(`PEMU_E2E_STANDIN_DIR`, `PEMU_E2E_APP_SLOT`, `PEMU_E2E_APP_KEY`,
+`PEMU_E2E_HOST`).
+
+Four suites check things that exist only in Renode's fan model and have
+no counterpart here: the teardown "Model Shadow Should Match Timer"
+compares the model's copy of the TIM5 registers with the registers; this
+fan follows the timer's output waves and keeps no copy. The fault suite's
+gate observations (feeds, writes to the stopped deadline count, gate
+stops) come from a write watch on TIM4/TIM5 and TIM4's TRGO history
+(`System::watch_writes`) instead of the fan model.
 
 ## Disagreements
 
@@ -194,4 +228,85 @@ choices for fault-injection tests, not measurements. `tests/flash.rs`
 resets the board through NRST 100 ms into the hand-over erase: a quarter
 of the sector is erased, the flag byte is never programmed and the core
 waits.
+
+### The remaining suites (smoke to curve)
+
+Ported scenario for scenario; no assertion is weaker. Where a value
+differs it is listed here with the reason.
+
+| Scenario | Renode | Here | Evidence |
+|---|---|---|---|
+| smoke: Boots From The Primary Slot | `0x08000000` reads 0 | reads `0xFFFFFFFF` | Renode's flash starts zero-filled; erased flash reads all ones. Both say the image wrote nothing below the slot. |
+| update: The Same Path Works For A Host That Never Probed Service 91 | flag programmed within 1500 ms | at 1530 ms; the port allows 1500 ms + the sector-2 erase time (400 ms) | Renode erases at once; the part takes up to 400 ms (16 KiB sector, x8; the datasheet's erase times, `flash::erase_us`). Stop 130 ms, standstill, erase, flag. |
+| link: S5, S4, S1 (first clock) | within 1000 ms | up to 3000 ms (`FIRST_START_MS`) | the EEPROM read-out, as for safety above |
+| curve: both | caps bit 2 1000 ms after the link is up | after the EEPROM read-out (~1.98 s), then 1000 ms | same cause: the curve is qualified once the EEPROM is read |
+| fault: S3a Undefined Instruction | log `unexpected interrupt -10` | log `fault: HardFault` | Renode delivers the disabled UsageFault through DefaultHandler. The core escalates it to HardFault (ARMv7-M priority escalation: UsageFault is off at reset, SHCSR.USGFAULTENA), as the scenario's own documentation says hardware does. |
+| fault: S3a HardFault Entry With An Exhausted Stack | PC and SP set in thread mode | PC and SP set at the HardFault's level (IPSR 3, priority -1), no frame pushed | In thread mode a pending interrupt can enter before the handler's first instruction and stack below SRAM (it did here: the deadline tick). In a real HardFault nothing at a programmable priority preempts. The scenario's checks are the same. |
+| fault: Three Faulting Starts End In The Loader Window | RunEpisodes is 0 | no new episode since the fourth entry | Renode resets its fan model with the machine; this fan counts from power-on. |
+
+Porting the fault suite found five emulator bugs, all fixed with unit
+tests:
+
+- the defmt decoder read `Display2Format` arguments (`{=__internal_Display}`)
+  as length-prefixed strings; they are text ended by 0xFF, so every panic
+  message decoded as `<?>`;
+- ICSR.VECTACTIVE returned the low bits last written to ICSR, not the
+  active exception: the firmware's DefaultHandler reported "unexpected
+  interrupt -16" for line 85;
+- a byte store to an NVIC IPR word at a 4-byte boundary (as CMSIS and
+  embassy `set_priority` do) was written as a whole word and cleared the
+  priorities of the next three lines: line 85 ended at 0, above the
+  critical-section mask;
+- NMI and HardFault ranked 0 and 1 in the same space as programmable
+  priorities, so a priority-0 interrupt preempted HardFault and tied with
+  NMI; they now rank -2 and -1;
+- UDF stopped the core even with exception delivery on; it now raises
+  UsageFault or, disabled or masked, HardFault with the UDF's address
+  stacked (CFSR.UNDEFINSTR, HFSR.FORCED).
+
+The hw and sim images' 30 s traces are unchanged by these fixes
+(b37c95e6d1261bbe, d7e23abd7edd1218).
+
+### The end-to-end update (e2e_update)
+
+The test drives the update host process in lockstep with the MCU as
+`E2eUpdate.py` does (20 ms steps, 2 ms while blocks flow), with the MCU
+booting from its own flash: stand-in loader, flag, primary slot. A power
+cut is a reset with PORRSTF|BORRSTF, SRAM zeroed and an erase under way
+torn; the write trap is a debug watchpoint on COPY_MIDDLE.
+
+Two things the stand-ins need that the part does not do, both opt-in for
+USART1 in this test only (`F4Hub::uart_rx_fifo`, unit test
+`usart_receive_overruns_unless_the_fifo_mode_is_on`):
+
+- the stand-ins poll RXNE once per 1 ms tick (WFI between polls, RXNEIE
+  off). On the part the single receive register overruns; the first
+  attempt here lost the `down update_fw` line and the sender ended with
+  `not-accepted`. Renode's UART queues every byte;
+- they keep the reset clock (HSI 16 MHz, documented in
+  `sim/standin/README.md`) with the divisor 0x1E6 meant for the stock
+  loader's PLL clock: 32.9 kBd, not 115200. Paced at BRR the transfer
+  reached 99 % at 90 s. In the FIFO mode bytes arrive at the sender's
+  115200 Bd.
+
+| Scenario | Renode | Here | Evidence |
+|---|---|---|---|
+| Stock Application Should Be Running, This Firmware Should Be Running, after a transfer | 3000 / 15000 ms | + the copy time: sectors 3-5 erased (3.6 s, x8 typical) and one program operation per byte (16 us each): +3.7 s for the stock stand-in, +6.4 s for this firmware | Renode's flash operations take no time; the loader copies a byte per operation (STOCK_BOOTLOADER.md sections 6-7) |
+| Power cut during the copy: trap | within 2000 ms | within 2000 ms + the three erases (3.6 s) | same |
+| **Upgrade From The Stock Application To This Firmware** | `verdict == 'confirmed'` | **`mismatch`** (test ignored, fails when run) | see below |
+
+The upgrade fails on a timing that Renode cannot show. The transfer ends
+at 36.66 s; the ESP32 side marks the MCU restarted and queues its probe
+of 91:1. The bootloader then erases and copies for about 8 s and sends
+nothing, so the probe is never sent and its RPC times out after 4 s
+(`MIOT_RPC_MS`, `main/miot_protocol.h`): at 40.68 s the ext state is
+`absent` and `stm32_update_link_observe` returns `MISMATCH`, which
+stands ("a verdict stands"). The firmware starts at 44.62 s, is probed
+again, reports 91:4 `175504,efd655e9` and 91:5 `0.0.0+00000001`, which
+match the image sent, but the verdict stays `mismatch`. With typical
+datasheet flash times the copy of a 175 KiB image is 6.4 s or more, so
+on a unit the ESP32 would report a successful install as a mismatch.
+This is a finding about the ESP32 firmware (the 4 s probe deadline
+counts while the MCU is copying), not about the emulator; no firmware
+code was changed.
 

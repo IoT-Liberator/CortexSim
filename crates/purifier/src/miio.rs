@@ -19,7 +19,7 @@ pub enum EventAnswer {
 }
 
 pub struct MiioHost {
-    carry: Vec<u8>,
+    pub carry: Vec<u8>,
     /// Every line the MCU sent, with the virtual time (ms) it was seen.
     pub lines: Vec<(u64, String)>,
     pub queue: VecDeque<String>,

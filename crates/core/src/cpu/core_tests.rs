@@ -862,3 +862,50 @@ fn pendsv_handler_push_does_not_overwrite_task_callee_registers() {
     assert_eq!(cpu.sp(), 0x20000400);
     assert_eq!(cpu.read_msp(), 0x20000800);
 }
+
+#[test]
+fn icsr_vectactive_is_the_active_exception() {
+    let _held = crate::test_util::lock();
+    init();
+    let sys = sys();
+    set_intr_masks(0, 0);
+    let mut mem = crate::test_util::flat_memory(0x100, 0x200);
+    mem.load(&0x0800_0081u32.to_le_bytes(), 0x0800_0000 + 14 * 4);
+    mem.load(&[0x70, 0x47], 0x0800_0080); // bx lr
+    mem.load(&[0x00, 0xbf, 0x00, 0xbf], 0x0800_00c0); // nop; nop
+    let mut cpu = Cpu::new(0x2000_01f0, 0x0800_00c1);
+    let vectactive = || sys.p.read(sys, 0xE000_ED04, 4) & 0x1FF;
+    assert_eq!(vectactive(), 0);
+    sys.p.nvic.borrow_mut().push_active(-2);
+    cpu.take_exception(sys, &mut mem, -2);
+    assert_eq!(vectactive(), 14, "VECTACTIVE is not PendSV inside its handler");
+    assert_eq!(cpu.run(sys, &mut mem, 1), 1); // bx lr
+    assert_eq!(vectactive(), 0, "VECTACTIVE not cleared by the return");
+}
+
+#[test]
+fn an_undefined_instruction_escalates_to_hardfault() {
+    let _held = crate::test_util::lock();
+    init();
+    let sys = sys();
+    set_intr_masks(0, 0);
+    let mut mem = crate::test_util::flat_memory(0x100, 0x200);
+    mem.load(&0x0800_0081u32.to_le_bytes(), 0x0800_0000 + 3 * 4); // HardFault
+    mem.load(&[0xfe, 0xe7], 0x0800_0080); // b .
+    mem.load(&[0x00, 0xde], 0x0800_00c0); // udf #0
+    let mut cpu = Cpu::new(0x2000_01f0, 0x0800_00c1);
+    cpu.deliver_irqs = true;
+    assert_eq!(cpu.run(sys, &mut mem, 1), 1);
+    assert!(cpu.fault.is_none(), "the UDF stopped the core instead of raising a fault");
+    assert_eq!(cpu.ipsr, 3, "not in HardFault (UsageFault is disabled)");
+    assert_eq!(cpu.regs.r[15] & !1, 0x0800_0080);
+    // The stacked return address is the UDF itself.
+    assert_eq!(mem.read32(cpu.sp() + 24), 0x0800_00c0);
+    assert_ne!(sys.p.read(sys, 0xE000_ED28, 4) & (1 << 16), 0, "CFSR.UNDEFINSTR");
+    assert_ne!(sys.p.read(sys, 0xE000_ED2C, 4) & (1 << 30), 0, "HFSR.FORCED");
+
+    // Without exception delivery (bare-metal stepping) it stays a stop.
+    let mut cpu = Cpu::new(0x2000_01f0, 0x0800_00c1);
+    cpu.run(sys, &mut mem, 1);
+    assert!(cpu.fault.is_some());
+}

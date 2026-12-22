@@ -12,6 +12,8 @@ pub struct Elf {
     pub segments: Vec<Segment>,
     /// (address, size, name) of function and object symbols, sorted.
     pub symbols: Vec<(u32, u32, String)>,
+    /// (name, value) of untyped symbols (linker-script names).
+    pub markers: Vec<(String, u32)>,
 }
 
 fn u16_at(b: &[u8], o: usize) -> u16 {
@@ -49,6 +51,7 @@ impl Elf {
             segments.push(Segment { paddr, data });
         }
         let mut symbols = Vec::new();
+        let mut markers = Vec::new();
         for i in 0..shnum {
             let o = shoff + i * shentsize;
             if u32_at(b, o + 4) != 2 {
@@ -64,20 +67,28 @@ impl Elf {
                 let value = u32_at(b, s + 4);
                 let sz = u32_at(b, s + 8);
                 let ty = b[s + 12] & 0xF;
-                if (ty == 1 || ty == 2) && value != 0 {
+                if (ty <= 2) && value != 0 {
                     let end = b[stro + name..].iter().position(|&c| c == 0).unwrap_or(0);
                     let n = String::from_utf8_lossy(&b[stro + name..stro + name + end]).into_owned();
-                    symbols.push((value & !1, sz, n));
+                    if ty == 0 {
+                        // Linker-script symbols (`_stack_start`): by name
+                        // only, never as the symbol containing an address.
+                        if !n.is_empty() && !n.starts_with('$') {
+                            markers.push((n, value));
+                        }
+                    } else {
+                        symbols.push((value & !1, sz, n));
+                    }
                 }
             }
         }
         symbols.sort();
-        Ok(Elf { entry, segments, symbols })
+        Ok(Elf { entry, segments, symbols, markers })
     }
 
     /// Address of a symbol by name.
     pub fn symbol(&self, name: &str) -> Option<u32> {
-        self.symbols.iter().find(|s| s.2 == name).map(|s| s.0)
+        self.symbols.iter().find(|s| s.2 == name).map(|s| s.0).or_else(|| self.markers.iter().find(|m| m.0 == name).map(|m| m.1))
     }
 
     /// The symbol containing `addr`, with the offset into it.

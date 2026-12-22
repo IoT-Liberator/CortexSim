@@ -143,7 +143,7 @@ impl Board {
         if flash.len() > STM32F412RE.flash_size as usize {
             return Err(format!("flash image of {} bytes is larger than the chip's flash", flash.len()));
         }
-        let elf = Elf { entry: 0, segments: vec![crate::elf::Segment { paddr: 0x0800_0000, data: flash.to_vec() }], symbols: Vec::new() };
+        let elf = Elf { entry: 0, segments: vec![crate::elf::Segment { paddr: 0x0800_0000, data: flash.to_vec() }], symbols: Vec::new(), markers: Vec::new() };
         let mut b = Self::build(elf, 0x0800_0000, opts)?;
         // A full image restarts through its own loader.
         b.opts.after_reset = AfterReset::Boot;
@@ -306,6 +306,13 @@ impl Board {
     }
 
     /// Run `ms` of virtual time with the host answering every step.
+    /// Drop what the MCU sent on the MIIO line that the host has not read
+    /// yet (MiioHost.py "Host Skip": nobody was there to read it).
+    pub fn host_skip(&mut self) {
+        self.host_rx.clear();
+        self.host.carry.clear();
+    }
+
     /// A reset from the NRST pin (the reset button, or a supervisor), now.
     pub fn pin_reset(&mut self) {
         let boot = (self.opts.after_reset == AfterReset::Boot).then_some(self.boot_vtor);

@@ -899,9 +899,13 @@ impl Peripherals {
         // compiles to strh, and a read-back would consume RXNE/flags. Those
         // registers have no meaningful bits above the lane, so writing the
         // narrow value directly is correct for them.
-        // SHPR is byte-addressable even in lane zero. Its read is side-effect free.
-        let narrow_shpr = size < 4 && (0xE000_ED18..0xE000_ED24).contains(&addr);
-        if byte_offset != 0 || narrow_shpr {
+        // SHPR and the NVIC IPR are byte-addressable even in lane zero
+        // (CMSIS NVIC_SetPriority stores a byte); their reads are side-effect
+        // free. Without the merge a byte store to IPR n (n % 4 == 0) cleared
+        // the priorities of lines n+1..n+3.
+        let narrow_prio = size < 4
+            && ((0xE000_ED18..0xE000_ED24).contains(&addr) || (0xE000_E400..0xE000_E4F0).contains(&addr));
+        if byte_offset != 0 || narrow_prio {
             // Merge only the addressed lanes and preserve the other priorities.
             let shift = 8 * byte_offset as u32;
             let lane = Self::width_mask(size).checked_shl(shift).unwrap_or(0);

@@ -71,6 +71,25 @@ fn without_a_tag_the_reader_reports_none() {
     assert_eq!(s.host_get(14, 2), "\"0:0:0:0\"");
 }
 
+/// The tag accepts only its own password. UID and password are the
+/// example of the firmware's unit test (mcu/crates/drivers/clrc663/tests/
+/// xiaomi.rs, password_of_an_example_uid): the firmware derives the same
+/// password from the UID it reads, and the read succeeds at the first try.
+#[test]
+fn a_tag_with_a_fixed_password_is_read_with_the_derived_password() {
+    let Some(mut s) = prepare_link(SIM) else { return };
+    let mut t = Ntag::new([0x04, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66], Password::Fixed([0xEC, 0x98, 0x05, 0xC8]));
+    t.set_word(8, 0);
+    t.pages[4] = *b"TEST";
+    s.b.rfid.borrow_mut().tag = Some(t);
+    s.establish();
+    wait_log(&mut s, "rfid: tag [04, 11, 22, 33, 44, 55, 66] use=Some(0) pages=true", 4000);
+    assert_eq!(tag(&s, |t| t.auths), 1);
+    assert_eq!(tag(&s, |t| t.failed_auths), 0, "the firmware sent another password");
+    assert_eq!(tag(&s, |t| t.reads), 2, "pages 4-7 and page 8");
+    assert!(tag(&s, |t| t.writes.is_empty()), "a read wrote to the tag");
+}
+
 #[test]
 fn a_wrong_password_leaves_the_protected_pages_unread() {
     let Some(mut s) = prepare_link(SIM) else { return };

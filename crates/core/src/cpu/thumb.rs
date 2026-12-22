@@ -1706,7 +1706,14 @@ pub fn exec16(
             return 1;
         },
         ARM_UDF => {
-            return fault(cpu, pc, op, 0, 2);
+            if !cpu.deliver_irqs {
+                return fault(cpu, pc, op, 0, 2);
+            }
+            // UNDEFINED: UsageFault (UNDEFINSTR) on the UDF itself, or
+            // HardFault (FORCED) when UsageFault is disabled (ARMv7-M
+            // priority escalation), as the core does; the stacked PC is the UDF's.
+            cpu.raise_undefined(sys, mem);
+            return 1;
         },
         // B.cond / B (base is pc+4: Thumb PC reads as addr+4)
         ARM_BCC => {

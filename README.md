@@ -58,3 +58,29 @@ behaviour.
 - Instruction timing: one instruction per cycle (no flash wait states or pipeline).
 - Still F1/S50-specific inside `pemu-core` (not moved out in M1): `ext_devices/bq24773.rs`,
   `peripherals/bosch.rs`, the F1 memory map and RCC hooks used when no `ChipDesc` is given.
+
+## History and upstream
+
+This repository is a fork, with its complete history, of
+[danish9661/STM32F1-emulator](https://github.com/danish9661/STM32F1-emulator)
+(MIT). Its history starts there and runs to commit 1ac029b7; then one commit
+moves upstream's `src/` to `crates/core/src/` and removes the web build
+(moves and removals only, so `git log --follow` and `git blame` reach
+upstream), one commit carries RobotSim's changes to the core (RobotSim keeps
+no history of its own), and our commits follow.
+
+The repository is private and standalone (not a GitHub fork, which would
+make it public). To take later upstream changes:
+
+```sh
+git remote add upstream https://github.com/danish9661/STM32F1-emulator.git  # once
+git fetch upstream
+git checkout -b upstream-sync main
+git merge upstream/master   # rename detection maps upstream's src/ to crates/core/src/
+```
+
+The shared history lets git follow the move, so upstream changes to `src/`
+land in `crates/core/src/` (checked with a test merge). Files upstream adds
+outside `src/` (site, pkg, tests, docs) come in as additions; delete those
+again in the merge commit. Review the core changes like any other PR: run the whole test suite
+and compare the traces in docs/BENCHMARK.md before merging.
