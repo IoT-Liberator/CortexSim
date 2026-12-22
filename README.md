@@ -50,11 +50,9 @@ behaviour.
 - No fan model: tach input PA0 is held low; TIM5 PWM duty is recorded only.
 - PMS sensor: a fixed frame (PM2.5 = 86) every 1000 ms, whole frame at once (no byte pacing).
 - SSD1327: a sink that keeps the frame buffer; touch controller answers but reports no touches.
-- GPIO pull-ups/pull-downs are modelled for input levels; no analog.
-- Reported as unmodelled when used (strict stop): RTC, DMA, ADC, CAN, input capture,
-  centre-aligned and encoder timer modes, timer master modes other than reset/enable,
-  RCC ready interrupts, clock security and MCO.
-- Not modelled and NOT reported: SCR.SLEEPDEEP (WFI/WFE always behave as sleep).
+- GPIO pull-ups/pull-downs are modelled for input levels.
+- What the STM32F412 models cover, simplify and report as unmodelled:
+  docs/chips/STM32F412.md.
 - Instruction timing: one instruction per cycle (no flash wait states or pipeline).
 - Still F1/S50-specific inside `cortexsim-core` (not moved out in M1): `ext_devices/bq24773.rs`,
   `peripherals/bosch.rs`, the F1 memory map and RCC hooks used when no `ChipDesc` is given.
