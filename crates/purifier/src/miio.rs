@@ -24,6 +24,13 @@ pub struct MiioHost {
     pub lines: Vec<(u64, String)>,
     pub queue: VecDeque<String>,
     pub network: String,
+    /// What `country_code` is answered with, after the same word (None: no
+    /// answer). The stock Smartmi image asks until it gets one.
+    pub country: Option<String>,
+    /// What `mac` is answered with (None: no answer). The stock images of
+    /// the 4 and 4 Pro ask every second until they get one, and refuse a
+    /// request that crosses the question.
+    pub mac: Option<String>,
     pub polls: u64,
     pub silent: bool,
     /// Answer every poll with `down update_fw` instead of `down none`.
@@ -78,6 +85,8 @@ impl MiioHost {
             lines: vec![],
             queue: VecDeque::new(),
             network: "offline".into(),
+            country: None,
+            mac: None,
             polls: 0,
             silent: false,
             poll_update: false,
@@ -116,7 +125,7 @@ impl MiioHost {
     fn answer(&mut self, line: &str) -> Option<String> {
         let words: Vec<&str> = line.split(' ').collect();
         match words[0] {
-            "model" | "ble_config" | "mcu_version" | "restore" => return Some("ok".into()),
+            "model" | "ble_config" | "mcu_version" | "restore" | "set_mcu_auto_ota" => return Some("ok".into()),
             "properties_changed" => {
                 self.take_values(&words[1..], false);
                 return Some("ok".into());
@@ -139,6 +148,10 @@ impl MiioHost {
             _ => {}
         }
         match line {
+            // The Elite's controller starts with this one.
+            "echo off" => Some("ok".into()),
+            "mac" => self.mac.clone(),
+            "country_code" => self.country.as_ref().map(|c| format!("country_code {c}")),
             "net" => Some(self.network.clone()),
             "time posix" => Some("0".into()),
             "get_down" => {
@@ -216,5 +229,9 @@ mod tests {
         h.event_answers.insert((5, 1), EventAnswer::None);
         assert_eq!(h.pump(8, b"event_occured 5 1\r"), b"");
         assert_eq!(h.events_since(5, 1, 0), vec![8]);
+        assert_eq!(h.pump(9, b"echo off\r"), b"ok\r");
+        assert_eq!(h.pump(10, b"mac\rcountry_code\r"), b"");
+        (h.mac, h.country) = (Some("020000000001".into()), Some("de".into()));
+        assert_eq!(h.pump(11, b"mac\rcountry_code\r"), b"020000000001\rcountry_code de\r");
     }
 }

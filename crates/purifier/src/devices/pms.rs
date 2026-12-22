@@ -33,6 +33,9 @@ pub struct Pms {
     pub pm1: u16,
     pub pm25: u16,
     pub pm10: u16,
+    /// Data words 4-13: what they mean depends on the sensor (H44 frames
+    /// carry a coarse index in word 4 and a flag in word 13).
+    pub words: [u16; 10],
     pub period_ms: u64,
     pub enabled: bool,
     pub corrupt_checksum: bool,
@@ -65,6 +68,7 @@ impl Pms {
             pm1: 0,
             pm25: 86,
             pm10: 0,
+            words: [0; 10],
             period_ms: 1000,
             enabled: true,
             corrupt_checksum: false,
@@ -93,8 +97,8 @@ impl Pms {
         f[1] = 0x4D;
         f[3] = 0x1C;
         // Data words 1-3 (standard particle, CF=1): PM1.0, PM2.5, PM10;
-        // the other ten words stay zero, as in the Renode model.
-        for (i, v) in [self.pm1, self.pm25, self.pm10].iter().enumerate() {
+        // the other ten words are zero by default, as in the Renode model.
+        for (i, v) in [self.pm1, self.pm25, self.pm10].iter().chain(&self.words).enumerate() {
             f[4 + 2 * i] = (v >> 8) as u8;
             f[5 + 2 * i] = *v as u8;
         }

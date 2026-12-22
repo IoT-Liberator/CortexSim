@@ -14,19 +14,29 @@ pub mod clrc663;
 pub mod ee24;
 pub mod pms;
 pub mod pwm_out;
+pub mod sgp30;
 pub mod sht3x;
+pub mod sht4x;
+pub mod ssd1320;
 pub mod ssd1327;
 pub mod fan;
 pub mod switch;
 pub mod touch;
+pub mod touch_keys;
+pub mod uart_feed;
 
 pub use clrc663::{Clrc663, Ntag, Password};
 pub use ee24::Ee24;
 pub use pms::Pms;
 pub use pwm_out::PwmOut;
+pub use sgp30::Sgp30;
 pub use sht3x::Sht3x;
+pub use sht4x::Sht4x;
+pub use ssd1320::Ssd1320;
 pub use ssd1327::Ssd1327;
 pub use touch::Touch;
+pub use touch_keys::TouchKeys;
+pub use uart_feed::UartFeed;
 
 /// What a device can do to the chip.
 pub struct Io<'a> {

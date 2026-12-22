@@ -7,3 +7,4 @@ pub mod defmt;
 pub mod devices;
 pub mod elf;
 pub mod miio;
+pub mod product;

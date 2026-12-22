@@ -4,7 +4,8 @@
 //!
 //! Busy times are the datasheet's typical values (table 4-21): 37.5 us per
 //! programming operation (given for a word; no separate halfword figure),
-//! 45 ms per page, 1 s for a 256 KiB mass erase. The maxima (86 us, 200 ms,
+//! 45 ms per page, 1 s for a 256 KiB mass erase (a larger flash in
+//! proportion, INFERRED). The maxima (86 us, 200 ms,
 //! 4.8 s) are not modelled. The first 256 KiB run without wait states, so
 //! WS has no effect on timing. The CPU keeps running while BUSY is set: the
 //! manual states no stall rule, only that the bank should not be read.
@@ -23,6 +24,7 @@ const OB_LEN: u32 = 16;
 
 pub const PROGRAM_PS: u128 = 75 * US / 2;
 pub const PAGE_ERASE_PS: u128 = 45_000 * US;
+/// Per 256 KiB.
 pub const MASS_ERASE_PS: u128 = 1_000_000 * US;
 
 const BUSY: u32 = 1;
@@ -145,6 +147,11 @@ impl Fmc {
         sys.p.f4.flash_erase_req.borrow_mut().push((addr, len, start, end));
     }
 
+    fn mass_erase(&mut self, sys: &System) {
+        let ps = MASS_ERASE_PS * u128::from(self.flash_size / 0x4_0000);
+        self.erase(sys, self.flash_base, self.flash_size, ps);
+    }
+
     fn start(&mut self, sys: &System) {
         match self.ctl & (PG | PER | MER | OBPG | OBER) {
             PER => {
@@ -165,7 +172,7 @@ impl Fmc {
                     self.stat |= WPERR;
                     self.ctl &= !START;
                 } else {
-                    self.erase(sys, self.flash_base, self.flash_size, MASS_ERASE_PS);
+                    self.mass_erase(sys);
                 }
             }
             OBER if self.ctl & OBWEN != 0 => {
@@ -220,7 +227,7 @@ impl Fmc {
         }
         if o == 0 && self.ob[0] == 0xA5 && self.spc() {
             // Removing the security protection erases the main flash.
-            self.erase(sys, self.flash_base, self.flash_size, MASS_ERASE_PS);
+            self.mass_erase(sys);
         } else {
             self.busy(sys, PROGRAM_PS);
         }
@@ -264,7 +271,10 @@ impl Peripheral for Fmc {
         self.sync(sys);
         match offset {
             0x00 => {
-                if v & !7 != 0 {
+                // Bits 3 and 4 are the half-cycle and prefetch enables of
+                // the STM32F1 (FLASH_ACR), reserved here. Code written for
+                // that family sets them; that they are ignored is INFERRED.
+                if v & !0x1F != 0 {
                     sys.strict_unmodelled(self.base + offset, true);
                 }
                 self.ws = v & 7;

@@ -100,7 +100,9 @@ impl Peripheral for Dma {
             0x00 => self.ch.iter().enumerate().fold(0, |v, (i, c)| {
                 v | (c.flags | if c.flags != 0 { GIF } else { 0 }) << (4 * i)
             }),
-            // INTC is write-only.
+            // INTC is write-only. Drivers that set a bit in it read it first;
+            // that it gives 0 is INFERRED.
+            0x04 => 0,
             _ if offset >= 8 && n < self.ch.len() => {
                 let c = &self.ch[n];
                 match (offset - 8) % 20 {
@@ -194,6 +196,7 @@ impl Peripheral for Dma {
         }
         if c.cnt == 0 {
             c.flags |= FTF;
+            *sys.p.f4.gd.dma_transfers.borrow_mut().entry((self.index, n as u8, c.total)).or_default() += 1;
             if c.ctl & CMEN != 0 {
                 c.cnt = c.total;
                 c.done = 0;

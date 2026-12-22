@@ -43,6 +43,7 @@ evidence in the firmware repository supports, or that there is none.
 | curve.robot | tests/curve.rs | 2 | 2 (wait for the EEPROM read-out first) |
 | (none; Renode has no reader) | tests/rfid.rs | +1 new (fixed password) | 1 |
 | e2e_update.robot | tests/e2e_update.rs | 7 | 7 (copy time added to three waits); the upgrade scenario found an ESP32 bug, see below |
+| products.robot | tests/products.rs | 3, on 4 boards, from ELF and packed file (+10 new) | 24 + 10 |
 | e2e_emu.robot | not applicable | 7 | - |
 
 All 20 suites of `sim/renode/tests` at bd01619 hold 143 scenarios: 136
@@ -266,6 +267,24 @@ tests:
 
 The hw and sim images' 30 s traces are unchanged by these fixes
 (b37c95e6d1261bbe, d7e23abd7edd1218).
+
+### The other boards (products)
+
+The three scenarios run on the Elite, 4, 4 Pro and Smartmi with the checks and
+limits of the Robot file, and pass on every board from both images. Nothing
+was lengthened and no verdict differs. The boards are in BOARDS.md. What the
+models show and Renode's do not:
+
+| Point | Renode | Here |
+|---|---|---|
+| Particle frame | arrives at once | 32 bytes at 9600 Bd take 33 ms |
+| Fan and its tach | not modelled on these boards; the timer registers are read | the same registers, and a fan that follows the clock, with a delay and inertia that are placeholders |
+| Change of the fan clock | invisible | the HAL stops the timer for about 1 us; the fan rides through it |
+| Panel command 0xCB of the SSD1327 boards | ignored | counted as one unknown command: it is not in the controller's datasheet |
+
+New here: 15 s with every device at its own pace on each board, and the top
+Favorite level, which the 4 and 4 Pro allow only with a filter tag, and each
+board through the co-simulation interface, with a power cut.
 
 ### The end-to-end update (e2e_update)
 

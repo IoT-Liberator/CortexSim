@@ -1,6 +1,7 @@
-//! GigaDevice GD32F303RC (GD32F303xx datasheet Rev 1.5, GD32F30x User
-//! Manual): Cortex-M4F, 256 KiB flash, 48 KiB SRAM, high-density line,
-//! LQFP64.
+//! GigaDevice GD32F303RC and GD32F303RE (GD32F303xx datasheet Rev 1.5,
+//! GD32F30x User Manual): Cortex-M4F, high-density line, LQFP64. The RC has
+//! 256 KiB flash and 48 KiB SRAM, the RE 512 KiB and 64 KiB; nothing else
+//! differs in what is modelled.
 //!
 //! New code of this repository.
 
@@ -56,98 +57,114 @@ const fn gd(b: Block) -> Model {
     Model::Gd32F30x(b)
 }
 
-pub static GD32F303RC: ChipDesc = ChipDesc {
-    name: "GD32F303RC",
-    core: CoreKind::M4F,
-    family: Family::Gd32F30x,
-    flash_base: 0x0800_0000,
-    flash_size: 256 * 1024,
-    ram_base: 0x2000_0000,
-    ram_size: 48 * 1024,
-    // Memory density, unique ID and option bytes. The boot loader at
-    // 0x1FFFF000 is not present: reads there are unmapped.
-    sysmem_base: 0x1FFF_F7E0,
-    sysmem_size: 0x30,
-    id_words: &[
-        // Memory density (UM 1.5.1): SRAM KiB << 16 | flash KiB.
-        IdWord { addr: 0x1FFF_F7E0, value: 0x0030_0100 },
-        // 96-bit unique ID (UM 1.5.2; synthetic values).
+/// Memory density (UM 1.5.1: SRAM KiB << 16 | flash KiB), then what all
+/// parts share: a synthetic 96-bit unique ID (UM 1.5.2) and the option
+/// bytes, unprotected (UM table 2-4).
+const fn ids(density: u32) -> [IdWord; 8] {
+    [
+        IdWord { addr: 0x1FFF_F7E0, value: density },
         IdWord { addr: 0x1FFF_F7E8, value: 0x0047_0021 },
         IdWord { addr: 0x1FFF_F7EC, value: 0x3530_5107 },
         IdWord { addr: 0x1FFF_F7F0, value: 0x2036_3148 },
-        // Option bytes, unprotected (UM table 2-4).
         IdWord { addr: 0x1FFF_F800, value: 0x00FF_5AA5 },
         IdWord { addr: 0x1FFF_F804, value: 0x00FF_00FF },
         IdWord { addr: 0x1FFF_F808, value: 0x00FF_00FF },
         IdWord { addr: 0x1FFF_F80C, value: 0x00FF_00FF },
-    ],
-    irq_count: 60,
-    prio_bits: 4,
-    // DBG_ID: the manual gives no value. 0x414 is the high-density code of
-    // the F10x parts [INFERRED]; the revision half is synthetic.
-    idcode: 0x0000_0414,
-    // Cortex-M4 r0p1.
-    cpuid: 0x410F_C241,
-    ccr_reset: 0x0000_0200,
-    reset_clocks: Clocks {
-        sysclk: rcu::IRC8M_HZ,
-        hclk: rcu::IRC8M_HZ,
-        pclk1: rcu::IRC8M_HZ,
-        pclk2: rcu::IRC8M_HZ,
-        tim1: rcu::IRC8M_HZ,
-        tim2: rcu::IRC8M_HZ,
-    },
-    gates: GATES,
-    // Lines 16 LVD, 17 RTC alarm, 18 USB wake-up.
-    exti_vectors: &[
-        (0, 0, 6), (1, 1, 7), (2, 2, 8), (3, 3, 9), (4, 4, 10), (5, 9, 23), (10, 15, 40),
-        (16, 16, 1), (17, 17, 41), (18, 18, 42),
-    ],
-    periphs: &[
-        // APB1
-        p("TIMER1", timer(2), 0x4000_0000, 0x400, &[28]),
-        p("TIMER2", timer(3), 0x4000_0400, 0x400, &[29]),
-        p("TIMER3", timer(4), 0x4000_0800, 0x400, &[30]),
-        p("TIMER4", timer(5), 0x4000_0C00, 0x400, &[50]),
-        p("TIMER5", timer(6), 0x4000_1000, 0x400, &[54]),
-        p("TIMER6", timer(7), 0x4000_1400, 0x400, &[55]),
-        p("RTC", gd(Block::Rtc), 0x4000_2800, 0x400, &[3]),
-        p("WWDGT", gd(Block::Wwdgt), 0x4000_2C00, 0x400, &[0]),
-        p("FWDGT", gd(Block::Fwdgt), 0x4000_3000, 0x400, &[]),
-        p("SPI1", gd(Block::Spi { index: 2 }), 0x4000_3800, 0x400, &[36]),
-        p("SPI2", gd(Block::Spi { index: 3 }), 0x4000_3C00, 0x400, &[51]),
-        p("USART1", Model::UsartV1 { index: 2 }, 0x4000_4400, 0x400, &[38]),
-        p("USART2", Model::UsartV1 { index: 3 }, 0x4000_4800, 0x400, &[39]),
-        p("UART3", Model::UsartV1 { index: 4 }, 0x4000_4C00, 0x400, &[52]),
-        p("UART4", Model::UsartV1 { index: 5 }, 0x4000_5000, 0x400, &[53]),
-        p("I2C0", gd(Block::I2c { index: 1 }), 0x4000_5400, 0x400, &[31, 32]),
-        p("I2C1", gd(Block::I2c { index: 2 }), 0x4000_5800, 0x400, &[33, 34]),
-        p("BKP", gd(Block::Bkp), 0x4000_6C00, 0x400, &[]),
-        p("PMU", gd(Block::Pmu), 0x4000_7000, 0x400, &[]),
-        // APB2
-        p("AFIO", gd(Block::Afio), 0x4001_0000, 0x400, &[]),
-        p("EXTI", Model::Exti { lines: 19 }, 0x4001_0400, 0x400, &[]),
-        p("GPIOA", gd(Block::Gpio { port: 0 }), 0x4001_0800, 0x400, &[]),
-        p("GPIOB", gd(Block::Gpio { port: 1 }), 0x4001_0C00, 0x400, &[]),
-        p("GPIOC", gd(Block::Gpio { port: 2 }), 0x4001_1000, 0x400, &[]),
-        p("GPIOD", gd(Block::Gpio { port: 3 }), 0x4001_1400, 0x400, &[]),
-        p("GPIOE", gd(Block::Gpio { port: 4 }), 0x4001_1800, 0x400, &[]),
-        p("GPIOF", gd(Block::Gpio { port: 5 }), 0x4001_1C00, 0x400, &[]),
-        p("GPIOG", gd(Block::Gpio { port: 6 }), 0x4001_2000, 0x400, &[]),
-        p("ADC0", gd(Block::Adc { index: 0 }), 0x4001_2400, 0x400, &[18]),
-        p("ADC1", gd(Block::Adc { index: 1 }), 0x4001_2800, 0x400, &[18]),
-        p("TIMER0", timer(1), 0x4001_2C00, 0x400, &[25, 27]),
-        p("SPI0", gd(Block::Spi { index: 1 }), 0x4001_3000, 0x400, &[35]),
-        p("TIMER7", timer(8), 0x4001_3400, 0x400, &[44, 46]),
-        p("USART0", Model::UsartV1 { index: 1 }, 0x4001_3800, 0x400, &[37]),
-        // AHB
-        p("DMA0", gd(Block::Dma { index: 0 }), 0x4002_0000, 0x400, &[11, 12, 13, 14, 15, 16, 17]),
-        p("DMA1", gd(Block::Dma { index: 1 }), 0x4002_0400, 0x400, &[56, 57, 58, 59, 59]),
-        p("RCU", gd(Block::Rcu), 0x4002_1000, 0x400, &[5]),
-        p("FMC", gd(Block::Fmc), 0x4002_2000, 0x400, &[4]),
-        p("CRC", gd(Block::Crc), 0x4002_3000, 0x400, &[]),
-        // Cortex-M debug
-        p("DBG", gd(Block::Dbg), 0xE004_2000, 0x400, &[]),
-    ],
-    timer_pins: TIMER_PINS,
-};
+    ]
+}
+static RC_IDS: [IdWord; 8] = ids(0x0030_0100);
+static RE_IDS: [IdWord; 8] = ids(0x0040_0200);
+
+static PERIPHS: &[PeriphDesc] = &[
+    // APB1
+    p("TIMER1", timer(2), 0x4000_0000, 0x400, &[28]),
+    p("TIMER2", timer(3), 0x4000_0400, 0x400, &[29]),
+    p("TIMER3", timer(4), 0x4000_0800, 0x400, &[30]),
+    p("TIMER4", timer(5), 0x4000_0C00, 0x400, &[50]),
+    p("TIMER5", timer(6), 0x4000_1000, 0x400, &[54]),
+    p("TIMER6", timer(7), 0x4000_1400, 0x400, &[55]),
+    p("RTC", gd(Block::Rtc), 0x4000_2800, 0x400, &[3]),
+    p("WWDGT", gd(Block::Wwdgt), 0x4000_2C00, 0x400, &[0]),
+    p("FWDGT", gd(Block::Fwdgt), 0x4000_3000, 0x400, &[]),
+    p("SPI1", gd(Block::Spi { index: 2 }), 0x4000_3800, 0x400, &[36]),
+    p("SPI2", gd(Block::Spi { index: 3 }), 0x4000_3C00, 0x400, &[51]),
+    p("USART1", Model::UsartV1 { index: 2 }, 0x4000_4400, 0x400, &[38]),
+    p("USART2", Model::UsartV1 { index: 3 }, 0x4000_4800, 0x400, &[39]),
+    p("UART3", Model::UsartV1 { index: 4 }, 0x4000_4C00, 0x400, &[52]),
+    p("UART4", Model::UsartV1 { index: 5 }, 0x4000_5000, 0x400, &[53]),
+    p("I2C0", gd(Block::I2c { index: 1 }), 0x4000_5400, 0x400, &[31, 32]),
+    p("I2C1", gd(Block::I2c { index: 2 }), 0x4000_5800, 0x400, &[33, 34]),
+    p("BKP", gd(Block::Bkp), 0x4000_6C00, 0x400, &[]),
+    p("PMU", gd(Block::Pmu), 0x4000_7000, 0x400, &[]),
+    // APB2
+    p("AFIO", gd(Block::Afio), 0x4001_0000, 0x400, &[]),
+    p("EXTI", Model::Exti { lines: 19 }, 0x4001_0400, 0x400, &[]),
+    p("GPIOA", gd(Block::Gpio { port: 0 }), 0x4001_0800, 0x400, &[]),
+    p("GPIOB", gd(Block::Gpio { port: 1 }), 0x4001_0C00, 0x400, &[]),
+    p("GPIOC", gd(Block::Gpio { port: 2 }), 0x4001_1000, 0x400, &[]),
+    p("GPIOD", gd(Block::Gpio { port: 3 }), 0x4001_1400, 0x400, &[]),
+    p("GPIOE", gd(Block::Gpio { port: 4 }), 0x4001_1800, 0x400, &[]),
+    p("GPIOF", gd(Block::Gpio { port: 5 }), 0x4001_1C00, 0x400, &[]),
+    p("GPIOG", gd(Block::Gpio { port: 6 }), 0x4001_2000, 0x400, &[]),
+    p("ADC0", gd(Block::Adc { index: 0 }), 0x4001_2400, 0x400, &[18]),
+    p("ADC1", gd(Block::Adc { index: 1 }), 0x4001_2800, 0x400, &[18]),
+    p("TIMER0", timer(1), 0x4001_2C00, 0x400, &[25, 27]),
+    p("SPI0", gd(Block::Spi { index: 1 }), 0x4001_3000, 0x400, &[35]),
+    p("TIMER7", timer(8), 0x4001_3400, 0x400, &[44, 46]),
+    p("USART0", Model::UsartV1 { index: 1 }, 0x4001_3800, 0x400, &[37]),
+    // AHB
+    p("DMA0", gd(Block::Dma { index: 0 }), 0x4002_0000, 0x400, &[11, 12, 13, 14, 15, 16, 17]),
+    p("DMA1", gd(Block::Dma { index: 1 }), 0x4002_0400, 0x400, &[56, 57, 58, 59, 59]),
+    p("RCU", gd(Block::Rcu), 0x4002_1000, 0x400, &[5]),
+    p("FMC", gd(Block::Fmc), 0x4002_2000, 0x400, &[4]),
+    p("CRC", gd(Block::Crc), 0x4002_3000, 0x400, &[]),
+    // Cortex-M debug
+    p("DBG", gd(Block::Dbg), 0xE004_2000, 0x400, &[]),
+];
+
+/// A high-density part of `flash_kib` flash and `ram_kib` SRAM.
+const fn hd(name: &'static str, flash_kib: u32, ram_kib: u32, id_words: &'static [IdWord]) -> ChipDesc {
+    ChipDesc {
+        name,
+        core: CoreKind::M4F,
+        family: Family::Gd32F30x,
+        flash_base: 0x0800_0000,
+        flash_size: flash_kib * 1024,
+        ram_base: 0x2000_0000,
+        ram_size: ram_kib * 1024,
+        // Memory density, unique ID and option bytes. The boot loader at
+        // 0x1FFFF000 is not present: reads there are unmapped.
+        sysmem_base: 0x1FFF_F7E0,
+        sysmem_size: 0x30,
+        id_words,
+        irq_count: 60,
+        prio_bits: 4,
+        // DBG_ID: the manual gives no value. 0x414 is the high-density code of
+        // the F10x parts [INFERRED]; the revision half is synthetic.
+        idcode: 0x0000_0414,
+        // Cortex-M4 r0p1.
+        cpuid: 0x410F_C241,
+        ccr_reset: 0x0000_0200,
+        reset_clocks: Clocks {
+            sysclk: rcu::IRC8M_HZ,
+            hclk: rcu::IRC8M_HZ,
+            pclk1: rcu::IRC8M_HZ,
+            pclk2: rcu::IRC8M_HZ,
+            tim1: rcu::IRC8M_HZ,
+            tim2: rcu::IRC8M_HZ,
+        },
+        gates: GATES,
+        // Lines 16 LVD, 17 RTC alarm, 18 USB wake-up.
+        exti_vectors: &[
+            (0, 0, 6), (1, 1, 7), (2, 2, 8), (3, 3, 9), (4, 4, 10), (5, 9, 23), (10, 15, 40),
+            (16, 16, 1), (17, 17, 41), (18, 18, 42),
+        ],
+        periphs: PERIPHS,
+        timer_pins: TIMER_PINS,
+    }
+}
+
+pub static GD32F303RC: ChipDesc = hd("GD32F303RC", 256, 48, &RC_IDS);
+/// The part assumed on the Smartmi board. Its marking and SRAM size are not
+/// known; the firmware builds for an STM32F103RE, which has these sizes.
+pub static GD32F303RE: ChipDesc = hd("GD32F303RE", 512, 64, &RE_IDS);

@@ -424,6 +424,11 @@ impl Cpu {
         self.regs.xpsr = (xpsr & 0xF80F_0000) | 0x0100_0000;
         self.restore_it(xpsr);
         if to_psp {
+            if self.ipsr != 0 {
+                // The bank may be older: a nested return left it where the
+                // outer handler's stack was at that moment.
+                self.regs.msp = self.regs.r[13];
+            }
             self.regs.psp = new_sp;
             self.regs.r[13] = new_sp;
             self.regs.control |= 2;
