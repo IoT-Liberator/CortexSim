@@ -520,10 +520,12 @@ impl F4Hub {
     /// while any asserts, cleared when the last one releases. (On silicon a
     /// line released before its handler starts still runs it once; here it
     /// does not. Handlers check their flags, so this only drops spurious
-    /// entries.)
+    /// entries.) A request nobody here made, one that software pended through
+    /// ISPR or STIR, stays: only a line that was up is released.
     pub fn irq_level(&self, sys: &System, irq: u16, source: u32, level: bool) {
-        let any = {
+        let (was, any) = {
             let mut v = self.irq_levels.borrow_mut();
+            let was = v.iter().any(|&(i, _)| i == irq);
             let pos = v.iter().position(|&(i, s)| i == irq && s == source);
             match (level, pos) {
                 (true, None) => v.push((irq, source)),
@@ -532,14 +534,14 @@ impl F4Hub {
                 }
                 _ => {}
             }
-            v.iter().any(|&(i, _)| i == irq)
+            (was, v.iter().any(|&(i, _)| i == irq))
         };
         let mut nvic = sys.p.nvic.borrow_mut();
         if any {
             if !nvic.is_pending(irq as i32) {
                 nvic.set_intr_pending(irq as i32);
             }
-        } else if level == false {
+        } else if was {
             nvic.clear_pending(irq as i32);
         }
     }

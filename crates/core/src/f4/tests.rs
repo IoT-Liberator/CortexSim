@@ -125,6 +125,22 @@ impl Bench {
 
 // ---- RCC (RM0402 §6.3), clock gates ----
 
+/// PM0214 §4.3.4: ISPR pends a line whatever its peripheral does. A
+/// register access that leaves the peripheral's request low must not take
+/// that request away.
+#[test]
+fn a_request_pended_by_software_survives_an_idle_peripheral() {
+    let b = bench();
+    b.w(0xE000_E200, 1 << 5);
+    assert!(b.pend(5));
+    b.r(RCC + 0x74);
+    b.w(RCC + 0x74, 0x0100_0000);
+    b.w(RCC + 0x0C, 0);
+    assert!(b.pend(5), "RCC took away a request it never made");
+    b.w(0xE000_E280, 1 << 5);
+    assert!(!b.pend(5));
+}
+
 #[test]
 fn rcc_reset_values_and_reserved_bits() {
     let b = part(&[0xE7FE]);
