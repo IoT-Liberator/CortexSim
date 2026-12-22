@@ -42,16 +42,18 @@ evidence in the firmware repository supports, or that there is none.
 | fault.robot | tests/fault.rs | 24 | 24 (UDF log and HardFault entry differ, see below) |
 | curve.robot | tests/curve.rs | 2 | 2 (wait for the EEPROM read-out first) |
 | (none; Renode has no reader) | tests/rfid.rs | +1 new (fixed password) | 1 |
-| e2e_update.robot | not yet | 7 | - |
+| e2e_update.robot | tests/e2e_update.rs | 7 | 6 (copy time added to three waits); the upgrade scenario fails, see below |
 | e2e_emu.robot | not applicable | 7 | - |
 
-All 20 suites of `sim/renode/tests` at bd01619 hold 143 scenarios: 129
-are ported here, `e2e_update.robot` (7) is still to port (all its inputs
-are the firmware repository's own: the stand-in loader and stock
-application of `sim/standin`, the packed and signed slot, and the
-ESP32-side process `sim/e2e/build-host.sh` builds), and `e2e_emu.robot`
-(7) runs the real ESP32 image in Espressif's esp-emu: a second emulator
-that this repository does not drive.
+All 20 suites of `sim/renode/tests` at bd01619 hold 143 scenarios: 136
+are ported here; `e2e_emu.robot` (7) runs the real ESP32 image in
+Espressif's esp-emu, a second emulator this repository does not drive.
+The inputs of `e2e_update.robot` are all the firmware repository's own:
+the stand-in loader and stock application of `sim/standin`, the packed
+sim build signed with a key drawn for the run, and the ESP32-side process
+`sim/e2e/build-host.sh` builds from the ESP32 sources
+(`PEMU_E2E_STANDIN_DIR`, `PEMU_E2E_APP_SLOT`, `PEMU_E2E_APP_KEY`,
+`PEMU_E2E_HOST`).
 
 Four suites check things that exist only in Renode's fan model and have
 no counterpart here: the teardown "Model Shadow Should Match Timer"
@@ -264,4 +266,47 @@ tests:
 
 The hw and sim images' 30 s traces are unchanged by these fixes
 (b37c95e6d1261bbe, d7e23abd7edd1218).
+
+### The end-to-end update (e2e_update)
+
+The test drives the update host process in lockstep with the MCU as
+`E2eUpdate.py` does (20 ms steps, 2 ms while blocks flow), with the MCU
+booting from its own flash: stand-in loader, flag, primary slot. A power
+cut is a reset with PORRSTF|BORRSTF, SRAM zeroed and an erase under way
+torn; the write trap is a debug watchpoint on COPY_MIDDLE.
+
+Two things the stand-ins need that the part does not do, both opt-in for
+USART1 in this test only (`F4Hub::uart_rx_fifo`, unit test
+`usart_receive_overruns_unless_the_fifo_mode_is_on`):
+
+- the stand-ins poll RXNE once per 1 ms tick (WFI between polls, RXNEIE
+  off). On the part the single receive register overruns; the first
+  attempt here lost the `down update_fw` line and the sender ended with
+  `not-accepted`. Renode's UART queues every byte;
+- they keep the reset clock (HSI 16 MHz, documented in
+  `sim/standin/README.md`) with the divisor 0x1E6 meant for the stock
+  loader's PLL clock: 32.9 kBd, not 115200. Paced at BRR the transfer
+  reached 99 % at 90 s. In the FIFO mode bytes arrive at the sender's
+  115200 Bd.
+
+| Scenario | Renode | Here | Evidence |
+|---|---|---|---|
+| Stock Application Should Be Running, This Firmware Should Be Running, after a transfer | 3000 / 15000 ms | + the copy time: sectors 3-5 erased (3.6 s, x8 typical) and one program operation per byte (16 us each): +3.7 s for the stock stand-in, +6.4 s for this firmware | Renode's flash operations take no time; the loader copies a byte per operation (STOCK_BOOTLOADER.md sections 6-7) |
+| Power cut during the copy: trap | within 2000 ms | within 2000 ms + the three erases (3.6 s) | same |
+| **Upgrade From The Stock Application To This Firmware** | `verdict == 'confirmed'` | **`mismatch`** (test ignored, fails when run) | see below |
+
+The upgrade fails on a timing that Renode cannot show. The transfer ends
+at 36.66 s; the ESP32 side marks the MCU restarted and queues its probe
+of 91:1. The bootloader then erases and copies for about 8 s and sends
+nothing, so the probe is never sent and its RPC times out after 4 s
+(`MIOT_RPC_MS`, `main/miot_protocol.h`): at 40.68 s the ext state is
+`absent` and `stm32_update_link_observe` returns `MISMATCH`, which
+stands ("a verdict stands"). The firmware starts at 44.62 s, is probed
+again, reports 91:4 `175504,efd655e9` and 91:5 `0.0.0+00000001`, which
+match the image sent, but the verdict stays `mismatch`. With typical
+datasheet flash times the copy of a 175 KiB image is 6.4 s or more, so
+on a unit the ESP32 would report a successful install as a mismatch.
+This is a finding about the ESP32 firmware (the 4 s probe deadline
+counts while the MCU is copying), not about the emulator; no firmware
+code was changed.
 
