@@ -32,6 +32,12 @@ pub enum Request {
     Usart2Tx,
     Usart6Rx,
     Usart6Tx,
+    // Lines of other families that reuse the USART model (no F4 stream
+    // serves them here).
+    Usart3Rx,
+    Usart3Tx,
+    Uart4Rx,
+    Uart4Tx,
 }
 
 impl Request {
@@ -43,6 +49,10 @@ impl Request {
             (2, true) => Request::Usart2Tx,
             (6, false) => Request::Usart6Rx,
             (6, true) => Request::Usart6Tx,
+            (3, false) => Request::Usart3Rx,
+            (3, true) => Request::Usart3Tx,
+            (4, false) => Request::Uart4Rx,
+            (4, true) => Request::Uart4Tx,
             _ => return None,
         })
     }

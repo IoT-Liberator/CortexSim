@@ -9,6 +9,7 @@ use std::rc::Rc;
 pub mod chip;
 pub mod f0;
 pub mod f4;
+pub mod gd32f30x;
 pub mod mcu;
 pub mod system;
 pub mod bus;

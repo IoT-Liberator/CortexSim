@@ -395,6 +395,8 @@ pub struct F4Hub {
     pub wave_events: RefCell<Vec<WaveEvent>>,
     /// State of the STM32F0 models.
     pub f0: crate::f0::F0Hub,
+    /// State only the GD32F30x models use.
+    pub gd: crate::gd32f30x::Shared,
 }
 
 impl F4Hub {
@@ -436,6 +438,7 @@ impl F4Hub {
             tim_wave: RefCell::new([[Wave::Level(false); 8]; 18]),
             wave_events: RefCell::new(Vec::new()),
             f0: crate::f0::F0Hub::new(chip),
+            gd: Default::default(),
         }
     }
 
