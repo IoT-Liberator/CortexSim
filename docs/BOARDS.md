@@ -1,6 +1,6 @@
 # The boards of the other purifiers
 
-`cortexsim_purifier::product` holds the Elite (`meb1`), 3C (`mb4`),
+`cortexsim_purifier::product` holds the Elite (`meb1`), 3C (`mb4` and `mb4a`),
 4 (`mb5` and `mb5a`), 4 Pro (`vb4`) and Smartmi (`za1`): one `Product` table each, and one
 `ProductBoard` that wires the device models and runs. The 3H has its own board
 (`board.rs`).
@@ -9,7 +9,7 @@
 pin maps (`docs/PINMAP_*.md` there) read out of the stock images. That
 firmware is itself a simulator build for `meb1`, `mb5`, `vb4` and `za1`: it was
 never run on a unit. A passing test says that the firmware and these models
-agree. There is no such firmware for the `mb4` and `mb5a`: their
+agree. There is no such firmware for the `mb4`, `mb4a`, `mb5a`: their
 wiring was found by running the stock images on these boards, and only those
 images test it.
 
@@ -36,17 +36,17 @@ and TIM2 are USART0, I2C0 and TIMER1 of the GD32.
 The smaller ones, with a STM32F030C8 that runs at 48 MHz from its internal
 oscillator and the program at 0x08002000:
 
-| | 3C (`mb4`) |
-|---|---|
-| MIIO link | USART1 on PB6, PB7 |
-| Particle sensor, 9600 Bd | USART2 |
-| EEPROM 0x50 | I2C2 |
-| Climate 0x44 | - |
-| Keys, low: power and the other | PB14, PB13 |
-| Digits | clock PB8, data PB9 |
-| Fan clock, tach | PB0, PA5 |
-| Fan brake, low | PB2 |
-| Filter door (high: open) | PB12 |
+| | 3C (`mb4`) | 3C (`mb4a`) |
+|---|---|---|
+| MIIO link | USART1 on PB6, PB7 | the same |
+| Particle sensor, 9600 Bd | USART2 | USART2 |
+| EEPROM 0x50 | I2C2 | I2C2 |
+| Climate 0x44 | - | - |
+| Keys, low: power and the other | PB14, PB13 | PB13, PB14 |
+| Digits | clock PB8, data PB9 | the same |
+| Fan clock, tach | PB0, PA5 | PB0, PA5 |
+| Fan brake, low | PB2 | PB2 |
+| Filter door (high: open) | PB12 | PB12 |
 
 None has a tag reader.
 
@@ -87,8 +87,8 @@ For a co-simulation the boards have the same names
 - **The LED digits.** The drivers take the commands of the TM1628 family over two
   wires. The parts, and which segment is which, are not known. The model
   does not answer: reading keys through the driver is not modelled.
-- **Lines with an unknown other end**: PC13 of the 3C looks like
-  the enable of the Wi-Fi module.
+- **Lines with an unknown other end**: PC13 and PB5 of the 3C boards look like
+  the enable of the Wi-Fi module; PA15 of the `mb4a` is only driven.
 - **The brake of the 3C** is a guess from its timing: low for some ms around the
   moment the fan clock stops. By default it does nothing to the fan.
 - **All pins, buses and polarities** (see above), and that nothing else hangs

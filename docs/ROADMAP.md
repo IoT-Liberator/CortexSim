@@ -19,7 +19,7 @@ SwiftUI, WinUI and GTK4 interfaces may follow.
   ported and compared in RENODE_COMPARISON.md.
 - Boards: Air Purifier Elite, 4, 4 Pro and Smartmi (BOARDS.md), with the
   firmware's product scenarios; the 4 with an STM32F412 (`mb5a`) and the
-  3C (`mb4`), with their stock images only.
+  3C (`mb4`, `mb4a`), with their stock images only.
 
 ## Open
 

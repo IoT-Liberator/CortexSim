@@ -24,7 +24,7 @@ the tests compare them with those documents.
 |---|---|---|---|
 | Air Purifier 3H (AC-M6-B01) | STM32F412RE | every Renode suite of the firmware, and more | [comparison](docs/RENODE_COMPARISON.md) |
 | Air Purifier Elite (`meb1`) | STM32F412RE | `products.robot`, 3 scenarios, and one more | [boards](docs/BOARDS.md) |
-| Air Purifier 3C (`mb4`) | STM32F030C8, inferred | none; its stock image runs, see the document | [boards](docs/BOARDS.md) |
+| Air Purifier 3C (`mb4`, `mb4a`) | STM32F030C8, inferred | none; their stock images run, see the document | [boards](docs/BOARDS.md) |
 | Air Purifier 4 (`mb5`) | GD32F303RC | the same | [boards](docs/BOARDS.md) |
 | Air Purifier 4 (`mb5a`) | STM32F412RE, inferred | none; its stock image runs, see the document | [boards](docs/BOARDS.md) |
 | Air Purifier 4 Pro (`vb4`) | GD32F303RC | the same | [boards](docs/BOARDS.md) |

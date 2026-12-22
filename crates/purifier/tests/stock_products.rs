@@ -1,6 +1,6 @@
 //! The stock controller images of the other purifiers on their boards. The
 //! images are private and never vendored: `PEMU_MEB1_STOCK`,
-//! `PEMU_MB4_STOCK`, `PEMU_MB5_STOCK`,
+//! `PEMU_MB4_STOCK`, `PEMU_MB4A_STOCK`, `PEMU_MB5_STOCK`,
 //! `PEMU_MB5A_STOCK`, `PEMU_VB4_STOCK` and
 //! `PEMU_ZA1_STOCK` name transfer files as the vendor ships them; without
 //! them the tests are skipped.
@@ -120,6 +120,10 @@ fn elite_image_runs() {
 #[test]
 fn three_c_image_runs() {
     stock("mb4");
+}
+#[test]
+fn later_three_c_image_runs() {
+    stock("mb4a");
 }
 #[test]
 fn four_image_runs() {

@@ -319,7 +319,39 @@ pub static MB4: Product = Product {
     held: &[],
 };
 
-pub static PRODUCTS: [&Product; 6] = [&MEB1, &MB4, &MB5, &MB5A, &VB4, &ZA1];
+/// The later 3C: the pins of the `mb4` with the two keys exchanged.
+pub static MB4A: Product = Product {
+    id: "mb4a",
+    name: "Air Purifier 3C (mb4a)",
+    chip: &STM32F030C8,
+    load: 0x0800_2000,
+    vectors: 0x0800_2000,
+    transfer: Transfer::Padded(56_316),
+    hse_hz: 0,
+    miio: 1,
+    particles: 2,
+    gestures: None,
+    storage: 2,
+    climate_bus: 2,
+    climate: None,
+    gas: false,
+    touch: None,
+    panel: Panel::Digits(Wires::Two { clock: (B, 8), data: (B, 9) }),
+    reader_reset: NONE,
+    fan_clock: (B, 0),
+    fan_fg: (A, 5),
+    fan_brake: (B, 2),
+    guard: (B, 12),
+    lid: None,
+    keys: &[((B, 13), false), ((B, 14), false)],
+    particle_control: (A, 8),
+    buzzer: (A, 7),
+    indicators: &[],
+    eeprom_marker: None,
+    held: &[],
+};
+
+pub static PRODUCTS: [&Product; 7] = [&MEB1, &MB4, &MB4A, &MB5, &MB5A, &VB4, &ZA1];
 
 /// CRC-32 with the reflected polynomial 0xEDB88320, initial value 0 and no
 /// final inversion.
