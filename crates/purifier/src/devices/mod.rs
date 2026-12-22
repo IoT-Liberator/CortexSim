@@ -12,6 +12,7 @@ use cortexsim_core::system::System;
 
 pub mod clrc663;
 pub mod ee24;
+pub mod led_digits;
 pub mod pms;
 pub mod pwm_out;
 pub mod sgp30;
@@ -27,6 +28,7 @@ pub mod uart_feed;
 
 pub use clrc663::{Clrc663, Ntag, Password};
 pub use ee24::Ee24;
+pub use led_digits::LedDigits;
 pub use pms::Pms;
 pub use pwm_out::PwmOut;
 pub use sgp30::Sgp30;

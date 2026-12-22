@@ -18,12 +18,11 @@ SwiftUI, WinUI and GTK4 interfaces may follow.
 - Board: AC-M6-B01 (Air Purifier 3H). The firmware's Renode scenarios are
   ported and compared in RENODE_COMPARISON.md.
 - Boards: Air Purifier Elite, 4, 4 Pro and Smartmi (BOARDS.md), with the
-  firmware's product scenarios; the 4 with an STM32F412 (`mb5a`), with its stock
-  image only.
+  firmware's product scenarios; the 4 with an STM32F412 (`mb5a`) and the
+  3C (`mb4`), with their stock images only.
 
 ## Open
 
-- A board for the Air Purifier 3C (STM32F030C8).
 - The exact chip of the Smartmi, and what BOARDS.md marks as inferred.
 - Use in the CI of the firmware repositories. They still use Renode.
 - Moving RobotSim's Bosch IMU and bq24773 out of `cortexsim-core`, behind the

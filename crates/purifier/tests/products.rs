@@ -168,12 +168,12 @@ fn boots_and_exchanges_miio(id: &str, from: Image) {
     assert!(!text.contains(" 91 "), "{text}");
     s.establish();
     s.run(300);
-    assert!(s.b.oled.counts().0 >= 6144, "display bytes {:?}", s.b.oled.counts());
+    assert!(s.b.display.counts().0 >= 6144, "display bytes {:?}", s.b.display.counts());
     if id == "za1" {
         assert_eq!(s.reg(0x4000_5804) & 63, 60);
         assert_eq!(s.reg(0x4000_581C), 300);
         assert_eq!(s.reg(0x4000_5820), 60);
-        let Display::Ssd1320(d) = &s.b.oled else { panic!("panel") };
+        let Display::Ssd1320(d) = &s.b.display else { panic!("panel") };
         let prefix: String = d.borrow().cmd_log.iter().map(|b| format!("{b:02X}")).collect();
         assert!(prefix.contains("FD12AE200021104F22005F"), "{prefix}");
         // DMA1 channel 5 (DMA0 channel 4 here) carried whole frames, and
@@ -339,12 +339,12 @@ fn runs_with_every_device_live(id: &str, from: Image) {
     assert!(s.b.pms.borrow().frames_sent >= 15);
     s.property(3, if id == "za1" { 6 } else { 4 }, "35");
     assert_eq!(s.get(91, 3).parse::<u32>().unwrap() & !(1 << 5), 0, "faults");
-    let (_, unknown, ignored) = s.b.oled.counts();
+    let (_, unknown, ignored) = s.b.display.counts();
     // The SSD1327 start-up ends with 0xCB, which the datasheet does not
     // list.
     assert_eq!((unknown, ignored), (u64::from(id != "za1"), 0), "display commands");
-    assert!(s.b.oled.on());
-    assert!(s.b.oled.frame().iter().any(|&p| p != 0), "a picture");
+    assert!(s.b.display.on());
+    assert!(s.b.display.frame().iter().any(|&p| p != 0), "a picture");
     assert!(s.b.reset_log.is_empty());
 }
 

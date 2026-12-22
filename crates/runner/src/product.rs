@@ -1,4 +1,4 @@
-//! `cortexsim-run --board <meb1|mb5|mb5a|vb4|za1> <elf | transfer file>`: the
+//! `cortexsim-run --board <meb1|mb4|mb5|mb5a|vb4|za1> <elf | transfer file>`: the
 //! boards of the other purifiers. An ELF is loaded as such, anything else
 //! is taken for a transfer file.
 //!
@@ -6,7 +6,7 @@
 
 use cortexsim_purifier::board::AfterReset;
 use cortexsim_purifier::devices::ssd1327::png_gray8;
-use cortexsim_purifier::product::{Product, ProductBoard, ProductOptions};
+use cortexsim_purifier::product::{Display, Product, ProductBoard, ProductOptions};
 
 pub fn run(args: &[String]) {
     let (mut id, mut file, mut ms, mut strict) = (None, None, 5000u64, true);
@@ -26,7 +26,7 @@ pub fn run(args: &[String]) {
             _ => file = Some(a),
         }
     }
-    let product = id.as_deref().and_then(Product::by_id).expect("--board meb1, mb5, mb5a, vb4 or za1");
+    let product = id.as_deref().and_then(Product::by_id).expect("--board meb1, mb4, mb5, mb5a, vb4 or za1");
     let bytes = std::fs::read(file.expect("a firmware image")).expect("read image");
     let is_elf = bytes.starts_with(b"\x7fELF");
     let b = if is_elf { ProductBoard::new(product, &bytes, opts) } else { ProductBoard::from_transfer(product, &bytes, opts) };
@@ -63,7 +63,7 @@ pub fn run(args: &[String]) {
     }
     let f = b.fan.borrow();
     println!("fan: clock {} Hz, {:.0} rpm, {} starts, {} tach pulses, last start {} us, stop {} us", f.clock_hz(), f.rpm(), f.run_episodes, f.fg_pulses, f.last_start_us, f.last_stop_us);
-    println!("display: on {}, (data, unknown commands, ignored) {:?}", b.oled.on(), b.oled.counts());
+    println!("display: on {}, (data, unknown commands, ignored) {:?}", b.display.on(), b.display.counts());
     println!("particle frames: {}", b.pms.borrow().frames_sent);
     let e = b.ee.borrow();
     println!("eeprom: {} bytes read, {} written", e.read_bytes, e.data_writes);
@@ -79,7 +79,10 @@ pub fn run(args: &[String]) {
     if let Some((uart, path)) = log {
         std::fs::write(path, b.serial[uart].iter().map(|x| x.1).collect::<Vec<u8>>()).expect("write log");
     }
-    if let Some(path) = frame {
-        std::fs::write(path, png_gray8(128, 96, &b.oled.frame())).expect("write frame");
+    if let Display::Digits(d) = &b.display {
+        let d = d.borrow();
+        println!("digits: brightness step {}, segments {:02x?}", d.level, d.ram);
+    } else if let Some(path) = frame {
+        std::fs::write(path, png_gray8(128, 96, &b.display.frame())).expect("write frame");
     }
 }

@@ -1,7 +1,7 @@
 # The boards of the other purifiers
 
-`cortexsim_purifier::product` holds the Elite (`meb1`), 4 (`mb5` and `mb5a`),
-4 Pro (`vb4`) and Smartmi (`za1`): one `Product` table each, and one
+`cortexsim_purifier::product` holds the Elite (`meb1`), 3C (`mb4`),
+4 (`mb5` and `mb5a`), 4 Pro (`vb4`) and Smartmi (`za1`): one `Product` table each, and one
 `ProductBoard` that wires the device models and runs. The 3H has its own board
 (`board.rs`).
 
@@ -9,8 +9,9 @@
 pin maps (`docs/PINMAP_*.md` there) read out of the stock images. That
 firmware is itself a simulator build for `meb1`, `mb5`, `vb4` and `za1`: it was
 never run on a unit. A passing test says that the firmware and these models
-agree. There is no such firmware for the `mb5a`: its wiring was found by running
-the stock image on this board, and only that image tests it.
+agree. There is no such firmware for the `mb4` and `mb5a`: their
+wiring was found by running the stock images on these boards, and only those
+images test it.
 
 ## What is on them
 
@@ -32,6 +33,23 @@ and TIM2 are USART0, I2C0 and TIMER1 of the GD32.
 | Fan clock, tach | PB5, PB4 | PA1, PA0 | PA1, PA0 | PB8, PB9 | PA1, PA0 |
 | Guard, lid (high: open) | PA5, - | PB4, PD2 | PB4, PD2 | PC4, PA5 | PB4, - |
 
+The smaller ones, with a STM32F030C8 that runs at 48 MHz from its internal
+oscillator and the program at 0x08002000:
+
+| | 3C (`mb4`) |
+|---|---|
+| MIIO link | USART1 on PB6, PB7 |
+| Particle sensor, 9600 Bd | USART2 |
+| EEPROM 0x50 | I2C2 |
+| Climate 0x44 | - |
+| Keys, low: power and the other | PB14, PB13 |
+| Digits | clock PB8, data PB9 |
+| Fan clock, tach | PB0, PA5 |
+| Fan brake, low | PB2 |
+| Filter door (high: open) | PB12 |
+
+None has a tag reader.
+
 ## Use
 
 ```rust
@@ -47,7 +65,7 @@ checksums, and places the program where the boot loader would.
 a tag), the particle sensor's period and what follows a reset. From the
 command line: `cortexsim-run --board vb4 <elf or transfer file>`.
 
-For a co-simulation the boards are `meb1`, `mb5`, `mb5a`, `vb4` and `za1`
+For a co-simulation the boards have the same names
 ([COSIM.md](COSIM.md)).
 
 ## What is inferred
@@ -60,6 +78,19 @@ For a co-simulation the boards are `meb1`, `mb5`, `mb5a`, `vb4` and `za1`
   of an STM32F412, sets up its clock and pins like one, uses USART3 and TIM5 on
   pins that part has, and runs without an access the model reports. The package
   and the memory sizes are assumed.
+- **The chip of the 3C.** Its images have the vector table of the
+  STM32F030x8 (32 entries with that part's reserved ones empty), set up HSI, the
+  flash wait state and the pins like one, copy the table to the SRAM because the
+  core has no VTOR, and fit 64 KiB of flash and 8 KiB of SRAM. The C8 is assumed
+  for its 48 pins; the R8 and a compatible part of another maker would run them
+  too.
+- **The LED digits.** The drivers take the commands of the TM1628 family over two
+  wires. The parts, and which segment is which, are not known. The model
+  does not answer: reading keys through the driver is not modelled.
+- **Lines with an unknown other end**: PC13 of the 3C looks like
+  the enable of the Wi-Fi module.
+- **The brake of the 3C** is a guess from its timing: low for some ms around the
+  moment the fan clock stops. By default it does nothing to the fan.
 - **All pins, buses and polarities** (see above), and that nothing else hangs
   on these buses.
 - **The fan.** Tach rate equal to the clock and 15 pulses a turn follow from
@@ -100,7 +131,9 @@ cut, and the top Favorite level with and without a filter tag.
 repository. All of them start, announce themselves, poll the link, take a
 power-on, clock the fan and report the particle value, for 28 s without a
 reset. No CI job runs them. The test accepts a short list of accesses that the chips ignore, such
-as stores to locked flash or to a block without a clock. The host answers
+as stores to locked flash or to a block without a clock; on the STM32F030 the
+registers TIM14 does not have, and an own I2C address that nobody asks
+for. The host answers
 `mac` and, for the Smartmi, `country_code` there: without the first, the 4 and
 4 Pro keep asking and refuse a request that crosses the question.
 

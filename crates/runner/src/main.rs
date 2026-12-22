@@ -2,7 +2,7 @@
 //!
 //! cortexsim-run <elf | --flash-image bin> [--ms N] [--eeprom FILE] [--no-stop-on-strict] [--no-host]
 //!          [--log-usart2 FILE] [--watch HEXADDR]
-//! cortexsim-run --board <meb1|mb5|mb5a|vb4|za1> <elf | transfer file> ...: see product.rs
+//! cortexsim-run --board <meb1|mb4|mb5|mb5a|vb4|za1> <elf | transfer file> ...: see product.rs
 
 mod product;
 

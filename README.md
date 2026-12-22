@@ -24,20 +24,20 @@ the tests compare them with those documents.
 |---|---|---|---|
 | Air Purifier 3H (AC-M6-B01) | STM32F412RE | every Renode suite of the firmware, and more | [comparison](docs/RENODE_COMPARISON.md) |
 | Air Purifier Elite (`meb1`) | STM32F412RE | `products.robot`, 3 scenarios, and one more | [boards](docs/BOARDS.md) |
+| Air Purifier 3C (`mb4`) | STM32F030C8, inferred | none; its stock image runs, see the document | [boards](docs/BOARDS.md) |
 | Air Purifier 4 (`mb5`) | GD32F303RC | the same | [boards](docs/BOARDS.md) |
 | Air Purifier 4 (`mb5a`) | STM32F412RE, inferred | none; its stock image runs, see the document | [boards](docs/BOARDS.md) |
 | Air Purifier 4 Pro (`vb4`) | GD32F303RC | the same | [boards](docs/BOARDS.md) |
 | Smartmi Air Purifier (`za1`) | GD32F303RE, assumed | the same | [boards](docs/BOARDS.md) |
 
-The Air Purifier 3C (STM32F030C8) and the RTL8762CMF have a chip model but no
-board.
+The RTL8762CMF has a chip model but no board.
 
 ## Layout
 
 | Path | What |
 |---|---|
 | `crates/core` (`cortexsim-core`) | Thumb-2 interpreter (M0, M3, M4F), FPv4-SP, DSP, NVIC, SCB, SysTick; chip descriptions (`chip/`) and their peripheral models; the `Mcu` API (`mcu.rs`) with an event scheduler and idle fast-forward |
-| `crates/purifier` (`cortexsim-purifier`) | the 3H board (`board.rs`), the others (`product.rs`) and their devices: fan, SHT3x, SHT4x, gas sensor, EEPROM, touch keys, SSD1327, SSD1320, laser PM sensor, filter RFID, buzzer and LEDs, and the MIIO host on the other end of the serial line |
+| `crates/purifier` (`cortexsim-purifier`) | the 3H board (`board.rs`), the others (`product.rs`) and their devices: fan, SHT3x, SHT4x, gas sensor, EEPROM, touch keys, SSD1327, SSD1320, LED digits, laser PM sensor, filter RFID, buzzer and LEDs, and the MIIO host on the other end of the serial line |
 | `crates/runner` | `cortexsim-run` (a 3H firmware image, or another board with `--board`), `cortexsim-rtl8762c` (an RTL8762C application, with a report of where it stopped), `cortexsim-cosim` (a board driven by another program, [docs/COSIM.md](docs/COSIM.md)) |
 | `probes/` | small firmware of our own that measures a chip model |
 | `tools/cortexsim_cosim.py` | Python client of `cortexsim-cosim`, standard library only |
