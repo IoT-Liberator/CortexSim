@@ -99,6 +99,18 @@ impl Sht3x {
         self.period_ps = None;
     }
 
+    /// The supply was gone: single-shot mode, nothing measured, no
+    /// transfer under way. The values and the injected faults stay.
+    pub fn power_cut(&mut self) {
+        self.period_ps = None;
+        self.single_shot_ready_ps = None;
+        self.fetched = 0;
+        self.cmd.clear();
+        self.out.clear();
+        self.pos = 0;
+        self.status = 0x8010;
+    }
+
     fn completed(&self, now: u64) -> u64 {
         match self.period_ps {
             Some(p) => {
