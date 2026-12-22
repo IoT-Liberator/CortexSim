@@ -1,10 +1,10 @@
 [package]
-name = "pemu-purifier"
+name = "cortexsim-purifier"
 version = "0.1.0"
 edition = "2021"
 license = "MIT"
 publish = false
-description = "Purifier boards for pemu-core: device models, board wiring, MIIO host"
+description = "Purifier boards for cortexsim-core: device models, board wiring, MIIO host"
 
 [dependencies]
-pemu-core = { path = "../core" }
+cortexsim-core = { path = "../core" }

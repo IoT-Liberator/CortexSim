@@ -1,5 +1,5 @@
 [package]
-name = "pemu-core"
+name = "cortexsim-core"
 version = "0.1.0"
 edition = "2021"
 description = "Cortex-M interpreter and STM32-family peripheral models (vendored from RobotSim, derived from danish9661/STM32F1-emulator)"

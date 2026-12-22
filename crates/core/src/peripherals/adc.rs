@@ -56,7 +56,7 @@ impl Inputs {
 }
 
 /// Conversion cycles for a sample-time code: Tconv = (SMP + 12.5) ADC cycles.
-/// With a 1-instr = 1-cycle time base the values are exact integers.
+/// A board clock converts these durations to virtual time below.
 fn conv_cycles(smp: u32) -> u32 {
     match smp & 7 {
         0 => 14,   // 1.5
@@ -93,13 +93,48 @@ fn nominal_channel(ch: u8) -> Option<u32> {
     }
 }
 
+/// Half ADC cycles keep the sample and conversion phases on integral ticks.
+/// Accumulate the oscillator remainder across host batches and scans.
+#[derive(Default)]
+struct Clock {
+    last: u64,
+    elapsed: u64,
+    fraction: u64,
+    denominator: u64,
+}
+
+impl Clock {
+    fn now(&mut self, sys: &System) -> u64 {
+        let Some(board) = sys.p.board_hz.get() else {
+            // CPU-only fixtures have no board timebase.
+            return sys.instruction_count() * 2;
+        };
+        let now = sys.effective_instruction_count();
+        let delta = now.saturating_sub(self.last);
+        self.last = now;
+        if delta == 0 { return self.elapsed; }
+        let Some((source, divisor)) = sys.p.adc_source() else { return self.elapsed };
+        let denominator = u64::from(board) * u64::from(divisor);
+        if self.denominator != denominator {
+            self.fraction = ((u128::from(self.fraction) * u128::from(denominator))
+                / u128::from(self.denominator.max(1))) as u64;
+            self.denominator = denominator;
+        }
+        let scaled = u128::from(delta) * 2 * u128::from(source) + u128::from(self.fraction);
+        self.elapsed += (scaled / u128::from(denominator)) as u64;
+        self.fraction = (scaled % u128::from(denominator)) as u64;
+        self.elapsed
+    }
+}
+
 #[derive(Default, Clone)]
 struct Conv {
-    end_at: u64,     // instruction count when the current conversion completes
+    end_at: u64,     // ADC half-cycle when the current conversion completes
     pos: usize,      // index into the current sequence
     len: usize,      // sequence length
     cycles: u32,     // conversion cycles for this channel (sample + convert)
     cap_start: u32,  // sampling capacitor voltage at the start of the sample window
+    held: Option<(u32, bool)>,
 }
 
 impl Default for Adc {
@@ -120,6 +155,7 @@ impl Default for Adc {
             jdata: [0; 4],
             dr: 0,
             ofr: [0; 4],
+            clock: Clock::default(),
             conv: None,
             jconv: None,
             dma_channel: 0,
@@ -145,6 +181,7 @@ pub struct Adc {
     dr: u32,
     #[allow(dead_code)]
     ofr: [u32; 4],
+    clock: Clock,
     conv: Option<Conv>,
     jconv: Option<Conv>,
     dma_channel: u8,
@@ -273,11 +310,14 @@ impl Adc {
     ];
 
     /// RC sample-and-hold settle: the cap charges from its held voltage toward
-    /// the source over `cycles` (1 instr = 1 cycle). Returns the 12-bit
+    /// the source during acquisition. Returns the 12-bit
     /// voltage the converter samples and updates the held cap level.
     fn rc_settle(&mut self, sys: &System, from: u32, to: u32, cycles: u32) -> u32 {
         let tau = sys.adc.rc_tau.get() as u32;
-        let frac = 1.0 - (-(cycles as f64) / (tau as f64)).exp();
+        // The F1 disconnects its sample capacitor for 12.5 ADC clocks.
+        // CPU-only fixtures keep their original instruction-based model.
+        let sample = f64::from(cycles) - if sys.p.board_hz.get().is_some() { 12.5 } else { 0. };
+        let frac = 1.0 - (-sample / f64::from(tau)).exp();
         let v = from as f64 + (to as f64 - from as f64) * frac;
         let v = v.round().max(0.0).min(4095.0) as u32;
         self.cap_voltage = v;
@@ -285,6 +325,11 @@ impl Adc {
     }
 
     fn start_regular(&mut self, sys: &System) {
+        let now = self.clock.now(sys);
+        self.start_regular_at(sys, now);
+    }
+
+    fn start_regular_at(&mut self, sys: &System, now: u64) {
         if !self.adc_on() || self.conv.is_some() { return; }
         let len = ((self.sqr1 >> 20) & 0xF) as usize + 1;
         // Discontinuous mode (CR1 DISCEN, CONT clear): each trigger converts
@@ -298,11 +343,12 @@ impl Adc {
         let ch = self.regular_channel(start);
         let cycles = self.sample_time(ch);
         self.conv = Some(Conv {
-            end_at: sys.instruction_count() + cycles as u64,
+            end_at: now + 2 * u64::from(cycles),
             pos: start,
             len,
             cycles,
             cap_start: self.cap_voltage,
+            held: None,
         });
         // Regular simultaneous mode (ADC1 CR1 DUALMOD == 0110): ADC2
         // converts its own sequence in lockstep; ADC1_DR packs both on
@@ -313,16 +359,22 @@ impl Adc {
     }
 
     fn start_injected(&mut self, sys: &System) {
+        let now = self.clock.now(sys);
+        self.start_injected_at(now);
+    }
+
+    fn start_injected_at(&mut self, now: u64) {
         if !self.adc_on() || self.jconv.is_some() { return; }
         let len = ((self.jsqr >> 20) & 0x3) as usize + 1;
         let ch = self.injected_channel(0);
         let cycles = self.sample_time(ch);
         self.jconv = Some(Conv {
-            end_at: sys.instruction_count() + cycles as u64,
+            end_at: now + 2 * u64::from(cycles),
             pos: 0,
             len,
             cycles,
             cap_start: self.cap_voltage,
+            held: None,
         });
     }
 
@@ -338,7 +390,7 @@ impl Adc {
         // the simulation source (adc_set_sim_value) is served exactly, so the
         // legacy tests and firmware keep their deterministic readings.
         let ch = self.regular_channel(c.pos);
-        let (target, real) = self.channel_voltage(sys, ch);
+        let (target, real) = c.held.unwrap_or_else(|| self.channel_voltage(sys, ch));
         self.dr = if real {
             self.rc_settle(sys, c.cap_start, target, c.cycles)
         } else {
@@ -373,9 +425,19 @@ impl Adc {
             self.conv = None;
             self.disc_next = 0;
             if self.cr2 & CONT != 0 {
-                self.start_regular(sys); // CONT: restart the sequence
+                // A hardware scan restarts at EOC. CPU-only fixtures have
+                // historically restarted at the host batch boundary.
+                if sys.p.board_hz.get().is_some() {
+                    self.start_regular_at(sys, now);
+                } else {
+                    self.start_regular(sys);
+                }
             } else if self.cr1 & (1 << 10) != 0 {
-                self.start_injected(sys); // JAUTO: injected follows regular
+                if sys.p.board_hz.get().is_some() {
+                    self.start_injected_at(now);
+                } else {
+                    self.start_injected(sys);
+                }
             }
         } else if self.cr1 & (1 << 11) != 0 && self.cr2 & CONT == 0
             && (c.pos + 1) % (((self.cr1 >> 13) & 7) as usize + 1) == 0
@@ -388,20 +450,18 @@ impl Adc {
             let ch = self.regular_channel(c.pos + 1);
             let cycles = self.sample_time(ch);
             self.conv = Some(Conv {
-                end_at: now + cycles as u64,
+                end_at: now + 2 * u64::from(cycles),
                 pos: c.pos + 1,
                 len: c.len,
                 cycles,
                 cap_start: self.cap_voltage,
+                held: None,
             });
         }
     }
 
     fn advance_injected(&mut self, sys: &System, c: &Conv, now: u64) {
-        let (target, real) = {
-            let ch = self.injected_channel(c.pos);
-            self.channel_voltage(sys, ch)
-        };
+        let (target, real) = c.held.unwrap_or_else(|| self.channel_voltage(sys, self.injected_channel(c.pos)));
         let dr = if real {
             self.rc_settle(sys, c.cap_start, target, c.cycles)
         } else {
@@ -423,17 +483,18 @@ impl Adc {
         if last {
             self.jconv = None;
             if self.cr2 & CONT != 0 {
-                self.start_injected(sys);
+                self.start_injected_at(now);
             }
         } else {
             let ch = self.injected_channel(c.pos + 1);
             let cycles = self.sample_time(ch);
             self.jconv = Some(Conv {
-                end_at: now + cycles as u64,
+                end_at: now + 2 * u64::from(cycles),
                 pos: c.pos + 1,
                 len: c.len,
                 cycles,
                 cap_start: self.cap_voltage,
+                held: None,
             });
         }
     }
@@ -443,10 +504,15 @@ impl Peripheral for Adc {
     /// NRST aborts any in-flight conversion (silicon resets the ADC
     /// registers; a CONT-mode conversion started pre-reset must not
     /// complete instantly post-reset off a stale end_at).
-    fn rebase_clock(&mut self, _sys: &System, _now: u64) {
+    fn rebase_clock(&mut self, _sys: &System, now: u64) {
         self.conv = None;
         self.jconv = None;
+        self.clock = Clock { last: now, ..Clock::default() };
         self.disc_next = 0;
+    }
+
+    fn tick_frozen(&mut self, sys: &System) {
+        self.clock.last = sys.effective_instruction_count();
     }
 
     fn adc_dual_slave_start(&mut self, sys: &System) {
@@ -458,8 +524,7 @@ impl Peripheral for Adc {
         // Complete an in-flight conversion immediately (dual lockstep:
         // same start and rate as the master, so only sub-tick order).
         if let Some(c) = self.conv.clone() {
-            let now = sys.instruction_count();
-            self.advance_regular(sys, &c, now);
+            self.advance_regular(sys, &c, c.end_at);
         }
     }
     fn adc_data_reg(&self) -> u32 {
@@ -492,7 +557,11 @@ impl Peripheral for Adc {
     }
 
     fn tick(&mut self, sys: &System) {
-        let now = sys.instruction_count();
+        if self.conv.is_none() && self.jconv.is_none() {
+            self.fire_interrupts(sys);
+            return;
+        }
+        let now = self.clock.now(sys);
         loop {
             let done = self.conv.as_ref().filter(|c| now >= c.end_at).cloned();
             match done {
@@ -503,8 +572,23 @@ impl Peripheral for Adc {
         loop {
             let done = self.jconv.as_ref().filter(|c| now >= c.end_at).cloned();
             match done {
-                Some(c) => self.advance_injected(sys, &c, now),
+                Some(c) => {
+                    let at = if sys.p.board_hz.get().is_some() { c.end_at } else { now };
+                    self.advance_injected(sys, &c, at);
+                }
                 None => break,
+            }
+        }
+        // Latch the source when a board batch reaches the end of sampling.
+        // Later GPIO selector changes cannot affect the conversion in progress.
+        if sys.p.board_hz.get().is_some() {
+            if let Some(c) = self.conv.as_ref().filter(|c| c.held.is_none() && now >= c.end_at - 25) {
+                let held = self.channel_voltage(sys, self.regular_channel(c.pos));
+                self.conv.as_mut().unwrap().held = Some(held);
+            }
+            if let Some(c) = self.jconv.as_ref().filter(|c| c.held.is_none() && now >= c.end_at - 25) {
+                let held = self.channel_voltage(sys, self.injected_channel(c.pos));
+                self.jconv.as_mut().unwrap().held = Some(held);
             }
         }
         self.fire_interrupts(sys);
@@ -577,6 +661,123 @@ impl Peripheral for Adc {
             0x34 => self.sqr3 = value,
             0x38 => self.jsqr = value,
             _ => {}
+        }
+    }
+}
+
+#[cfg(test)]
+mod board_timing {
+    use crate::{Mcu, VmEvent};
+
+    const ADC1: u32 = 0x4001_2400;
+    const ADC3: u32 = 0x4001_3c00;
+    const CFGR: u32 = 0x4002_1004;
+    const PLL72: u32 = (7 << 18) | (1 << 16) | 2;
+    const START: u32 = 1 | (1 << 22);
+
+    fn board(cfgr: u32) -> Mcu {
+        let mut mcu = Mcu::default();
+        mcu.init();
+        mcu.sys().p.board_clock(72_000_000);
+        mcu.periph_write(CFGR, 4, cfgr);
+        mcu
+    }
+
+    fn conversions(mcu: &Mcu, ticks: u32) -> [usize; 3] {
+        mcu.step_batch(ticks);
+        let mut counts = [0; 3];
+        for event in mcu.take_events() {
+            if let VmEvent::AdcDone { adc, .. } = event {
+                counts[adc as usize - 1] += 1;
+            }
+        }
+        counts
+    }
+
+    #[test]
+    fn adc_board_respects_pclk2_and_all_four_adc_prescalers() {
+        for (cfgr, duration) in [
+            (0, 41 * 2 * 9), // HSI 8 MHz
+            (PLL72 | (2 << 14), 41 * 6),
+            (PLL72 | (4 << 11) | (1 << 14), 41 * 2 * 4),
+            (PLL72 | (8 << 4) | (3 << 14), 41 * 2 * 8),
+        ] {
+            let mcu = board(cfgr);
+            mcu.periph_write(ADC1 + 16, 4, 3); // 28.5 sample + 12.5 conversion
+            mcu.periph_write(ADC1 + 8, 4, START);
+            assert_eq!(conversions(&mcu, duration - 1), [0, 0, 0]);
+            assert_eq!(conversions(&mcu, 1), [1, 0, 0]);
+        }
+    }
+
+    #[test]
+    fn adc_board_stop_freezes_the_remaining_conversion() {
+        let mcu = board(PLL72 | (2 << 14));
+        mcu.periph_write(ADC1 + 8, 4, START);
+        assert_eq!(conversions(&mcu, 12), [0; 3]);
+        mcu.periph_write(0xe000_ed10, 4, 4);
+        mcu.sys().cpu_sleeping.set(true);
+        assert_eq!(conversions(&mcu, 72_000), [0; 3]);
+        mcu.sys().cpu_sleeping.set(false);
+        assert_eq!(conversions(&mcu, 71), [0; 3]);
+        assert_eq!(conversions(&mcu, 1), [1, 0, 0]);
+    }
+
+    #[test]
+    fn adc_board_pa0_holds_the_mux_level_after_the_sample_window() {
+        use crate::peripherals::gpio::AnalogMux;
+        let mcu = board(PLL72 | (2 << 14));
+        mcu.periph_write(0x4001_1404, 4, 0x4444_3434); // PD9, PD11 as outputs
+        mcu.sys().p.gpio.borrow_mut().analog_mux = Some(AnalogMux {
+            output: [0, 0], select: [[3, 9], [3, 11]], bank: None,
+            levels: [[Some(1000), Some(2000), Some(3000), Some(4000)]; 2],
+        });
+        mcu.periph_write(ADC3 + 16, 4, 7);
+        mcu.periph_write(ADC3 + 8, 4, START);
+        // 239.5 ADC clocks sample + 12.5 converting, six board ticks each.
+        assert_eq!(conversions(&mcu, 1437), [0; 3]);
+        mcu.periph_write(0x4001_140c, 4, 1 << 9);
+        assert_eq!(conversions(&mcu, 75), [0, 0, 1]);
+        assert_eq!(mcu.periph_read(ADC3 + 0x4c, 4), 1000);
+        mcu.periph_write(ADC3 + 8, 4, START);
+        assert_eq!(conversions(&mcu, 1512), [0, 0, 1]);
+        assert_eq!(mcu.periph_read(ADC3 + 0x4c, 4), 3000);
+    }
+
+    #[test]
+    fn adc_board_uses_only_the_acquisition_time_for_the_capacitor() {
+        let mcu = board(PLL72 | (2 << 14));
+        mcu.gpio_set_analog(0, 0, 4095);
+        mcu.adc_set_rc_tau(12);
+        mcu.periph_write(ADC3 + 8, 4, START);
+        assert_eq!(conversions(&mcu, 84), [0, 0, 1]);
+        // 4095 * (1 - exp(-1.5 / 12)). The other 12.5 cycles hold the charge.
+        assert_eq!(mcu.periph_read(ADC3 + 0x4c, 4), 481);
+    }
+
+    #[test]
+    fn adc_board_continuous_scans_do_not_drift_with_batch_size() {
+        for chunk in [128, 72_000] {
+            let mcu = board(PLL72 | (2 << 14));
+            for base in [ADC1, ADC3] {
+                mcu.periph_write(base + 0x2c, 4, 6 << 20);
+                mcu.periph_write(base + 0x30, 4, 6);
+                mcu.periph_write(base + 0x34, 4, (1 << 5) | (2 << 10) | (3 << 15) | (4 << 20) | (5 << 25));
+                let times = if base == ADC1 { 3 * 0o111111 } else { 0o777777 };
+                mcu.periph_write(base + 16, 4, times | (7 << 18));
+                mcu.periph_write(base + 8, 4, START | super::CONT);
+            }
+            // In 1 ms at 12 MHz: 12000 ADC clocks. ADC1 = 24 full scans
+            // of 498 cycles plus one rank. ADC3 = 6 scans of 1764 plus 5.
+            let mut sum = [0; 3];
+            let mut remaining = 72_000;
+            while remaining != 0 {
+                let elapsed = remaining.min(chunk);
+                let counts = conversions(&mcu, elapsed);
+                for i in 0..3 { sum[i] += counts[i]; }
+                remaining -= elapsed;
+            }
+            assert_eq!(sum, [169, 0, 47]);
         }
     }
 }

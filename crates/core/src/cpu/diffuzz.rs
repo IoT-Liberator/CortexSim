@@ -41,8 +41,8 @@ fn fill_pattern(mem: &mut FlatMemory) {
 
 fn mem_hash(mem: &FlatMemory) -> u64 {
     let mut h: u64 = 0xcbf29ce484222325;
-    for b in mem.flash.iter().chain(mem.ram.iter()) {
-        h ^= *b as u64;
+    for b in mem.flash.iter().map(std::cell::Cell::get).chain(mem.ram.iter().copied()) {
+        h ^= b as u64;
         h = h.wrapping_mul(0x100000001b3);
     }
     h

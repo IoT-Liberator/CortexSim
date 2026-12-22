@@ -64,7 +64,7 @@ fn a_button_chirps_without_a_link_and_with_buzzer_enabled() {
     assert!((8..=18).contains(&n), "buzzer: enabled chirp duration incorrect ({n})");
     // The chirp length on the pin, exactly.
     let b = s.b.buzzer.borrow();
-    let last_on = b.history.iter().rev().find(|h| matches!(h.1, pemu_core::f4::Wave::Periodic { .. })).unwrap().0;
+    let last_on = b.history.iter().rev().find(|h| matches!(h.1, cortexsim_core::f4::Wave::Periodic { .. })).unwrap().0;
     eprintln!("chirp: {} us of tone", b.toggling_ps(last_on, u64::MAX) / 1_000_000);
 }
 

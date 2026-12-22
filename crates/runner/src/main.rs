@@ -1,11 +1,11 @@
-//! pemu-run: boot app-3h on the AC-M6-B01 board model and report.
+//! cortexsim-run: boot app-3h on the AC-M6-B01 board model and report.
 //!
-//! pemu-run <elf | --flash-image bin> [--ms N] [--eeprom FILE] [--no-stop-on-strict] [--no-host]
+//! cortexsim-run <elf | --flash-image bin> [--ms N] [--eeprom FILE] [--no-stop-on-strict] [--no-host]
 //!          [--log-usart2 FILE] [--watch HEXADDR]
 
-use pemu_core::cpu::Memory;
-use pemu_core::mcu::Stop;
-use pemu_purifier::board::{Board, Options};
+use cortexsim_core::cpu::Memory;
+use cortexsim_core::mcu::Stop;
+use cortexsim_purifier::board::{Board, Options};
 use std::time::Instant;
 
 fn main() {
@@ -34,7 +34,7 @@ fn main() {
             "--no-host" => opts.host_step_ms = 0,
             "--flash-image" => flash_image = true,
             "--defmt" => defmt = true,
-            "--bench-fan" => opts.fan = pemu_purifier::devices::fan::FanParams::bench_3h(),
+            "--bench-fan" => opts.fan = cortexsim_purifier::devices::fan::FanParams::bench_3h(),
             "--watch" => {
                 i += 1;
                 watch.push(u32::from_str_radix(args[i].trim_start_matches("0x"), 16).expect("hex address"));
@@ -47,7 +47,7 @@ fn main() {
         }
         i += 1;
     }
-    let elf = elf.expect("usage: pemu-run <elf> [--ms N]");
+    let elf = elf.expect("usage: cortexsim-run <elf> [--ms N]");
     let bytes = std::fs::read(&elf).expect("read elf");
     let mut b = if flash_image { Board::from_flash_image(&bytes, opts) } else { Board::new(&bytes, opts) }.expect("board");
     b.mcu.stop_on_strict = stop_on_strict;
@@ -60,7 +60,7 @@ fn main() {
     if let Ok(v) = std::env::var("PEMU_STEP_FROM") {
         let from: u64 = v.parse().unwrap();
         let until = from;
-        let mut h = |_: &pemu_core::system::System, _: u64| -> Result<Option<u64>, ()> { Ok(None) };
+        let mut h = |_: &cortexsim_core::system::System, _: u64| -> Result<Option<u64>, ()> { Ok(None) };
         let st = b.mcu.run_until(until, &mut h);
         println!("stepping from {} ({:?})", b.mcu.now(), st);
         for _ in 0..200 {
@@ -176,7 +176,7 @@ fn main() {
         }
     }
     if defmt {
-        let t = pemu_purifier::defmt::Table::from_elf(&bytes).expect("defmt table");
+        let t = cortexsim_purifier::defmt::Table::from_elf(&bytes).expect("defmt table");
         let data: Vec<u8> = b.serial[2].iter().map(|x| x.1).collect();
         for l in t.decode_stream(&data) {
             println!("defmt: {l}");

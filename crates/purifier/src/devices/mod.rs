@@ -1,14 +1,14 @@
-//! Board devices of the purifier boards. They live outside `pemu-core`
+//! Board devices of the purifier boards. They live outside `cortexsim-core`
 //! and see the chip only through its pins, buses and serial lines:
 //!
 //! - [`Device`] for anything that reacts to pin levels or waveforms or acts
 //!   on its own at scheduled times (fan, switches, sensors on a UART);
-//! - `pemu_core::f4::I2cDevice` / `SpiDevice` for bus targets.
+//! - `cortexsim_core::f4::I2cDevice` / `SpiDevice` for bus targets.
 //!
 //! Times are picoseconds of virtual time (`Io::now_ps`).
 
-use pemu_core::f4::{PinEvent, WaveEvent};
-use pemu_core::system::System;
+use cortexsim_core::f4::{PinEvent, WaveEvent};
+use cortexsim_core::system::System;
 
 pub mod clrc663;
 pub mod ee24;

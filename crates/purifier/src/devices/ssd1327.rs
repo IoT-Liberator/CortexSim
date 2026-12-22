@@ -14,8 +14,8 @@
 //! blocks, as the goldens are written).
 
 use super::{Device, Io};
-use pemu_core::f4::{PinEvent, SpiDevice};
-use pemu_core::system::System;
+use cortexsim_core::f4::{PinEvent, SpiDevice};
+use cortexsim_core::system::System;
 
 pub struct Ssd1327 {
     /// (port, pin) of chip select, data/command and reset.

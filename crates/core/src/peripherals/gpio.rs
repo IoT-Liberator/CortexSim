@@ -511,7 +511,12 @@ impl Gpio {
 
 impl Peripheral for Gpio {
     fn peek(&self, offset: u32) -> Option<u32> {
-        (offset == 0x0c).then_some(self.odr)
+        match offset {
+            0x00 => Some(self.crl),
+            0x04 => Some(self.crh),
+            0x0c => Some(self.odr),
+            _ => None,
+        }
     }
 
     fn read(&mut self, sys: &System, offset: u32) -> u32 {

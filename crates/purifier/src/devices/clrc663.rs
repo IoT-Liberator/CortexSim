@@ -26,8 +26,8 @@
 //! PWD_AUTH and keeps it, so the firmware's own derivation is exercised
 //! without this repository holding it; [`Password::Fixed`] refuses others.
 
-use pemu_core::f4::{F4Hub, I2cDevice};
-use pemu_core::system::System;
+use cortexsim_core::f4::{F4Hub, I2cDevice};
+use cortexsim_core::system::System;
 use std::collections::VecDeque;
 
 pub const ADDRESS: u8 = 0x28;
@@ -556,7 +556,7 @@ mod tests {
 
     #[test]
     fn the_reader_answers_only_with_its_reset_line_low() {
-        let m = pemu_core::mcu::Mcu::new(&pemu_core::chip::STM32F412RE);
+        let m = cortexsim_core::mcu::Mcu::new(&cortexsim_core::chip::STM32F412RE);
         let sys = &m.sys;
         let mut r = Clrc663::new((1, 8));
         sys.p.f4.drive_pin(sys, 1, 8, Some(true));

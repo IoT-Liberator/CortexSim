@@ -15,8 +15,8 @@
 //! everything, as if absent), `lose_mode` (periodic mode lost, as after a
 //! supply glitch).
 
-use pemu_core::f4::{F4Hub, I2cDevice};
-use pemu_core::system::System;
+use cortexsim_core::f4::{F4Hub, I2cDevice};
+use cortexsim_core::system::System;
 
 const PS_PER_MS: u64 = 1_000_000_000;
 
@@ -231,8 +231,8 @@ impl I2cDevice for Sht3x {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use pemu_core::chip::STM32F412RE;
-    use pemu_core::mcu::Mcu;
+    use cortexsim_core::chip::STM32F412RE;
+    use cortexsim_core::mcu::Mcu;
 
     fn cmd(s: &mut Sht3x, sys: &System, c: [u8; 2]) {
         assert!(s.start(sys, false));

@@ -73,7 +73,16 @@ impl Peripheral for Afio {
     fn write(&mut self, _sys: &System, offset: u32, value: u32) {
         match offset {
             0x00 => self.evcr = value & 0xFF,
-            0x04 => self.mapr = value,
+            0x04 => {
+                // SWJ_CFG is write-only. A read/modify/write of unrelated
+                // remap bits can present a reserved debug encoding. Keep
+                // the last valid mux in that case, still applying the remap.
+                const SWJ: u32 = 7 << 24;
+                self.mapr = match (value >> 24) & 7 {
+                    0 | 1 | 2 | 4 => value,
+                    _ => (value & !SWJ) | (self.mapr & SWJ),
+                };
+            }
             0x08..=0x14 => {
                 let i = ((offset - 0x08) / 4) as usize;
                 if let Some(r) = self.exticr.get_mut(i) { *r = value; }
@@ -81,5 +90,41 @@ impl Peripheral for Afio {
             0x1C => self.mapr2 = value & 0x07,
             _ => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::test_util::with_sys;
+
+    #[test]
+    fn panel_jtag_release_survives_reserved_debug_bits_while_remapping() {
+        with_sys(|sys| {
+            const MAPR: u32 = 0x4001_0004;
+            sys.p.write(sys, 0x4002_1018, 4, 9); // GPIOB and AFIO
+            sys.p.write(sys, MAPR, 4, 2 << 24);
+            sys.p.write(sys, MAPR, 4, (7 << 24) | (3 << 8));
+            assert_eq!(sys.p.afio_swj_cfg(), 2);
+            assert_eq!(sys.p.tim_chan_pin(2, 1), 0x13);
+            let crl = 0x4001_0c00;
+            let v = sys.p.read(sys, crl, 4);
+            sys.p.write(sys, crl, 4, (v & !0xf000) | 0xb000);
+            assert_eq!(sys.p.read(sys, crl, 4) & 0xf000, 0xb000);
+            sys.p.write(sys, MAPR, 4, 0);
+            assert_eq!(sys.p.afio_swj_cfg(), 0);
+        });
+    }
+
+    #[test]
+    fn panel_full_and_partial_tim2_remaps_keep_different_pads() {
+        with_sys(|sys| {
+            for (code, expected) in [
+                [0x00, 0x01, 0x02, 0x03], [0x0f, 0x13, 0x02, 0x03],
+                [0x00, 0x01, 0x1a, 0x1b], [0x0f, 0x13, 0x1a, 0x1b],
+            ].into_iter().enumerate() {
+                sys.p.write(sys, 0x4001_0004, 4, (code as u32) << 8);
+                assert_eq!([0, 1, 2, 3].map(|i| sys.p.tim_chan_pin(2, i)), expected);
+            }
+        });
     }
 }

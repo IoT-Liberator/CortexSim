@@ -21,9 +21,9 @@
 //! `PEMU_E2E_TRACE=1` prints every exchange and status change.
 
 
-use pemu_core::cpu::Memory;
-use pemu_core::mcu::Stop;
-use pemu_purifier::board::{AfterReset, Board, Options};
+use cortexsim_core::cpu::Memory;
+use cortexsim_core::mcu::Stop;
+use cortexsim_purifier::board::{AfterReset, Board, Options};
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
@@ -222,7 +222,7 @@ impl E2e {
     /// verifies the slot and hands off.
     fn power_on_with(image: Img, test: &str) -> Option<E2e> {
         let im = inputs()?;
-        let scratch = std::env::temp_dir().join(format!("pemu-e2e-{}-{test}", std::process::id()));
+        let scratch = std::env::temp_dir().join(format!("cortexsim-e2e-{}-{test}", std::process::id()));
         std::fs::create_dir_all(&scratch).unwrap();
         let stock_path = scratch.join("stock-standin.slot.bin");
         std::fs::write(&stock_path, &im.stock).unwrap();
@@ -485,7 +485,7 @@ impl E2e {
 /// not at all: sectors 3, 4 and 5 erased (x8, typical) and every byte
 /// programmed on its own (16 us each, `flash.rs`).
 fn copy_ms(image: &[u8]) -> u64 {
-    use pemu_core::f4::flash::erase_us;
+    use cortexsim_core::f4::flash::erase_us;
     ((3..=5).map(|s| erase_us(s, 0)).sum::<u64>() + image.len() as u64 * 16) / 1000
 }
 
@@ -609,7 +609,7 @@ fn mcu_power_cut_during_the_copy_still_ends_with_the_new_firmware() {
     // slots: time to arm the trap on its write to the middle of the image.
     s.arm_trap(COPY_MIDDLE);
     // Renode allows 2000 ms; the three sector erases come first here.
-    let erases = (3..=5).map(|n| pemu_core::f4::flash::erase_us(n, 0)).sum::<u64>() / 1000;
+    let erases = (3..=5).map(|n| cortexsim_core::f4::flash::erase_us(n, 0)).sum::<u64>() / 1000;
     s.run_until("trapped", 2000 + erases, |s| s.trapped == 1);
     s.copy_pending = None;
     s.should(

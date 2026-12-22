@@ -1,5 +1,5 @@
 [package]
-name = "pemu-run"
+name = "cortexsim-run"
 version = "0.1.0"
 edition = "2021"
 license = "MIT"
@@ -7,5 +7,5 @@ publish = false
 description = "Headless runner: boot a purifier board, drive the MIIO host, time it"
 
 [dependencies]
-pemu-core = { path = "../core" }
-pemu-purifier = { path = "../purifier" }
+cortexsim-core = { path = "../core" }
+cortexsim-purifier = { path = "../purifier" }

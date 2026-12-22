@@ -5,7 +5,7 @@
 
 mod common;
 use common::*;
-use pemu_purifier::devices::{Ntag, Password};
+use cortexsim_purifier::devices::{Ntag, Password};
 
 const SIM: &str = "PEMU_APP3H_SIM_ELF";
 const UID: [u8; 7] = [0x04, 0x31, 0x41, 0x59, 0x26, 0x53, 0x58];
