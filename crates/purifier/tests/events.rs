@@ -4,7 +4,7 @@
 
 mod common;
 use common::*;
-use pemu_purifier::miio::EventAnswer;
+use cortexsim_purifier::miio::EventAnswer;
 
 const SIM: &str = "PEMU_APP3H_SIM_ELF";
 

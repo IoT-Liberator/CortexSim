@@ -10,9 +10,9 @@
 //! A test whose image is not set is skipped with a note.
 #![allow(dead_code)]
 
-use pemu_core::mcu::Stop;
-use pemu_purifier::board::{Board, Options};
-use pemu_purifier::defmt::Table;
+use cortexsim_core::mcu::Stop;
+use cortexsim_purifier::board::{Board, Options};
+use cortexsim_purifier::defmt::Table;
 
 pub struct Sim {
     pub b: Board,
@@ -45,7 +45,7 @@ pub fn prepare_with(var: &str, f: impl FnOnce(&mut Options)) -> Option<Sim> {
     // PEMU_FAN=bench: the 3H bench profile (FG = clock, inertia) instead
     // of the Renode placeholders.
     if std::env::var("PEMU_FAN").as_deref() == Ok("bench") {
-        o.fan = pemu_purifier::devices::fan::FanParams::bench_3h();
+        o.fan = cortexsim_purifier::devices::fan::FanParams::bench_3h();
     }
     f(&mut o);
     let b = Board::new(&elf, o).expect("board");
@@ -101,7 +101,7 @@ impl Sim {
         let sys = &self.b.mcu.sys;
         // Code space (flash, its alias) and SRAM: memory; the rest: the bus.
         if addr < 0x4000_0000 {
-            use pemu_core::cpu::Memory;
+            use cortexsim_core::cpu::Memory;
             self.b.mcu.mem.read32(addr)
         } else {
             sys.p.read(sys, addr, 4)
@@ -111,7 +111,7 @@ impl Sim {
     /// interface's program sequence is bypassed), the rest through the bus.
     pub fn write32(&mut self, addr: u32, v: u32) {
         if (0x2000_0000..0x4000_0000).contains(&addr) {
-            use pemu_core::cpu::Memory;
+            use cortexsim_core::cpu::Memory;
             self.b.mcu.mem.write32(addr, v);
         } else if addr < 0x2000_0000 {
             self.b.mcu.load(&v.to_le_bytes(), addr);
@@ -124,12 +124,12 @@ impl Sim {
         if addr < 0x2000_0000 {
             self.b.mcu.load(&[v], addr);
         } else {
-            use pemu_core::cpu::Memory;
+            use cortexsim_core::cpu::Memory;
             self.b.mcu.mem.write8(addr, v);
         }
     }
     pub fn read8(&self, addr: u32) -> u8 {
-        use pemu_core::cpu::Memory;
+        use cortexsim_core::cpu::Memory;
         self.b.mcu.mem.read8(addr)
     }
     pub fn symbol(&self, name: &str) -> u32 {
@@ -179,7 +179,7 @@ impl Sim {
     pub fn host_get(&mut self, siid: u32, piid: u32) -> String {
         let line = self.host_ask(&format!("down get_properties {siid} {piid}"), 2000);
         let words: Vec<&str> = line.split(' ').skip(1).collect();
-        let t = pemu_purifier::miio::tokens(&words);
+        let t = cortexsim_purifier::miio::tokens(&words);
         if t[2] != "0" {
             return t[2].clone();
         }
@@ -401,7 +401,7 @@ pub fn key_events_between(before: [u32; 4], after: [u32; 4]) -> Vec<(u32, bool)>
 pub fn golden(name: &str) -> Option<Vec<u8>> {
     let dir = std::env::var("PEMU_GOLDEN_UI").ok()?;
     let data = std::fs::read(format!("{dir}/{name}.png")).unwrap_or_else(|e| panic!("golden {name}: {e}"));
-    let (w, h, px) = pemu_purifier::devices::ssd1327::read_png_gray8(&data).expect("golden: unexpected PNG encoding");
+    let (w, h, px) = cortexsim_purifier::devices::ssd1327::read_png_gray8(&data).expect("golden: unexpected PNG encoding");
     assert_eq!((w, h), (128, 96), "golden {name}: size");
     Some(px)
 }

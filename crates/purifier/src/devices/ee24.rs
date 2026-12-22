@@ -17,8 +17,8 @@
 //! from now, `noisy` changes the first byte of every read transfer.
 //! [`Ee24::renode_default`] holds what that model holds after reset.
 
-use pemu_core::f4::{F4Hub, I2cDevice};
-use pemu_core::system::System;
+use cortexsim_core::f4::{F4Hub, I2cDevice};
+use cortexsim_core::system::System;
 
 pub struct Ee24 {
     pub memory: Vec<u8>,
@@ -198,8 +198,8 @@ impl I2cDevice for Ee24 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use pemu_core::chip::STM32F412RE;
-    use pemu_core::mcu::Mcu;
+    use cortexsim_core::chip::STM32F412RE;
+    use cortexsim_core::mcu::Mcu;
 
     fn write(e: &mut Ee24, sys: &System, addr: u16, data: &[u8]) -> bool {
         if !e.start(sys, false) {

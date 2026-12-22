@@ -4,7 +4,7 @@
 
 mod common;
 use common::*;
-use pemu_core::mcu::TornErase;
+use cortexsim_core::mcu::TornErase;
 
 const SIM: &str = "PEMU_APP3H_SIM_ELF";
 const FLASH_SR: u32 = 0x4002_3C0C;

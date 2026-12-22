@@ -1,4 +1,4 @@
-//! Purifier boards for pemu-core: device models, board wiring and the
+//! Purifier boards for cortexsim-core: device models, board wiring and the
 //! MIIO host used by the headless runner and the tests.
 
 pub mod board;

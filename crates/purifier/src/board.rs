@@ -9,10 +9,10 @@ use crate::devices::switch::Switch;
 use crate::devices::{Clrc663, Device, Ee24, Io, Ntag, Password, Pms, PwmOut, Ssd1327, Sht3x, Touch};
 use crate::elf::Elf;
 use crate::miio::MiioHost;
-use pemu_core::chip::STM32F412RE;
-use pemu_core::f4::UartByte;
-use pemu_core::mcu::{Mcu, Stop};
-use pemu_core::system::System;
+use cortexsim_core::chip::STM32F412RE;
+use cortexsim_core::f4::UartByte;
+use cortexsim_core::mcu::{Mcu, Stop};
+use cortexsim_core::system::System;
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -121,8 +121,8 @@ pub struct Board {
     host_rx: Vec<u8>,
 }
 
-fn wave_words(e: &pemu_core::f4::WaveEvent) -> [u64; 5] {
-    use pemu_core::f4::Wave;
+fn wave_words(e: &cortexsim_core::f4::WaveEvent) -> [u64; 5] {
+    use cortexsim_core::f4::Wave;
     let (a, b, c) = match e.wave {
         Wave::Level(l) => (u64::from(l), 0, 0),
         Wave::Periodic { rise_ps, period_ps, high_ps } => (rise_ps, period_ps, high_ps),
@@ -316,7 +316,7 @@ impl Board {
     /// A reset from the NRST pin (the reset button, or a supervisor), now.
     pub fn pin_reset(&mut self) {
         let boot = (self.opts.after_reset == AfterReset::Boot).then_some(self.boot_vtor);
-        self.mcu.system_reset(pemu_core::f4::rcc::CSR_PINRSTF, boot);
+        self.mcu.system_reset(cortexsim_core::f4::rcc::CSR_PINRSTF, boot);
         self.reset_log.push((self.mcu.ns(), "NRST"));
     }
 
@@ -407,7 +407,7 @@ impl Board {
                 let until = self.mcu.cycle_at_ns(target_ns);
                 let st = self.mcu.run_until(until, &mut hook);
                 if let Stop::ResetRequest(why) = st {
-                    use pemu_core::f4::rcc::{CSR_IWDGRSTF, CSR_PINRSTF, CSR_SFTRSTF};
+                    use cortexsim_core::f4::rcc::{CSR_IWDGRSTF, CSR_PINRSTF, CSR_SFTRSTF};
                     // An internal reset also drives NRST low (PINRSTF).
                     let cause = if why == "IWDG" { CSR_IWDGRSTF } else { CSR_SFTRSTF };
                     let boot = (self.opts.after_reset == AfterReset::Boot).then_some(self.boot_vtor);

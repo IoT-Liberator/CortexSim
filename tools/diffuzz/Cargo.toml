@@ -1,15 +1,15 @@
 [package]
-name = "pemu-diffuzz"
+name = "cortexsim-diffuzz"
 version = "0.1.0"
 edition = "2021"
 license = "MIT"
 publish = false
-description = "Differential fuzzing of pemu-core's FPv4-SP and DSP instructions against Unicorn"
+description = "Differential fuzzing of cortexsim-core's FPv4-SP and DSP instructions against Unicorn"
 
 [workspace]
 
 [dependencies]
-pemu-core = { path = "../../crates/core" }
+cortexsim-core = { path = "../../crates/core" }
 
 [profile.release]
 debug = 1

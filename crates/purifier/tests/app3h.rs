@@ -8,8 +8,8 @@
 //!   PEMU_APP3H_SIM_ELF=.../sim/thumbv7em-none-eabihf/release/app-3h
 //! A test whose variable is unset is skipped with a note.
 
-use pemu_core::mcu::Stop;
-use pemu_purifier::board::{Board, Options, Trace};
+use cortexsim_core::mcu::Stop;
+use cortexsim_purifier::board::{Board, Options, Trace};
 
 fn elf(var: &str) -> Option<Vec<u8>> {
     match std::env::var(var) {

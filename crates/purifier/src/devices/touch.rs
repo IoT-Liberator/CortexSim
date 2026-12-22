@@ -8,8 +8,8 @@
 //! touch of a given length.
 
 use super::{Device, Io};
-use pemu_core::f4::I2cDevice;
-use pemu_core::system::System;
+use cortexsim_core::f4::I2cDevice;
+use cortexsim_core::system::System;
 use std::collections::VecDeque;
 
 const PS_PER_US: u64 = 1_000_000;

@@ -18,6 +18,29 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2cb931c189b85683d69a5cfad41d4d418671e1ac413dd209f3f2fc31e3cfd902"
 
 [[package]]
+name = "cortexsim-core"
+version = "0.1.0"
+dependencies = [
+ "log",
+ "svd-parser",
+]
+
+[[package]]
+name = "cortexsim-purifier"
+version = "0.1.0"
+dependencies = [
+ "cortexsim-core",
+]
+
+[[package]]
+name = "cortexsim-run"
+version = "0.1.0"
+dependencies = [
+ "cortexsim-core",
+ "cortexsim-purifier",
+]
+
+[[package]]
 name = "log"
 version = "0.4.35"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -34,29 +57,6 @@ name = "once_cell"
 version = "1.21.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
-
-[[package]]
-name = "pemu-core"
-version = "0.1.0"
-dependencies = [
- "log",
- "svd-parser",
-]
-
-[[package]]
-name = "pemu-purifier"
-version = "0.1.0"
-dependencies = [
- "pemu-core",
-]
-
-[[package]]
-name = "pemu-run"
-version = "0.1.0"
-dependencies = [
- "pemu-core",
- "pemu-purifier",
-]
 
 [[package]]
 name = "proc-macro2"

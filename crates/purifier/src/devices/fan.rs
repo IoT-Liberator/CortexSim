@@ -18,7 +18,7 @@
 //! FgPulses, LastStart/LastStop, LongestRun, brake edges and order).
 
 use super::{Device, Io};
-use pemu_core::f4::{PinEvent, Wave, WaveEvent};
+use cortexsim_core::f4::{PinEvent, Wave, WaveEvent};
 use std::collections::VecDeque;
 
 const PS_PER_US: u64 = 1_000_000;

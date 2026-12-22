@@ -155,7 +155,7 @@ fn a_failed_read_out_runs_the_motor_only_after_it_has_ended() {
 fn a_fitted_filter_tag_is_recorded_in_the_eeprom() {
     let Some(mut s) = prepare_link(SIM) else { return };
     let uid = [0x04, 0x31, 0x41, 0x59, 0x26, 0x53, 0x58];
-    s.b.rfid.borrow_mut().tag = Some(pemu_purifier::devices::Ntag::new(uid, pemu_purifier::devices::Password::Any));
+    s.b.rfid.borrow_mut().tag = Some(cortexsim_purifier::devices::Ntag::new(uid, cortexsim_purifier::devices::Password::Any));
     s.establish();
     s.host_run(4000);
     let e = s.b.ee.borrow();

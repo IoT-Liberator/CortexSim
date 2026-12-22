@@ -1,23 +1,23 @@
-# purifier-emu
+# CortexSim
 
-A deterministic, instance-based Cortex-M emulator for the purifier MCUs,
-grown from RobotSim's core (`crates/core`, MIT, see NOTICE). Milestone M1:
+A deterministic, instance-based Cortex-M emulator for RobotSim and the
+purifier MCUs, grown from RobotSim's core (`crates/core`, MIT, see NOTICE). Milestone M1:
 the STM32F412RE on the AC-M6-B01 board running app-3h.
 
 ## Layout
 
 | crate | what |
 |---|---|
-| `crates/core` (`pemu-core`) | Thumb-2 interpreter (M0/M3/M4F), FPv4-SP, DSP, NVIC/SCB/SysTick, chip descriptions (`chip.rs`), STM32F4 models (`f4/`), the `Mcu` API (`mcu.rs`) with an event scheduler and idle fast-forward; RobotSim's F1 models stay for the F103 |
-| `crates/purifier` (`pemu-purifier`) | ELF loader, AC-M6-B01 board wiring, SHT3x, 24C64, touch, SSD1327 sink, PMS feed, the MIIO host (the rules of `sim/renode/tests/MiioHost.py`) |
-| `crates/runner` (`pemu-run`) | headless runner |
+| `crates/core` (`cortexsim-core`) | Thumb-2 interpreter (M0/M3/M4F), FPv4-SP, DSP, NVIC/SCB/SysTick, chip descriptions (`chip.rs`), STM32F4 models (`f4/`), the `Mcu` API (`mcu.rs`) with an event scheduler and idle fast-forward; RobotSim's F1 models stay for the F103 |
+| `crates/purifier` (`cortexsim-purifier`) | ELF loader, AC-M6-B01 board wiring, SHT3x, 24C64, touch, SSD1327 sink, PMS feed, the MIIO host (the rules of `sim/renode/tests/MiioHost.py`) |
+| `crates/runner` (`cortexsim-run`) | headless runner |
 | `tools/diffuzz` | differential fuzzing of FPv4-SP and DSP instructions against Unicorn |
 
 ## Use
 
 ```
-cargo build --release -p pemu-run
-./target/release/pemu-run path/to/app-3h --ms 60000
+cargo build --release -p cortexsim-run
+./target/release/cortexsim-run path/to/app-3h --ms 60000
 ```
 
 Acceptance test (firmware from your own build; nothing is vendored):
@@ -56,7 +56,7 @@ behaviour.
   RCC ready interrupts, clock security and MCO.
 - Not modelled and NOT reported: SCR.SLEEPDEEP (WFI/WFE always behave as sleep).
 - Instruction timing: one instruction per cycle (no flash wait states or pipeline).
-- Still F1/S50-specific inside `pemu-core` (not moved out in M1): `ext_devices/bq24773.rs`,
+- Still F1/S50-specific inside `cortexsim-core` (not moved out in M1): `ext_devices/bq24773.rs`,
   `peripherals/bosch.rs`, the F1 memory map and RCC hooks used when no `ChipDesc` is given.
 
 ## History and upstream

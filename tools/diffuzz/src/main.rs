@@ -1,14 +1,14 @@
 //! Differential fuzzing of single Thumb-2 FPv4-SP and DSP instructions:
-//! pemu-core (Cortex-M4F) against Unicorn 2 (QEMU, Cortex-M4). Random
+//! cortexsim-core (Cortex-M4F) against Unicorn 2 (QEMU, Cortex-M4). Random
 //! encodings from per-class templates, random register files with float
 //! edge cases, random FPSCR modes; compares R0-R12, LR, NZCVQ, GE, S0-S31
 //! and FPSCR after one instruction.
 //!
-//! pemu-diffuzz [cases] [seed]
+//! cortexsim-diffuzz [cases] [seed]
 
-use pemu_core::chip::STM32F412RE;
-use pemu_core::cpu::Memory;
-use pemu_core::mcu::Mcu;
+use cortexsim_core::chip::STM32F412RE;
+use cortexsim_core::cpu::Memory;
+use cortexsim_core::mcu::Mcu;
 use std::collections::BTreeMap;
 use std::ffi::c_void;
 
@@ -275,7 +275,7 @@ fn main() {
             (err, o, pcv)
         };
 
-        // pemu-core.
+        // cortexsim-core.
         mcu.load(&bytes, 0x0800_0000);
         mcu.cpu.reset(&sys, 0x2000_0800, 0x0800_0001);
         mcu.cpu.regs.r[..13].copy_from_slice(&st.r[..13]);
@@ -302,7 +302,7 @@ fn main() {
         }
         if uerr != 0 || upc & !1 != 0x0800_000A {
             // Unicorn raised an exception (undefined in its model): skip,
-            // but count where pemu-core executed it instead of faulting.
+            // but count where cortexsim-core executed it instead of faulting.
             let pemu_ran = n == 3 && mcu.cpu.fault.is_none() && our_pc == 0x0800_000A;
             mcu.cpu.fault = None;
             if pemu_ran {
@@ -371,7 +371,7 @@ fn main() {
     }
     println!("{:<28} {:>8} {:>9} {:>8} {:>9}", "TOTAL", tr, tm, ts, ta);
     if !undef_ran.is_empty() {
-        println!("reference-UNDEFINED encodings that pemu-core executed: {undef_ran:?}");
+        println!("reference-UNDEFINED encodings that cortexsim-core executed: {undef_ran:?}");
     }
     for (k, v) in &examples {
         println!("-- {k}");
