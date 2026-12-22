@@ -34,7 +34,7 @@ pub mod fpu_regs;
 pub mod chip_bus;
 pub mod scs_v6m;
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use crate::system::System;
 use crate::ext_devices::ExtDevices;
@@ -218,12 +218,25 @@ pub trait Peripheral {
     fn system_reset(&mut self, sys: &System) {
         self.reset_model(sys)
     }
-    /// A CPU store programmed flash (FLASH model only).
-    fn flash_program(&mut self, _sys: &System, _size: u32) {}
     /// DMA controllers of described chips: the next item to move among the
     /// asserted requests, and the completion of one of `stream`.
     fn dma_next(&mut self, _requests: u32) -> Option<crate::f4::dma::Beat> { None }
     fn dma_done(&mut self, _sys: &System, _stream: usize) {}
+    /// As `dma_next`, for controllers with a FIFO: the next bus access.
+    fn dma_step(&mut self, _sys: &System, requests: u32) -> Option<crate::f4::dma::Step> {
+        self.dma_next(requests).map(crate::f4::dma::Step::Beat)
+    }
+    /// A FIFO access finished; `value` is what a read returned.
+    fn dma_fifo_done(&mut self, _sys: &System, _op: crate::f4::dma::FifoOp, _value: u32) {}
+    /// A signal this model listens to (`f4::signals`) changed at `cycle`.
+    fn hw_event(&mut self, _sys: &System, _cycle: u64, _ev: crate::f4::signals::HwEvent) {}
+    /// The clocks stood still for `cycles` (stop mode): move every stored
+    /// point in time. Models on the LSI/LSE domain keep running and ignore
+    /// it.
+    fn shift_time(&mut self, _cycles: u64) {}
+    /// False for a model that never returns a `next_event`: the scheduler
+    /// then does not ask it.
+    fn schedules(&self) -> bool { true }
     /// A CPU store of `size` bytes into flash at `addr`, for families whose
     /// flash controller applies its own programming rules. `cells` is the
     /// flash from `addr` on.
@@ -239,6 +252,11 @@ pub struct PeripheralSlot<T> {
     /// `plain_word_write()` sampled at registration: the bus write fast
     /// lane may call `write()` directly for aligned word writes.
     pub plain_write: bool,
+    /// Described chips: the clock enable bit of this peripheral is clear
+    /// (`Peripherals::chip_gates`).
+    pub unclocked: Cell<bool>,
+    /// Cycle the clock went off.
+    pub unclocked_at: Cell<u64>,
     pub peripheral: T,
 }
 
@@ -754,6 +772,34 @@ impl Peripherals {
         }
     }
 
+    /// An access to a peripheral whose clock is off: reads give 0, writes
+    /// are lost, and strict mode reports it (firmware almost never means
+    /// it).
+    #[cold]
+    fn no_clock(sys: &System, addr: u32, write: bool) -> u32 {
+        sys.strict_unmodelled(addr, write);
+        0
+    }
+
+    /// A test harness's or debugger's access from outside the machine: like
+    /// `read`, but a peripheral whose clock is off answers too.
+    pub fn probe_read(&self, sys: &System, addr: u32, size: u8) -> u32 {
+        self.unclocked_as(addr, |p| p.read(sys, addr, size))
+    }
+    /// See [`Peripherals::probe_read`].
+    pub fn probe_write(&self, sys: &System, addr: u32, size: u8, v: u32) {
+        self.unclocked_as(addr, |p| p.write(sys, addr, size, v))
+    }
+    fn unclocked_as<T>(&self, addr: u32, f: impl FnOnce(&Self) -> T) -> T {
+        let gate = |v: bool| self.bus.borrow().get(addr).map(|s| s.unclocked.replace(v));
+        let was = gate(false);
+        let r = f(self);
+        if was == Some(true) {
+            gate(true);
+        }
+        r
+    }
+
     fn is_v6m(&self) -> bool {
         self.chip.is_some_and(|c| c.core == crate::chip::CoreKind::M0)
     }
@@ -783,6 +829,9 @@ impl Peripherals {
             //    access-width handling below.
             if size == 4 && (addr & 3) == 0 {
                 if let Some(p) = self.bus.borrow().get(addr) {
+                    if p.unclocked.get() {
+                        return Self::no_clock(sys, addr, false);
+                    }
                     if Self::is_register(addr) {
                         return p.peripheral.borrow_mut().read(sys, addr - p.start);
                     }
@@ -795,6 +844,7 @@ impl Peripherals {
                 (addr, 0)
             };
             let value = match self.bus.borrow().get(addr) {
+                Some(p) if p.unclocked.get() => Self::no_clock(sys, addr, false),
                 Some(p) => p.peripheral.borrow_mut().read_sized(sys, addr - p.start, size),
                 None => {
                     sys.strict_record(addr, false, crate::system::StrictKind::Unmapped);
@@ -887,6 +937,10 @@ impl Peripherals {
             // through to the sized lane below unchanged.
             if size == 4 && (addr & 3) == 0 && Self::is_register(addr) {
                 if let Some(p) = self.bus.borrow().get(addr) {
+                    if p.unclocked.get() {
+                        Self::no_clock(sys, addr, true);
+                        return;
+                    }
                     if p.plain_write {
                         if self.chip.is_none() && addr >= 0x4002_1000 && addr < 0x4002_2000 {
                             self.update_rcc_enrs(addr - 0x4002_1000, value);
@@ -917,6 +971,15 @@ impl Peripherals {
                 self.update_rcc_enrs(addr - 0x4002_1000, value);
             }
             if let Some(p) = self.bus.borrow().get(addr) {
+                if p.unclocked.get() {
+                    Self::no_clock(sys, addr, true);
+                    return;
+                }
+                // A store to another lane than the first was merged into a
+                // whole word above; the F4 models get it as one (with the
+                // narrow size they would drop the upper lanes). The other
+                // families check the access width themselves.
+                let size = if byte_offset != 0 && self.chip.is_some_and(|c| c.family == crate::chip::Family::Stm32F4) { 4 } else { size };
                 p.peripheral.borrow_mut().write_sized(sys, addr - p.start, size, value);
             } else {
                 sys.strict_record(addr, true, crate::system::StrictKind::Unmapped);

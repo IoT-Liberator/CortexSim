@@ -104,7 +104,7 @@ impl Sim {
             use cortexsim_core::cpu::Memory;
             self.b.mcu.mem.read32(addr)
         } else {
-            sys.p.read(sys, addr, 4)
+            sys.p.probe_read(sys, addr, 4)
         }
     }
     /// A debugger write: SRAM directly, flash as a debug load (the
@@ -117,7 +117,7 @@ impl Sim {
             self.b.mcu.load(&v.to_le_bytes(), addr);
         } else {
             let sys = &self.b.mcu.sys;
-            sys.p.write(sys, addr, 4, v);
+            sys.p.probe_write(sys, addr, 4, v);
         }
     }
     pub fn write8(&mut self, addr: u32, v: u8) {

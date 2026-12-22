@@ -45,7 +45,8 @@ impl Peripheral for Gpio {
         if offset == 0x1C {
             if self.key.0 == 3 {
                 // The read after 1-0-1 completes the lock.
-                self.inner.write(sys, 0x1C, 1 << 16 | self.key.1);
+                let lckr = 1 << 16 | self.key.1;
+                self.inner.change(sys, |s| s.lckr = lckr);
             }
             let locked = self.inner.read(sys, 0x1C);
             let k = self.key;

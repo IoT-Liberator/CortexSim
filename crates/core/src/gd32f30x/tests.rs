@@ -1165,3 +1165,16 @@ fn unused_ports_and_unlisted_blocks_are_unmapped() {
     }
     assert_eq!(r(&m, GPIOC), 0x4444_4444);
 }
+
+/// The USART lines share a word with the lines this family numbers itself.
+#[test]
+fn dma_request_lines_do_not_overlap() {
+    use super::req;
+    let mut seen = 0u32;
+    let usarts = (1..=4).flat_map(|i| [(i, false), (i, true)]).map(|(i, tx)| crate::f4::dma::Request::usart(i, tx).unwrap() as u8);
+    let own = (1..=3).flat_map(|i| [req::spi(i, false), req::spi(i, true)]).chain((1..=2).flat_map(|i| [req::i2c(i, false), req::i2c(i, true)]));
+    for b in usarts.chain(own).chain([req::ADC0, req::M2M]) {
+        assert_eq!(seen & (1 << b), 0, "line {b}");
+        seen |= 1 << b;
+    }
+}

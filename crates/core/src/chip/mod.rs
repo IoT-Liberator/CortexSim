@@ -64,6 +64,12 @@ pub enum Model {
     /// DMA controller with eight streams; controller number.
     F4Dma { index: u8 },
     F4Dbgmcu,
+    /// ADC1 with its common registers (F4 layout).
+    F4Adc,
+    F4Crc,
+    F4Wwdg,
+    /// Random number generator (deterministic).
+    F4Rng,
     /// A peripheral of the STM32F0 family.
     F0(crate::f0::Kind),
     /// A block of the GD32F30x family with a model of its own.

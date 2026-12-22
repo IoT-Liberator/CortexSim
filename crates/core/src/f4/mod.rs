@@ -21,6 +21,11 @@ pub mod i2c;
 pub mod spi;
 pub mod tim;
 pub mod misc;
+pub mod signals;
+pub mod adc;
+pub mod extra;
+#[cfg(test)]
+mod tests;
 
 use std::cell::RefCell;
 use std::collections::VecDeque;
@@ -86,11 +91,17 @@ struct Segment {
 #[derive(Debug)]
 pub struct ClockTree {
     segs: Vec<Segment>,
+    /// Counts the changes, for models that cache times.
+    version: u64,
 }
 
 impl ClockTree {
     pub fn new(reset: Clocks) -> Self {
-        Self { segs: vec![Segment { start_cycle: 0, start_ps: 0, clocks: reset }] }
+        Self { segs: vec![Segment { start_cycle: 0, start_ps: 0, clocks: reset }], version: 0 }
+    }
+
+    pub fn version(&self) -> u64 {
+        self.version
     }
 
     pub fn current(&self) -> Clocks {
@@ -103,6 +114,7 @@ impl ClockTree {
         if last.clocks == clocks {
             return;
         }
+        self.version += 1;
         let ps = Self::ps_in(&last, cycle);
         if cycle <= last.start_cycle {
             let l = self.segs.last_mut().unwrap();
@@ -278,6 +290,8 @@ pub struct PortState {
     pub pupdr: u32,
     pub odr: u32,
     pub lckr: u32,
+    /// Progress of the LCKR lock sequence (writes seen).
+    pub lock_step: u8,
     pub afr: [u32; 2],
     /// Level driven from outside (the board), per pin; `ext_mask` says
     /// which pins are driven. Undriven inputs follow their pull (pull-down
@@ -294,6 +308,9 @@ impl PortState {
     pub fn level(&self, pin: u8) -> bool {
         let bit = 1u32 << pin;
         match self.mode(pin) {
+            // Analog: the Schmitt trigger is off and reads 0, pulls are
+            // disconnected (RM0402 §7.3.12).
+            3 => false,
             // Output: the pin follows ODR (push-pull) unless an open-drain
             // output is released and something outside drives it.
             1 => {
@@ -325,6 +342,7 @@ pub struct ExtiState {
     pub rtsr: u32,
     pub ftsr: u32,
     pub pr: u32,
+    pub swier: u32,
 }
 
 /// State shared between F4 models and the board, outside the bus borrow.
@@ -388,11 +406,13 @@ pub struct F4Hub {
     pub flash_erase_req: RefCell<Vec<(u32, u32, u64, u64)>>,
     /// Timer channel pins of the chip.
     pub timer_pins: std::cell::Cell<&'static [crate::chip::TimPin]>,
-    /// Current output of each timer channel (index timer, channel).
-    /// (channels 4-6: complementary outputs).
+    /// Current output of each timer signal (index timer, then CH1-CH4 at
+    /// 0-3 and CH1N-CH3N at 4-6).
     pub tim_wave: RefCell<[[Wave; 8]; 18]>,
     /// Changes of what timer-capable pins carry, in time order.
     pub wave_events: RefCell<Vec<WaveEvent>>,
+    /// Signals between models beside the bus, and analog inputs.
+    pub sig: signals::Signals,
     /// State of the STM32F0 models.
     pub f0: crate::f0::F0Hub,
     /// State only the GD32F30x models use.
@@ -437,6 +457,7 @@ impl F4Hub {
             timer_pins: std::cell::Cell::new(&[]),
             tim_wave: RefCell::new([[Wave::Level(false); 8]; 18]),
             wave_events: RefCell::new(Vec::new()),
+            sig: Default::default(),
             f0: crate::f0::F0Hub::new(chip),
             gd: Default::default(),
         }
@@ -460,7 +481,9 @@ impl F4Hub {
     /// What pin `pin` of `port` carries now.
     pub fn pin_wave(&self, port: u8, pin: u8) -> Wave {
         if let Some((t, c)) = self.pin_timer(port, pin) {
-            return self.tim_wave.borrow()[t as usize][c as usize];
+            if c < 8 {
+                return self.tim_wave.borrow()[t as usize][c as usize];
+            }
         }
         Wave::Level(self.level(port, pin))
     }
@@ -522,6 +545,11 @@ impl F4Hub {
         if old == new || pin > 15 {
             return;
         }
+        let now = Self::now(sys);
+        self.sig.emit(sys, now, signals::HwEvent::Pin { port, pin, level: new });
+        if new && matches!((port, pin, self.sig.wkup_pins.get()), (0, 0, 1 | 3 | 5 | 7) | (2, 0, 2 | 3 | 6 | 7) | (2, 1, 4..=7)) {
+            self.sig.wkup_edge.set(true);
+        }
         if self.f0.on {
             self.f0.pin_edge(sys, port, pin, new);
         }
@@ -530,34 +558,52 @@ impl F4Hub {
             return;
         }
         let bit = 1u32 << pin;
-        let mut e = self.exti.borrow_mut();
-        let edge = if new { e.rtsr & bit != 0 } else { e.ftsr & bit != 0 };
+        let edge = {
+            let e = self.exti.borrow();
+            if new { e.rtsr & bit != 0 } else { e.ftsr & bit != 0 }
+        };
         if edge {
-            self.f0.event.set(self.f0.event.get() | (e.emr & bit != 0));
+            self.exti_raise(sys, pin);
+        }
+    }
+
+    /// A selected edge on EXTI line `line`: PR is set, the event output
+    /// (EMR) wakes a WFE, an unmasked line interrupts and triggers whoever
+    /// listens (the ADC).
+    pub(crate) fn exti_raise(&self, sys: &System, line: u8) {
+        let bit = 1u32 << line;
+        let (imr, emr) = {
+            let mut e = self.exti.borrow_mut();
             e.pr |= bit;
-            if e.imr & bit != 0 {
-                let irq = self.exti_irq[pin as usize];
-                if irq != 0xFFFF {
-                    sys.p.nvic.borrow_mut().set_intr_pending(irq as i32);
-                }
+            (e.imr, e.emr)
+        };
+        if imr & bit != 0 {
+            let irq = self.exti_irq[line as usize];
+            if irq != 0xFFFF {
+                sys.p.nvic.borrow_mut().set_intr_pending(irq as i32);
             }
+        }
+        if emr & bit != 0 {
+            if self.f0.on {
+                self.f0.event.set(true);
+            } else {
+                self.sig.cpu_event.set(true);
+            }
+            sys.request_resched();
+        }
+        if (emr | imr) & bit != 0 {
+            self.sig.emit(sys, Self::now(sys), signals::HwEvent::Exti { line });
         }
     }
 
     /// A rising edge on an internal EXTI line (RTC alarm 17, tamper and
     /// time stamp 21, wake-up 22).
     pub fn exti_internal_edge(&self, sys: &System, line: u8) {
-        let bit = 1u32 << line;
-        let mut e = self.exti.borrow_mut();
-        if e.rtsr & bit != 0 {
-            self.f0.event.set(self.f0.event.get() | (e.emr & bit != 0));
-            e.pr |= bit;
-            if e.imr & bit != 0 {
-                let irq = self.exti_irq[line as usize];
-                if irq != 0xFFFF {
-                    sys.p.nvic.borrow_mut().set_intr_pending(irq as i32);
-                }
-            }
+        if matches!(line, 17 | 21 | 22) {
+            self.sig.rtc_edge.set(true);
+        }
+        if self.exti.borrow().rtsr & (1 << line) != 0 {
+            self.exti_raise(sys, line);
         }
     }
 
