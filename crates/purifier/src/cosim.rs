@@ -5,7 +5,7 @@
 use crate::board::{AfterReset, Board, Options, SLOT_VTOR};
 use crate::devices::Ee24;
 use crate::elf::Elf;
-use crate::product::{Product, ProductBoard, ProductOptions, MB5, MEB1, VB4, ZA1};
+use crate::product::{Display, Product, ProductBoard, ProductOptions, MB4, MB4A, MB5, MB5A, MEB1, RMB1, VB4, ZA1};
 use cortexsim_core::chip::Family;
 use cortexsim_core::mcu::{Mcu, Stop};
 use std::cell::RefCell;
@@ -66,7 +66,11 @@ pub struct BoardEntry {
 pub const BOARDS: &[BoardEntry] = &[
     BoardEntry { name: "3h", about: "AC-M6-B01, Air Purifier 3H, STM32F412RE", app_vectors: SLOT_VTOR, open: open_3h },
     BoardEntry { name: "meb1", about: "Air Purifier Elite, STM32F412RE", app_vectors: MEB1.vectors, open: |s| open_product(&MEB1, s) },
+    BoardEntry { name: "mb4", about: "Air Purifier 3C, STM32F030C8", app_vectors: MB4.vectors, open: |s| open_product(&MB4, s) },
+    BoardEntry { name: "mb4a", about: "Air Purifier 3C, the later board, STM32F030C8", app_vectors: MB4A.vectors, open: |s| open_product(&MB4A, s) },
     BoardEntry { name: "mb5", about: "Air Purifier 4, GD32F303RC", app_vectors: MB5.vectors, open: |s| open_product(&MB5, s) },
+    BoardEntry { name: "mb5a", about: "Air Purifier 4, the board with an STM32F412", app_vectors: MB5A.vectors, open: |s| open_product(&MB5A, s) },
+    BoardEntry { name: "rmb1", about: "Air Purifier 4 Lite, STM32F030C8", app_vectors: RMB1.vectors, open: |s| open_product(&RMB1, s) },
     BoardEntry { name: "vb4", about: "Air Purifier 4 Pro, GD32F303RC", app_vectors: VB4.vectors, open: |s| open_product(&VB4, s) },
     BoardEntry { name: "za1", about: "Smartmi Air Purifier, GD32F303RE (assumed)", app_vectors: ZA1.vectors, open: |s| open_product(&ZA1, s) },
 ];
@@ -200,6 +204,7 @@ impl CosimBoard for ProductBoard {
     fn uarts(&self) -> &'static [(usize, u32)] {
         match self.mcu.chip.family {
             Family::Stm32F4 => &[(1, 0x4001_1000), (2, 0x4000_4400), (3, 0x4000_4800), (6, 0x4001_1400)],
+            Family::Stm32F0 => &[(1, 0x4001_3800), (2, 0x4000_4400)],
             // USART0 to 2, UART3 and 4 in the numbers of the GD32.
             _ => &[(1, 0x4001_3800), (2, 0x4000_4400), (3, 0x4000_4800), (4, 0x4000_4C00), (5, 0x4000_5000)],
         }
@@ -228,16 +233,25 @@ impl CosimBoard for ProductBoard {
         if let Some(d) = &self.gas {
             d.borrow_mut().power_cut();
         }
+        if let Display::Digits(d) = &self.display {
+            d.borrow_mut().power_cut();
+        }
         self.reset_log.push((self.mcu.ns(), "power"));
     }
     fn eeprom(&self) -> Option<Rc<RefCell<Ee24>>> {
         Some(self.ee.clone())
     }
     fn inputs(&self) -> &'static [&'static str] {
-        macro_rules! with {
+        macro_rules! list {
             ($($own:literal),*) => {
-                &["door_open", "fan_stalled", "pm1", "pm25", "pm10", "pm_index", "pm_flag", "pm_period_ms", "temperature_deci_c", "humidity_permille", $($own),*]
+                &["door_open", "fan_stalled", "pm1", "pm25", "pm10", "pm_index", "pm_flag", "pm_period_ms", $($own),*]
             };
+        }
+        macro_rules! with {
+            ($($own:literal),*) => { list!("temperature_deci_c", "humidity_permille", $($own),*) };
+        }
+        if self.product.climate.is_none() {
+            return list!("key_0", "key_1");
         }
         match (self.touch.is_some(), self.lid.is_some()) {
             (true, _) => with!("touch_keys"),
@@ -297,8 +311,8 @@ impl CosimBoard for ProductBoard {
             ("fan_rpm", f.rpm().round() as i64),
             ("fan_runs", f.run_episodes as i64),
             ("fan_fg_pulses", f.fg_pulses as i64),
-            ("display_on", self.oled.on() as i64),
-            ("display_data_bytes", self.oled.counts().0 as i64),
+            ("display_on", self.display.on() as i64),
+            ("display_data_bytes", self.display.counts().0 as i64),
             ("buzzer_hz", if b.toggling() { b.freq_hz().round() as i64 } else { 0 }),
             ("pm_frames_sent", self.pms.borrow().frames_sent as i64),
         ];
@@ -345,7 +359,7 @@ mod tests {
             assert_eq!(b.run_until_ns(3_000_000), Stop::Reached, "{}", e.name);
             assert_eq!(b.resets().iter().map(|r| r.1).collect::<Vec<_>>(), ["power", "NRST"]);
         }
-        assert_eq!(links, [("3h", 1), ("meb1", 1), ("mb5", 1), ("vb4", 4), ("za1", 2)]);
+        assert_eq!(links, [("3h", 1), ("meb1", 1), ("mb4", 1), ("mb4a", 1), ("mb5", 1), ("mb5a", 1), ("rmb1", 2), ("vb4", 4), ("za1", 2)]);
     }
 
     #[test]

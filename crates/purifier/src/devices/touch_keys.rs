@@ -1,8 +1,7 @@
 //! Touch key controller of the Elite (I2C 0x15): register 0x22 holds the
 //! touched keys in its low nibble, and an interrupt line is low while a
-//! key is touched. The register is what the firmware repository found in
-//! the stock image. That the line stays low for the whole touch is
-//! INFERRED from its Renode scenario; the part is not identified.
+//! key is touched. That the line stays low for the whole touch is
+//! INFERRED; the part is not identified.
 
 use super::{Device, Io};
 use cortexsim_core::f4::I2cDevice;

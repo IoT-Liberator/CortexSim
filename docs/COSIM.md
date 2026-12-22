@@ -115,10 +115,10 @@ trap stays armed.
 **set** and **get** are the board's: `open` lists the names `set` takes. On
 the 3H: `door_open`, `button`, `touch`, `fan_stalled` (0 or 1), `pm1`, `pm25`,
 `pm10`, `pm_period_ms` (0: off), `temperature_deci_c`, `humidity_permille`.
-The boards `meb1`, `mb5`, `vb4` and `za1` ([BOARDS.md](BOARDS.md)) have
-`door_open` and the sensor values too, with `pm_index` and `pm_flag` for the
+The boards of the other purifiers ([BOARDS.md](BOARDS.md)) have
+`door_open` and the sensor values too (no climate on the 3C), with `pm_index` and `pm_flag` for the
 fourth and the last word of the frame; the 4 and 4 Pro `lid_open`; `key_0` to
-`key_2` (`key_1` on the Smartmi), or the bits of `touch_keys` on the Elite.
+`key_2` (`key_1` on the Smartmi, 3C and 4 Lite), or the bits of `touch_keys` on the Elite.
 Their particle sensor sends a frame every second: set `pm_period_ms` to 0 when
 the harness feeds that USART itself.
 `get` returns the fan's clock, speed and brake, the display's state, the LEDs

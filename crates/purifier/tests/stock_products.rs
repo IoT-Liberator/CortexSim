@@ -1,15 +1,18 @@
-//! The stock controller images of the Elite, 4, 4 Pro and Smartmi on their
-//! boards. The images are private and never vendored: `PEMU_MEB1_STOCK`,
-//! `PEMU_MB5_STOCK`, `PEMU_VB4_STOCK` and `PEMU_ZA1_STOCK` name transfer
-//! files as the vendor ships them; without them the tests are skipped.
+//! Optional local tests of private controller images on the boards of the
+//! other purifiers. The images are never vendored: `PEMU_MEB1_STOCK`,
+//! `PEMU_MB4_STOCK`, `PEMU_MB4A_STOCK`, `PEMU_MB5_STOCK`,
+//! `PEMU_MB5A_STOCK`, `PEMU_RMB1_STOCK`, `PEMU_VB4_STOCK` and
+//! `PEMU_ZA1_STOCK` name transfer files; without them the tests are
+//! skipped.
 //!
 //! What they check: the program behind good checksums starts, announces
 //! itself, polls the link, takes a power-on, clocks the fan and reads the
 //! particle sensor, 28 s without a reset.
 
+use cortexsim_core::chip::Family;
 use cortexsim_core::mcu::Stop;
 use cortexsim_purifier::miio::tokens;
-use cortexsim_purifier::product::{Product, ProductBoard, ProductOptions};
+use cortexsim_purifier::product::{Display, Product, ProductBoard, ProductOptions};
 
 struct Sim(ProductBoard);
 
@@ -31,10 +34,24 @@ impl Sim {
     }
 }
 
-/// Accesses the chip ignores and a vendor program gets away with. The
+/// Accesses the chip ignores. The
 /// emulator reports them; anything else fails the test.
 fn harmless(b: &ProductBoard, addr: u32, write: bool) -> bool {
     let flash = b.mcu.chip.flash_size;
+    if b.mcu.chip.family == Family::Stm32F0 {
+        return match addr {
+            // CR2 and SMCR of TIM14: the set-up common to all timers clears
+            // their master mode bits. TIM14 has neither register.
+            0x4000_2004 | 0x4000_2008 => true,
+            // OAR1 of I2C1 and I2C2: answers to its own address, which is 0
+            // here. No other controller is on the bus to ask for it.
+            0x4000_5408 | 0x4000_5808 => write,
+            // AFRL of port F, which has none: PF6 and PF7 have one
+            // alternate function.
+            0x4800_1420 => true,
+            _ => false,
+        };
+    }
     match addr {
         // Stores to the locked flash, directly or through the boot alias.
         a if a < flash || a.wrapping_sub(b.mcu.chip.flash_base) < flash => write,
@@ -80,7 +97,15 @@ fn stock(id: &str) {
     assert_eq!(s.ask("down get_properties 2 1")[3], "true");
     let (clock, rpm, pulses) = { let f = s.0.fan.borrow(); (f.clock_hz(), f.rpm(), f.fg_pulses) };
     assert!(clock > 0 && rpm > 100.0 && pulses > 100, "{id}: fan {clock} Hz, {rpm} rpm, {pulses} pulses");
-    assert!(s.0.oled.on() && s.0.oled.counts().0 > 6144, "{id}: display {:?}", s.0.oled.counts());
+    // More than one OLED picture; the digits light at least one segment.
+    let enough = match &s.0.display {
+        Display::Digits(d) => {
+            let d = d.borrow();
+            d.ram.iter().any(|&b| b != 0) && d.unknown_commands == 0
+        }
+        d => d.counts().0 > 6144,
+    };
+    assert!(s.0.display.on() && enough, "{id}: display {:?}", s.0.display.counts());
     assert!(s.0.reset_log.is_empty(), "{id}: {:?}", s.0.reset_log);
     let errors = s.0.mcu.sys.strict.errors.borrow();
     let bad: Vec<_> = errors.iter().filter(|e| !harmless(&s.0, e.addr, e.write)).take(4).collect();
@@ -96,8 +121,24 @@ fn elite_image_runs() {
     stock("meb1");
 }
 #[test]
+fn three_c_image_runs() {
+    stock("mb4");
+}
+#[test]
+fn later_three_c_image_runs() {
+    stock("mb4a");
+}
+#[test]
+fn four_lite_image_runs() {
+    stock("rmb1");
+}
+#[test]
 fn four_image_runs() {
     stock("mb5");
+}
+#[test]
+fn four_with_an_stm32_image_runs() {
+    stock("mb5a");
 }
 #[test]
 fn four_pro_image_runs() {

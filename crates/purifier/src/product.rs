@@ -1,24 +1,25 @@
-//! The boards of the other four purifiers: Elite (meb1), 4 (mb5), 4 Pro
+//! The boards of the other purifiers: Elite (meb1), 4 (mb5 and mb5a), 4 Pro
 //! (vb4) and Smartmi (za1). One [`Product`] table each says which chip,
 //! pins and buses it has; [`ProductBoard`] wires the device models to them
 //! and runs, as [`crate::board::Board`] does for the 3H.
 //!
-//! The wiring is what the firmware repository's pin maps read out of the
-//! stock images (docs/PINMAP_MEB1.md, MB5, VB4, ZA1 there): none of it was
-//! traced on a board. docs/BOARDS.md lists what is inferred.
+//! The wiring is not checked on a real board. docs/BOARDS.md lists what is
+//! weak or unknown.
 //!
-//! Peripheral names are the STM32 ones the pin maps use: USART1, I2C1 and
+//! Peripheral names are the STM32 ones the firmware uses: USART1, I2C1 and
 //! TIM2 are USART0, I2C0 and TIMER1 of the GD32.
 
 use crate::board::{wave_words, AfterReset, Trace, SYNTHETIC_TAG_UID};
 use crate::devices::fan::{Fan, FanParams};
+use crate::devices::led_digits::Wires;
 use crate::devices::switch::Switch;
 use crate::devices::{
-    clrc663, touch_keys, Clrc663, Device, Ee24, Io, Ntag, Password, Pms, PwmOut, Sgp30, Sht3x, Sht4x, Ssd1320, Ssd1327, TouchKeys, UartFeed,
+    clrc663, touch_keys, Clrc663, Device, Ee24, Io, LedDigits, Ntag, Password, Pms, PwmOut, Sgp30, Sht3x, Sht4x, Ssd1320, Ssd1327, TouchKeys, UartFeed,
 };
 use crate::elf::{Elf, Segment};
 use crate::miio::MiioHost;
-use cortexsim_core::chip::{ChipDesc, Model, GD32F303RC, GD32F303RE, STM32F412RE};
+use cortexsim_core::chip::{ChipDesc, Model, GD32F303RC, GD32F303RE, STM32F030C8, STM32F412RE};
+use cortexsim_core::f0;
 use cortexsim_core::f4::rcc::{CSR_IWDGRSTF, CSR_PINRSTF, CSR_SFTRSTF};
 use cortexsim_core::mcu::{Mcu, Stop};
 use cortexsim_core::system::System;
@@ -33,6 +34,7 @@ const C: u8 = 2;
 const D: u8 = 3;
 /// No such line.
 const NONE: Pin = (0xFF, 0xFF);
+const OLED_CS: Pin = (B, 12);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Climate {
@@ -44,8 +46,20 @@ pub enum Climate {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Panel {
-    Ssd1327,
-    Ssd1320,
+    /// On SPI2 with the chip select PB12.
+    Ssd1327 { dc: Pin, reset: Pin },
+    Ssd1320 { dc: Pin, reset: Pin },
+    Digits(Wires),
+}
+
+impl Panel {
+    /// Every pin it takes.
+    pub fn pins(&self) -> Vec<Pin> {
+        match *self {
+            Panel::Ssd1327 { dc, reset } | Panel::Ssd1320 { dc, reset } => vec![OLED_CS, (B, 13), (B, 15), dc, reset],
+            Panel::Digits(w) => w.pins(),
+        }
+    }
 }
 
 /// How the layout of a controller transfer file wraps the program.
@@ -53,6 +67,10 @@ pub enum Panel {
 pub enum Transfer {
     /// CRC of the program and its length, the program, CRC of all.
     Header,
+    /// The same with everything ahead of the last CRC written to the flash:
+    /// the length counts the 8 header bytes too, and zeros fill the gap up
+    /// to the vectors.
+    Slot,
     /// The program padded to this many bytes, a byte sum and a byte XOR of
     /// it, CRC of all.
     Padded(usize),
@@ -60,10 +78,12 @@ pub enum Transfer {
 
 #[derive(Debug)]
 pub struct Product {
-    /// Model suffix: `meb1`, `mb5`, `vb4`, `za1`.
+    /// Model suffix: `meb1`, `mb5` and so on.
     pub id: &'static str,
     pub name: &'static str,
     pub chip: &'static ChipDesc,
+    /// Where the program of a transfer file goes.
+    pub load: u32,
     /// The application's vector table.
     pub vectors: u32,
     pub transfer: Transfer,
@@ -76,28 +96,33 @@ pub struct Product {
     /// I2C buses: EEPROM and tag reader; climate (gas, touch keys).
     pub storage: usize,
     pub climate_bus: usize,
-    pub climate: Climate,
+    pub climate: Option<Climate>,
     pub gas: bool,
     /// Interrupt line of the touch key controller.
     pub touch: Option<Pin>,
     pub panel: Panel,
-    pub oled_dc: Pin,
-    pub oled_reset: Pin,
+    /// Reset of the tag reader (`NONE`: the board has no reader).
     pub reader_reset: Pin,
     pub fan_clock: Pin,
     pub fan_fg: Pin,
+    /// Brake input of the fan, low while braking (`NONE`: not known).
+    pub fan_brake: Pin,
     /// Contacts: high while open.
     pub guard: Pin,
     pub lid: Option<Pin>,
-    /// Keys in the order of their IDs: (pin, level while pressed).
+    /// Keys in the order of their IDs, on the 3C and 4 Lite the power key
+    /// first: (pin, level while pressed).
     pub keys: &'static [(Pin, bool)],
-    /// Particle sensor control: low on the simulator firmware, raised by
-    /// the stock one; its effect on the sensor is not known.
+    /// Particle sensor control: low on the simulator firmware, its
+    /// effect on the sensor is not known (`NONE`: no such line).
     pub particle_control: Pin,
     pub buzzer: Pin,
     pub indicators: &'static [Pin],
     /// Text at 0x20 that marks the EEPROM as this family's.
     pub eeprom_marker: Option<&'static [u8]>,
+    /// Inputs held at a level: lines whose other end is not known and that
+    /// keep the program from running normally at the other level.
+    pub held: &'static [(Pin, bool)],
 }
 
 const FAMILY_4: Option<&[u8]> = Some(b"smartmi_air_va2\0");
@@ -106,6 +131,7 @@ pub static MEB1: Product = Product {
     id: "meb1",
     name: "Air Purifier Elite",
     chip: &STM32F412RE,
+    load: 0x0800_8000,
     vectors: 0x0800_8000,
     transfer: Transfer::Header,
     hse_hz: 0,
@@ -114,15 +140,14 @@ pub static MEB1: Product = Product {
     gestures: None,
     storage: 1,
     climate_bus: 3,
-    climate: Climate::Sht4x,
+    climate: Some(Climate::Sht4x),
     gas: false,
     touch: Some((A, 10)),
-    panel: Panel::Ssd1327,
-    oled_dc: (C, 6),
-    oled_reset: (B, 14),
+    panel: Panel::Ssd1327 { dc: (C, 6), reset: (B, 14) },
     reader_reset: (C, 12),
     fan_clock: (B, 5),
     fan_fg: (B, 4),
+    fan_brake: NONE,
     guard: (A, 5),
     lid: None,
     keys: &[],
@@ -131,12 +156,14 @@ pub static MEB1: Product = Product {
     // Air quality, then the backlight pair.
     indicators: &[(A, 9), (C, 7), (C, 8), (A, 15), (B, 10)],
     eeprom_marker: None,
+    held: &[],
 };
 
 pub static MB5: Product = Product {
     id: "mb5",
     name: "Air Purifier 4",
     chip: &GD32F303RC,
+    load: 0x0800_8000,
     vectors: 0x0800_8000,
     transfer: Transfer::Padded(227_324),
     hse_hz: 16_000_000,
@@ -145,15 +172,14 @@ pub static MB5: Product = Product {
     gestures: None,
     storage: 1,
     climate_bus: 1,
-    climate: Climate::Sht4x,
+    climate: Some(Climate::Sht4x),
     gas: false,
     touch: None,
-    panel: Panel::Ssd1327,
-    oled_dc: (B, 14),
-    oled_reset: (C, 6),
+    panel: Panel::Ssd1327 { dc: (B, 14), reset: (C, 6) },
     reader_reset: (B, 8),
     fan_clock: (A, 1),
     fan_fg: (A, 0),
+    fan_brake: NONE,
     guard: (B, 4),
     lid: Some((D, 2)),
     keys: &[((B, 10), false), ((B, 11), false), ((C, 12), false)],
@@ -161,12 +187,47 @@ pub static MB5: Product = Product {
     buzzer: (C, 8),
     indicators: &[(A, 6), (A, 7), (B, 0)],
     eeprom_marker: FAMILY_4,
+    held: &[],
+};
+
+/// The other controller board of the 4: the chip and flash layout of the 3H
+/// with the pins of the `mb5`, but for the particle sensor and one key.
+pub static MB5A: Product = Product {
+    id: "mb5a",
+    name: "Air Purifier 4 (mb5a)",
+    chip: &STM32F412RE,
+    load: 0x0800_C000,
+    vectors: 0x0800_C200,
+    transfer: Transfer::Slot,
+    hse_hz: 16_000_000,
+    miio: 1,
+    particles: 3,
+    gestures: None,
+    storage: 1,
+    climate_bus: 1,
+    climate: Some(Climate::Sht4x),
+    gas: false,
+    touch: None,
+    panel: Panel::Ssd1327 { dc: (B, 14), reset: (C, 6) },
+    reader_reset: (B, 8),
+    fan_clock: (A, 1),
+    fan_fg: (A, 0),
+    fan_brake: NONE,
+    guard: (B, 4),
+    lid: Some((D, 2)),
+    keys: &[((B, 10), false), ((C, 9), false), ((C, 12), false)],
+    particle_control: (A, 15),
+    buzzer: (C, 8),
+    indicators: &[(A, 6), (A, 7), (B, 0)],
+    eeprom_marker: FAMILY_4,
+    held: &[],
 };
 
 pub static VB4: Product = Product {
     id: "vb4",
     name: "Air Purifier 4 Pro",
     chip: &GD32F303RC,
+    load: 0x0800_8000,
     vectors: 0x0800_8000,
     transfer: Transfer::Padded(227_324),
     hse_hz: 0,
@@ -175,15 +236,14 @@ pub static VB4: Product = Product {
     gestures: None,
     storage: 2,
     climate_bus: 2,
-    climate: Climate::Sht4x,
+    climate: Some(Climate::Sht4x),
     gas: false,
     touch: None,
-    panel: Panel::Ssd1327,
-    oled_dc: (C, 6),
-    oled_reset: (C, 7),
+    panel: Panel::Ssd1327 { dc: (C, 6), reset: (C, 7) },
     reader_reset: (B, 2),
     fan_clock: (B, 8),
     fan_fg: (B, 9),
+    fan_brake: NONE,
     guard: (C, 4),
     lid: Some((A, 5)),
     keys: &[((B, 7), false), ((B, 6), false), ((B, 0), false)],
@@ -191,12 +251,14 @@ pub static VB4: Product = Product {
     buzzer: (C, 9),
     indicators: &[(A, 9), (A, 10), (A, 11)],
     eeprom_marker: FAMILY_4,
+    held: &[],
 };
 
 pub static ZA1: Product = Product {
     id: "za1",
     name: "Smartmi Air Purifier",
     chip: &GD32F303RE,
+    load: 0x0800_2000,
     vectors: 0x0800_2000,
     transfer: Transfer::Padded(236_689),
     hse_hz: 0,
@@ -205,15 +267,14 @@ pub static ZA1: Product = Product {
     gestures: Some(1),
     storage: 1,
     climate_bus: 2,
-    climate: Climate::Sht3x,
+    climate: Some(Climate::Sht3x),
     gas: true,
     touch: None,
-    panel: Panel::Ssd1320,
-    oled_dc: (B, 14),
-    oled_reset: (C, 6),
+    panel: Panel::Ssd1320 { dc: (B, 14), reset: (C, 6) },
     reader_reset: (B, 8),
     fan_clock: (A, 1),
     fan_fg: (A, 0),
+    fan_brake: NONE,
     guard: (B, 4),
     lid: None,
     keys: &[((C, 7), true), ((C, 15), false)],
@@ -221,9 +282,108 @@ pub static ZA1: Product = Product {
     buzzer: (C, 8),
     indicators: &[(A, 6), (A, 7), (B, 0), (B, 1)],
     eeprom_marker: None,
+    held: &[],
 };
 
-pub static PRODUCTS: [&Product; 4] = [&MEB1, &MB5, &VB4, &ZA1];
+/// The 3C: digits instead of a picture, neither tag reader nor climate
+/// sensor.
+pub static MB4: Product = Product {
+    id: "mb4",
+    name: "Air Purifier 3C",
+    chip: &STM32F030C8,
+    load: 0x0800_2000,
+    vectors: 0x0800_2000,
+    transfer: Transfer::Padded(56_316),
+    hse_hz: 0,
+    miio: 1,
+    particles: 2,
+    gestures: None,
+    storage: 2,
+    climate_bus: 2,
+    climate: None,
+    gas: false,
+    touch: None,
+    panel: Panel::Digits(Wires::Two { clock: (B, 8), data: (B, 9) }),
+    reader_reset: NONE,
+    fan_clock: (B, 0),
+    fan_fg: (A, 5),
+    fan_brake: (B, 2),
+    guard: (B, 12),
+    lid: None,
+    keys: &[((B, 14), false), ((B, 13), false)],
+    particle_control: (A, 8),
+    buzzer: (A, 7),
+    indicators: &[],
+    eeprom_marker: None,
+    held: &[],
+};
+
+/// The later 3C: the pins of the `mb4` with the two keys exchanged.
+pub static MB4A: Product = Product {
+    id: "mb4a",
+    name: "Air Purifier 3C (mb4a)",
+    chip: &STM32F030C8,
+    load: 0x0800_2000,
+    vectors: 0x0800_2000,
+    transfer: Transfer::Padded(56_316),
+    hse_hz: 0,
+    miio: 1,
+    particles: 2,
+    gestures: None,
+    storage: 2,
+    climate_bus: 2,
+    climate: None,
+    gas: false,
+    touch: None,
+    panel: Panel::Digits(Wires::Two { clock: (B, 8), data: (B, 9) }),
+    reader_reset: NONE,
+    fan_clock: (B, 0),
+    fan_fg: (A, 5),
+    fan_brake: (B, 2),
+    guard: (B, 12),
+    lid: None,
+    keys: &[((B, 13), false), ((B, 14), false)],
+    particle_control: (A, 8),
+    buzzer: (A, 7),
+    indicators: &[],
+    eeprom_marker: None,
+    held: &[],
+};
+
+/// The 4 Lite.
+pub static RMB1: Product = Product {
+    id: "rmb1",
+    name: "Air Purifier 4 Lite",
+    chip: &STM32F030C8,
+    load: 0x0800_2000,
+    vectors: 0x0800_2000,
+    transfer: Transfer::Padded(56_316),
+    hse_hz: 0,
+    miio: 2,
+    particles: 1,
+    gestures: None,
+    storage: 1,
+    climate_bus: 2,
+    climate: Some(Climate::Sht4x),
+    gas: false,
+    touch: None,
+    panel: Panel::Digits(Wires::Three { strobe: (B, 10), clock: (B, 7), data: (B, 11) }),
+    reader_reset: NONE,
+    fan_clock: (A, 4),
+    fan_fg: (A, 6),
+    fan_brake: NONE,
+    guard: (B, 4),
+    lid: None,
+    keys: &[((B, 14), false), ((B, 15), false)],
+    particle_control: NONE,
+    buzzer: (B, 1),
+    indicators: &[],
+    eeprom_marker: None,
+    // Low at power-on starts the factory test.
+    held: &[((A, 11), true)],
+};
+
+pub static PRODUCTS: [&Product; 8] = [&MEB1, &MB4, &MB4A, &MB5, &MB5A, &RMB1, &VB4, &ZA1];
 
 /// CRC-32 with the reflected polynomial 0xEDB88320, initial value 0 and no
 /// final inversion.
@@ -251,6 +411,7 @@ impl Product {
                 let p = &file[8..end];
                 (word(file, 4) as usize == p.len() && word(file, 0) == crc(p)).then_some(p)
             }
+            Transfer::Slot => (word(file, 4) as usize == end && word(file, 0) == crc(&file[8..end])).then_some(&file[..end]),
             Transfer::Padded(n) => file.get(..n).filter(|p| {
                 let (sum, xor) = p.iter().fold((0u8, 0u8), |(s, x), &b| (s.wrapping_add(b), x ^ b));
                 end == n + 2 && file[n..end] == [sum, xor]
@@ -261,7 +422,7 @@ impl Product {
 
     /// Base address of a UART by its number.
     fn uart_base(&self, index: usize) -> u32 {
-        let found = self.chip.periphs.iter().find(|d| matches!(d.model, Model::UsartV1 { index: i } if i as usize == index));
+        let found = self.chip.periphs.iter().find(|d| matches!(d.model, Model::UsartV1 { index: i } | Model::F0(f0::Kind::Usart { index: i }) if i as usize == index));
         found.expect("a UART of the chip").base
     }
 }
@@ -291,9 +452,8 @@ impl Default for ProductOptions {
             pms_period_ms: 1000,
             pms_control: false,
             eeprom: None,
-            // Tach rate equal to the clock and 15 pulses a turn, as the
-            // speed formulas of the four stock images imply; the inertia
-            // is the 3H profile's placeholder.
+            // Tach rate equal to the clock and 15 pulses a turn, both
+            // assumed; the inertia is the 3H profile's placeholder.
             fan: FanParams::bench_3h(),
             after_reset: AfterReset::Halt,
             reader: true,
@@ -307,6 +467,7 @@ impl Default for ProductOptions {
 pub enum Display {
     Ssd1327(Rc<RefCell<Ssd1327>>),
     Ssd1320(Rc<RefCell<Ssd1320>>),
+    Digits(Rc<RefCell<LedDigits>>),
 }
 
 impl Display {
@@ -315,19 +476,23 @@ impl Display {
         match self {
             Display::Ssd1327(d) => { let d = d.borrow(); (d.data_bytes, d.unknown_commands, d.ignored_bytes) }
             Display::Ssd1320(d) => { let d = d.borrow(); (d.data_bytes, d.unknown_commands, d.ignored_bytes) }
+            Display::Digits(d) => { let d = d.borrow(); (d.data_bytes, d.unknown_commands, d.ignored_bytes) }
         }
     }
     pub fn on(&self) -> bool {
         match self {
             Display::Ssd1327(d) => d.borrow().on,
             Display::Ssd1320(d) => d.borrow().on,
+            Display::Digits(d) => d.borrow().on,
         }
     }
-    /// The 128x96 picture in the display RAM, 8-bit gray.
+    /// What is in the display RAM: a 128x96 picture in 8-bit gray, or the
+    /// segments of the digits.
     pub fn frame(&self) -> Vec<u8> {
         match self {
             Display::Ssd1327(d) => d.borrow().ram_frame(96),
             Display::Ssd1320(d) => d.borrow().ram_frame(16, 96),
+            Display::Digits(d) => d.borrow().ram.to_vec(),
         }
     }
 }
@@ -345,7 +510,7 @@ pub struct ProductBoard {
     pub rfid: Option<Rc<RefCell<Clrc663>>>,
     pub touch: Option<Rc<RefCell<TouchKeys>>>,
     pub gestures: Option<Rc<RefCell<UartFeed>>>,
-    pub oled: Display,
+    pub display: Display,
     pub fan: Rc<RefCell<Fan>>,
     pub pms: Rc<RefCell<Pms>>,
     pub guard: Rc<RefCell<Switch>>,
@@ -405,9 +570,9 @@ impl ProductBoard {
         Self::build(product, Elf::parse(elf_bytes)?, product.vectors, opts)
     }
 
-    /// The bare program, placed at the application's address. No symbols.
+    /// The bare program, placed where the loader puts it. No symbols.
     pub fn from_payload(product: &'static Product, program: &[u8], opts: ProductOptions) -> Result<Self, String> {
-        let elf = Elf { entry: 0, segments: vec![Segment { paddr: product.vectors, data: program.to_vec() }], symbols: Vec::new(), markers: Vec::new() };
+        let elf = Elf { entry: 0, segments: vec![Segment { paddr: product.load, data: program.to_vec() }], symbols: Vec::new(), markers: Vec::new() };
         Self::build(product, elf, product.vectors, opts)
     }
 
@@ -429,7 +594,7 @@ impl ProductBoard {
         // a null pointer reads it through the boot alias. Made up here (a
         // stack in the RAM, a reset handler that loops).
         // Not where the image has something of its own there.
-        if elf.segments.iter().all(|s| s.paddr >= p.vectors) {
+        if elf.segments.iter().all(|s| s.paddr >= p.load) {
             for (o, v) in [(0, chip.ram_base + 0x1000), (4, chip.flash_base + 0x101), (0x100, 0xE7FE_E7FE)] {
                 mcu.load(&v.to_le_bytes(), chip.flash_base + o);
             }
@@ -453,12 +618,12 @@ impl ProductBoard {
             memory.load(img);
         }
         let ee = Rc::new(RefCell::new(memory));
-        let rfid = opts.reader.then(|| Rc::new(RefCell::new(Clrc663::new(p.reader_reset))));
+        let rfid = (opts.reader && p.reader_reset != NONE).then(|| Rc::new(RefCell::new(Clrc663::new(p.reader_reset))));
         if let (Some(r), true) = (&rfid, opts.filter_tag) {
             r.borrow_mut().tag = Some(Ntag::new(SYNTHETIC_TAG_UID, Password::Any));
         }
-        let sht3x = (p.climate == Climate::Sht3x).then(|| Rc::new(RefCell::new(Sht3x::new())));
-        let sht4x = (p.climate == Climate::Sht4x).then(|| Rc::new(RefCell::new(Sht4x::new())));
+        let sht3x = (p.climate == Some(Climate::Sht3x)).then(|| Rc::new(RefCell::new(Sht3x::new())));
+        let sht4x = (p.climate == Some(Climate::Sht4x)).then(|| Rc::new(RefCell::new(Sht4x::new())));
         let gas = p.gas.then(|| Rc::new(RefCell::new(Sgp30::new())));
         let touch = p.touch.map(|irq| Rc::new(RefCell::new(TouchKeys::new(irq))));
         {
@@ -481,21 +646,21 @@ impl ProductBoard {
                 bus.push((touch_keys::ADDRESS, d.clone()));
             }
         }
-        const CS: Pin = (B, 12);
-        let oled = match p.panel {
-            Panel::Ssd1327 => {
-                let d = Rc::new(RefCell::new(Ssd1327::new(CS, p.oled_dc, p.oled_reset)));
+        let display = match p.panel {
+            Panel::Ssd1327 { dc, reset } => {
+                let d = Rc::new(RefCell::new(Ssd1327::new(OLED_CS, dc, reset)));
                 hub.spi_devs.borrow_mut()[2] = Some(d.clone());
                 Display::Ssd1327(d)
             }
-            Panel::Ssd1320 => {
-                let d = Rc::new(RefCell::new(Ssd1320::new(CS, p.oled_dc, p.oled_reset)));
+            Panel::Ssd1320 { dc, reset } => {
+                let d = Rc::new(RefCell::new(Ssd1320::new(OLED_CS, dc, reset)));
                 hub.spi_devs.borrow_mut()[2] = Some(d.clone());
                 Display::Ssd1320(d)
             }
+            Panel::Digits(wires) => Display::Digits(Rc::new(RefCell::new(LedDigits::new(wires)))),
         };
 
-        let fan = Rc::new(RefCell::new(Fan::new(opts.fan, p.fan_clock, p.fan_fg, NONE)));
+        let fan = Rc::new(RefCell::new(Fan::new(opts.fan, p.fan_clock, p.fan_fg, p.fan_brake)));
         let switch = |pin: Pin, high: bool| Rc::new(RefCell::new(Switch::new(pin.0, pin.1, high)));
         let guard = switch(p.guard, true);
         let lid = p.lid.map(|l| switch(l, true));
@@ -510,6 +675,9 @@ impl ProductBoard {
                 io.drive(t.0, t.1, Some(true));
             }
             io.drive(p.fan_fg.0, p.fan_fg.1, Some(false));
+            for &(pin, level) in p.held {
+                io.drive(pin.0, pin.1, Some(level));
+            }
         }
         hub.pin_events.borrow_mut().clear();
 
@@ -528,9 +696,10 @@ impl ProductBoard {
         let mut devices: Vec<Rc<RefCell<dyn Device>>> = vec![fan.clone(), guard.clone()];
         devices.extend(lid.iter().chain(&keys).map(|s| s.clone() as _));
         devices.push(pms.clone());
-        match &oled {
+        match &display {
             Display::Ssd1327(d) => devices.push(d.clone()),
             Display::Ssd1320(d) => devices.push(d.clone()),
+            Display::Digits(d) => devices.push(d.clone()),
         }
         devices.extend(touch.iter().map(|d| d.clone() as _));
         devices.extend(gestures.iter().map(|d| d.clone() as _));
@@ -550,7 +719,7 @@ impl ProductBoard {
             rfid,
             touch,
             gestures,
-            oled,
+            display,
             fan,
             pms,
             guard,
@@ -692,8 +861,10 @@ mod tests {
     #[test]
     fn no_pin_has_two_uses() {
         for p in PRODUCTS {
-            let mut pins = vec![(B, 12), (B, 13), (B, 15), p.oled_dc, p.oled_reset, p.reader_reset, p.fan_clock, p.fan_fg, p.guard, p.particle_control, p.buzzer];
-            pins.extend(p.lid.iter().chain(&p.touch).chain(p.indicators));
+            let mut pins = p.panel.pins();
+            pins.extend([p.reader_reset, p.fan_clock, p.fan_fg, p.fan_brake, p.particle_control, p.buzzer].iter().filter(|&&x| x != NONE));
+            pins.extend(p.held.iter().map(|h| h.0));
+            pins.extend([&p.guard].into_iter().chain(&p.lid).chain(&p.touch).chain(p.indicators));
             pins.extend(p.keys.iter().map(|k| k.0));
             let n = pins.len();
             assert_eq!(pins.into_iter().collect::<HashSet<_>>().len(), n, "{}", p.id);
@@ -718,7 +889,15 @@ mod tests {
         f.extend(program);
         f.extend(crc(&f).to_le_bytes());
         assert_eq!(MEB1.payload(&f).unwrap(), program);
+        assert!(MB5A.payload(&f).is_err());
         f[10] ^= 1;
+        assert!(MEB1.payload(&f).is_err());
+        // The same with the header counted and written too.
+        let mut f = crc(&program).to_le_bytes().to_vec();
+        f.extend(32u32.to_le_bytes());
+        f.extend(program);
+        f.extend(crc(&f).to_le_bytes());
+        assert_eq!(MB5A.payload(&f).unwrap(), &f[..32]);
         assert!(MEB1.payload(&f).is_err());
         // Padded layout: XOR of an even number of equal bytes is 0.
         let mut f = vec![0xFF; 227_324];
