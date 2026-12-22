@@ -269,7 +269,7 @@ pub struct Peripherals {
     flash: RefCell<flash::Flash>,
     pub(crate) flash_ready: core::cell::Cell<u64>,
     dbp: core::cell::Cell<bool>,
-    // RobotSim uses a fixed wall-independent timebase even when HCLK changes.
+    // SweeperSim uses a fixed wall-independent timebase even when HCLK changes.
     board_hz: core::cell::Cell<Option<u32>>,
     /// Auxiliary Control Register (SCB ACTRL @ 0xE000E008, RW): DISMCYCINT/
     /// DISFOLD cycle-count subtilities only — stored, no timing effect.

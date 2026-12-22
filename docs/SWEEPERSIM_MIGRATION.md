@@ -1,10 +1,10 @@
-# Moving RobotSim from `crates/stm32` to CortexSim
+# Moving SweeperSim from `crates/stm32` to CortexSim
 
-RobotSim (IoT Liberator S50 Simulator) replaces its own copy of the
+SweeperSim (formerly RobotSim; IoT Liberator S50 Simulator) replaces its own copy of the
 emulator with the crate `cortexsim-core` of this repository. No Rust source
-of RobotSim changes: Cargo keeps the old crate name, `s50_stm32`.
+of SweeperSim changes: Cargo keeps the old crate name, `s50_stm32`.
 
-`cortexsim-core` at `v0.1.0` contains RobotSim's `crates/stm32` as it was on
+`cortexsim-core` at `v0.1.0` contains SweeperSim's `crates/stm32` as it was on
 2026-12-22 at 08:54 EET (commit "RobotSim's core changes of 2026-12-22"),
 including the FPEC and option bytes, backup domain, RTC and STOP clocks,
 EXTI, AFIO/TIM2, ADC and BMI160 work of that morning.
@@ -35,7 +35,7 @@ EXTI, AFIO/TIM2, ADC and BMI160 work of that morning.
    `Cargo.lock` records the exact commit; keep it committed and build with
    `--locked`. The repository is public: the first fetch needs only network.
    After that `--offline` works.
-   RobotSim's `env.sh` moves `CARGO_HOME` into `.work/cargo`, so fetch once
+   SweeperSim's `env.sh` moves `CARGO_HOME` into `.work/cargo`, so fetch once
    after sourcing it.
 2. `Cargo.toml` of the workspace: remove `"crates/stm32"` from `members` and
    rename `[profile.dev.package.s50-stm32]` to
@@ -46,12 +46,12 @@ EXTI, AFIO/TIM2, ADC and BMI160 work of that morning.
    `.github/PULL_REQUEST_TEMPLATE.md`. Keep the MIT notice of danish9661; it
    is also in `crates/core/LICENSE` here.
 
-The thread named `s50-stm32` (`tools/check-threads.py`) is RobotSim's own and
+The thread named `s50-stm32` (`tools/check-threads.py`) is SweeperSim's own and
 keeps its name.
 
 ## What is different on the F103
 
-RobotSim creates its MCU without a `ChipDesc`. That path keeps RobotSim's
+SweeperSim creates its MCU without a `ChipDesc`. That path keeps SweeperSim's
 peripherals and defaults, is not strict (an unmapped access reads 0 as
 before), and has no FPU, DSP or WFE event register. These corrections do
 apply to it:
@@ -73,7 +73,7 @@ identical.
 
 ## Tests and expected results
 
-Compare against the same RobotSim sources on the old core. Take that
+Compare against the same SweeperSim sources on the old core. Take that
 baseline before the change. Do not update a golden to make a difference go
 away; explain it first.
 
@@ -85,7 +85,7 @@ away; explain it first.
    cargo test --release --workspace --locked --no-fail-fast -- --ignored --test-threads 1
    ```
 
-   The core's own tests now run in CortexSim, so RobotSim's total drops by
+   The core's own tests now run in CortexSim, so SweeperSim's total drops by
    that many. `FUZZ_OUT` must name a file, not a directory.
 2. 900 s cleaning run, `--sync parallel` and `--sync serial`, compared with
    `tools/compare-r16-native.py`. Remove lines starting with `IPC ` from both
@@ -93,7 +93,7 @@ away; explain it first.
 
 ## Trial of 2026-12-22
 
-Two copies of RobotSim's sources from 08:58, one with its own core and one
+Two copies of SweeperSim's sources from 08:58, one with its own core and one
 with `cortexsim-core` at the merge commit `c3aed01`, same images and scene.
 
 | Check | Own core | cortexsim-core |
@@ -117,7 +117,7 @@ Failures of the `--ignored` run, the same on both cores:
 - `live_continues_after_version_and_reports_only_new_traffic`: first rising
   edge at 1800000 cycles, 360000 expected.
 
-The last two are RobotSim's to look at; the core does not change them. The
+The last two are SweeperSim's to look at; the core does not change them. The
 own core also fails the two `periph39_*` tests, whose expectation CortexSim
 corrected.
 
