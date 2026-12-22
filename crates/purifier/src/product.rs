@@ -3,12 +3,10 @@
 //! pins and buses it has; [`ProductBoard`] wires the device models to them
 //! and runs, as [`crate::board::Board`] does for the 3H.
 //!
-//! The wiring is what the firmware repository's pin maps read out of the
-//! stock images (docs/PINMAP_MEB1.md, MB5, VB4, ZA1 there), and for the mb5a
-//! what its stock image does on this board: none of it was traced on a board.
-//! docs/BOARDS.md lists what is inferred.
+//! The wiring is not checked on a real board. docs/BOARDS.md lists what is
+//! weak or unknown.
 //!
-//! Peripheral names are the STM32 ones the pin maps use: USART1, I2C1 and
+//! Peripheral names are the STM32 ones the firmware uses: USART1, I2C1 and
 //! TIM2 are USART0, I2C0 and TIMER1 of the GD32.
 
 use crate::board::{wave_words, AfterReset, Trace, SYNTHETIC_TAG_UID};
@@ -115,9 +113,8 @@ pub struct Product {
     /// Keys in the order of their IDs, on the 3C and 4 Lite the power key
     /// first: (pin, level while pressed).
     pub keys: &'static [(Pin, bool)],
-    /// Particle sensor control: low on the simulator firmware, raised by
-    /// the stock one; its effect on the sensor is not known (`NONE`: no such
-    /// line found).
+    /// Particle sensor control: low on the simulator firmware, its
+    /// effect on the sensor is not known (`NONE`: no such line).
     pub particle_control: Pin,
     pub buzzer: Pin,
     pub indicators: &'static [Pin],
@@ -455,9 +452,8 @@ impl Default for ProductOptions {
             pms_period_ms: 1000,
             pms_control: false,
             eeprom: None,
-            // Tach rate equal to the clock and 15 pulses a turn, as the
-            // speed formulas of the stock images imply; the inertia
-            // is the 3H profile's placeholder.
+            // Tach rate equal to the clock and 15 pulses a turn, both
+            // assumed; the inertia is the 3H profile's placeholder.
             fan: FanParams::bench_3h(),
             after_reset: AfterReset::Halt,
             reader: true,

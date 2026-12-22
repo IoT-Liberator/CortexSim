@@ -80,7 +80,7 @@ impl Sgp30 {
         let (us, out) = match cmd[..] {
             [] => return,
             [0x36, 0x82] => (500, words(&[1, 2, 3])),
-            // INFERRED: a stock image reads it 2 ms after the command.
+            // INFERRED: not checked against a part.
             [0x20, 0x2F] => (1_000, words(&[self.features])),
             [0x20, 0x03] => {
                 self.started = true;

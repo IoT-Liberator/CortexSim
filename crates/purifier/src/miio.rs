@@ -25,11 +25,9 @@ pub struct MiioHost {
     pub queue: VecDeque<String>,
     pub network: String,
     /// What `country_code` is answered with, after the same word (None: no
-    /// answer). The stock Smartmi image asks until it gets one.
+    /// answer).
     pub country: Option<String>,
-    /// What `mac` is answered with (None: no answer). The stock images of
-    /// the 4 and 4 Pro ask every second until they get one, and refuse a
-    /// request that crosses the question.
+    /// What `mac` is answered with (None: no answer).
     pub mac: Option<String>,
     pub polls: u64,
     pub silent: bool,

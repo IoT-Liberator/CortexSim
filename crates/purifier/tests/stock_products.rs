@@ -1,9 +1,9 @@
-//! The stock controller images of the other purifiers on their boards. The
-//! images are private and never vendored: `PEMU_MEB1_STOCK`,
+//! Optional local tests of private controller images on the boards of the
+//! other purifiers. The images are never vendored: `PEMU_MEB1_STOCK`,
 //! `PEMU_MB4_STOCK`, `PEMU_MB4A_STOCK`, `PEMU_MB5_STOCK`,
 //! `PEMU_MB5A_STOCK`, `PEMU_RMB1_STOCK`, `PEMU_VB4_STOCK` and
-//! `PEMU_ZA1_STOCK` name transfer files as the vendor ships them; without
-//! them the tests are skipped.
+//! `PEMU_ZA1_STOCK` name transfer files; without them the tests are
+//! skipped.
 //!
 //! What they check: the program behind good checksums starts, announces
 //! itself, polls the link, takes a power-on, clocks the fan and reads the
@@ -34,7 +34,7 @@ impl Sim {
     }
 }
 
-/// Accesses the chip ignores and a vendor program gets away with. The
+/// Accesses the chip ignores. The
 /// emulator reports them; anything else fails the test.
 fn harmless(b: &ProductBoard, addr: u32, write: bool) -> bool {
     let flash = b.mcu.chip.flash_size;

@@ -24,11 +24,11 @@ the tests compare them with those documents.
 |---|---|---|---|
 | Air Purifier 3H (AC-M6-B01) | STM32F412RE | every Renode suite of the firmware, and more | [comparison](docs/RENODE_COMPARISON.md) |
 | Air Purifier Elite (`meb1`) | STM32F412RE | `products.robot`, 3 scenarios, and one more | [boards](docs/BOARDS.md) |
-| Air Purifier 3C (`mb4`, `mb4a`), 4 Lite (`rmb1`) | STM32F030C8, inferred | none; their stock images run, see the document | [boards](docs/BOARDS.md) |
 | Air Purifier 4 (`mb5`) | GD32F303RC | the same | [boards](docs/BOARDS.md) |
-| Air Purifier 4 (`mb5a`) | STM32F412RE, inferred | none; its stock image runs, see the document | [boards](docs/BOARDS.md) |
 | Air Purifier 4 Pro (`vb4`) | GD32F303RC | the same | [boards](docs/BOARDS.md) |
 | Smartmi Air Purifier (`za1`) | GD32F303RE, assumed | the same | [boards](docs/BOARDS.md) |
+| Air Purifier 4 (`mb5a`) | STM32F412RE, assumed | none: no firmware yet | [boards](docs/BOARDS.md) |
+| Air Purifier 3C (`mb4`, `mb4a`), 4 Lite (`rmb1`) | STM32F030C8, assumed | none: no firmware yet | [boards](docs/BOARDS.md) |
 
 The RTL8762CMF has a chip model but no board.
 
@@ -69,7 +69,7 @@ set -a; . target/firmware.env; set +a
 
 CI (`.github/workflows/ci.yml`) runs the core tests with the probe firmware
 and the scenarios of all five purifiers on that revision. The MCU update together with the
-ESP32's code, and the stock image, are local checks.
+ESP32's code, and tests that take private images, are local checks.
 
 The other boards take `PEMU_MEB1_ELF` and `PEMU_MEB1_TRANSFER` (the packed
 file), and the same for `MB5`, `VB4` and `ZA1`.

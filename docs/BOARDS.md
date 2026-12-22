@@ -5,13 +5,10 @@
 `ProductBoard` that wires the device models and runs. The 3H has its own board
 (`board.rs`).
 
-**Nobody traced these boards.** The wiring is what the firmware repository's
-pin maps (`docs/PINMAP_*.md` there) read out of the stock images. That
-firmware is itself a simulator build for `meb1`, `mb5`, `vb4` and `za1`: it was
-never run on a unit. A passing test says that the firmware and these models
-agree. There is no such firmware for the `mb4`, `mb4a`, `mb5a` and `rmb1`: their
-wiring was found by running the stock images on these boards, and only those
-images test it.
+**The wiring is not checked on a real board**, on any of them. The firmware
+for `meb1`, `mb5`, `vb4` and `za1` is itself a simulator build that was never run
+on a unit. A passing test says that the firmware and these models agree. There
+is no firmware of this project for the `mb4`, `mb4a`, `mb5a` and `rmb1`.
 
 ## What is on them
 
@@ -72,29 +69,21 @@ For a co-simulation the boards have the same names
 ## What is inferred
 
 - **The Smartmi's chip.** The marking and the SRAM size are not known. A
-  GD32F303 is inferred from the 120 MHz clock. The RE is assumed because the
-  firmware builds for an STM32F103RE, which has the same memory sizes. No test
-  here shows that a smaller part would not do.
-- **The chip of the `mb5a`** is that of the 3H: the image has the vector table
-  of an STM32F412, sets up its clock and pins like one, uses USART3 and TIM5 on
-  pins that part has, and runs without an access the model reports. The package
-  and the memory sizes are assumed.
-- **The chip of the 3C and 4 Lite.** Their images have the vector table of the
-  STM32F030x8 (32 entries with that part's reserved ones empty), set up HSI, the
-  flash wait state and the pins like one, copy the table to the SRAM because the
-  core has no VTOR, and fit 64 KiB of flash and 8 KiB of SRAM. The C8 is assumed
-  for its 48 pins; an R8, an STM32F030CC or a clone would run them too.
+  GD32F303RE is assumed; a smaller part would perhaps do.
+- **The chip of the `mb5a`.** An STM32F412RE, as in the 3H. The package and the
+  memory sizes are assumed.
+- **The chip of the 3C and 4 Lite.** An STM32F030C8 with 64 KiB of flash and
+  8 KiB of SRAM is assumed. An R8, an STM32F030CC or a clone would do as well.
 - **The LED digits.** The drivers take the commands of the TM1628 family over two
   or three wires. The parts, and which segment is which, are not known. The model
   does not answer: reading keys through the driver is not modelled.
-- **Single pins of the `mb5a`, 3C and 4 Lite** that are weak or unknown. Every
-  other pin in the tables above had its effect in a run of the stock image.
+- **Single pins of the `mb5a`, 3C and 4 Lite** that are weak or unknown:
 
-  | Board | Pin | What the image does | Role |
+  | Board | Pin | Behaviour | Role |
   |---|---|---|---|
-  | `mb5a` | PA5, PA11, PC3, PC7 | drives them high | unknown |
+  | `mb5a` | PA5, PA11, PC3, PC7 | high | unknown |
   | `mb5a` | PA6, PA7, PB0 | PWM | an indicator each; colours unknown |
-  | `mb5a` | PC9 | reads it as a key; held 7 s it locks the keys | mode key, weak: a short press showed nothing |
+  | `mb5a` | PC9 | a key, active low; held 7 s it locks the keys | mode key, weak: the effect of a short press is unknown |
   | `mb5a` | PA15 | high while on | sensor control; its effect on the sensor is unknown |
   | `mb4`, `mb4a` | PB2 | low for some ms around the moment the fan clock stops | fan brake, weak; by default it does nothing to the fan here |
   | `mb4`, `mb4a` | PA8 | high ahead of the sensor's wake command | supply or wake of the particle sensor |
@@ -104,25 +93,24 @@ For a co-simulation the boards have the same names
   | `rmb1` | PA7 | raised 500 ms before the fan starts | a supply switch, weak; of the fan or the sensors |
   | `rmb1` | PB0 | follows a stored flag | enable of the Wi-Fi module, weak |
   | `rmb1` | PA12 | high while the display is lit | a panel light |
-  | `rmb1` | PA1, PA5 | drives them low and high | unknown |
-  | `rmb1` | PB6 | writes it, never makes it an output | unknown |
+  | `rmb1` | PA1, PA5 | low and high | unknown |
+  | `rmb1` | PB6 | stays an input | unknown |
   | `rmb1` | PA11 | low at power-on starts a factory test | the board holds it high; the other end is unknown |
 
 - **All pins, buses and polarities** (see above), and that nothing else hangs
   on these buses.
-- **The fan.** Tach rate equal to the clock and 15 pulses a turn follow from
-  the speed formulas of the stock images. Start delay, inertia and coasting
+- **The fan.** The tach rate equals the clock, with 15 pulses a turn; both are
+  assumed. Start delay, inertia and coasting
   are the placeholders of the 3H profile. The fan has no brake line here.
 - **The particle sensor** sends 32-byte frames with the header byte 0x44. The
-  meaning of the words after PM10 (an index, a flag) is what the firmware
-  makes of them. Its control line does nothing by default, because the
-  firmware holds it low and still expects frames; `pms_control` makes low
-  mean sleep, for images that raise it.
+  meaning of the words after PM10 (an index, a flag) is what this
+  project's firmware makes of them. Its control line does nothing by default,
+  because that firmware holds it low and still expects frames; `pms_control`
+  makes low mean sleep.
 - **The climate sensor** of the first three answers SHT4x commands. The part
   is not identified.
-- **The gas sensor** answers SGP30 commands. Its run times are recalled from
-  the datasheet, except 1 ms for the feature set, which is short enough for a
-  stock image that reads it after 2 ms. The raw values are those of the
+- **The gas sensor** answers SGP30 commands. Its run times, 1 ms for the
+  feature set among them, are not checked against a part. The raw values are those of the
   firmware's Renode model, not of a sensor in air.
 - **The touch controller** of the Elite has one register here (0x22, a bit per
   key) and holds its line low while a key is touched.
@@ -132,8 +120,8 @@ For a co-simulation the boards have the same names
 - **The boot loader** is a made-up vector table at the start of the flash. A
   null pointer reads it through the boot alias.
 - The complementary outputs of TIMER0 and TIMER7 are reported and not
-  modelled. A stock image enables one on PB15, which is also the display's data
-  line; the model gives the pin to the display.
+  modelled. PB15 has one and is also the display's data line; the model gives the
+  pin to the display.
 
 ## Tests
 
@@ -143,19 +131,11 @@ the packed file (24 tests). It adds a 15 s run per board with every device at
 its own pace, a run per board through the co-simulation interface with a power
 cut, and the top Favorite level with and without a filter tag.
 
-`crates/purifier/tests/stock_products.rs` runs the vendor's own programs when
-`PEMU_MEB1_STOCK` and so on name them. They are private and not part of this
-repository. All of them start, announce themselves, poll the link, take a
-power-on, clock the fan and report the particle value, for 28 s without a
-reset. No CI job runs them. The test accepts a short list of accesses that the chips ignore, such
-as stores to locked flash or to a block without a clock; on the STM32F030 the
-registers TIM14 and port F do not have, and an own I2C address that nobody asks
-for. The host answers
-`mac` and, for the Smartmi, `country_code` there: without the first, the 4 and
-4 Pro keep asking and refuse a request that crosses the question.
+`crates/purifier/tests/stock_products.rs` is optional and local. It takes
+private images through environment variables (`PEMU_MEB1_STOCK` and so on) and
+skips without them. They are not part of this repository, and no CI job runs
+them.
 
-These images run an RTOS with threads on the process stack, which none of the
-Rust images do. They showed a fault of the core: when an interrupt preempted
-another handler, the main stack pointer was not restored on the return to such
-a thread, and the main stack lost a frame each time. Fixed, with the unit test
+When an interrupt preempts another handler, the return to a thread on the
+process stack restores the main stack pointer. The unit test is
 `a_nested_return_leaves_the_msp_of_a_psp_thread_balanced`.
