@@ -223,6 +223,18 @@ pub trait Peripheral {
     /// asserted requests, and the completion of one of `stream`.
     fn dma_next(&mut self, _requests: u32) -> Option<crate::f4::dma::Beat> { None }
     fn dma_done(&mut self, _sys: &System, _stream: usize) {}
+    /// As `dma_next`, for controllers with a FIFO: the next bus access.
+    fn dma_step(&mut self, _sys: &System, requests: u32) -> Option<crate::f4::dma::Step> {
+        self.dma_next(requests).map(crate::f4::dma::Step::Beat)
+    }
+    /// A FIFO access finished; `value` is what a read returned.
+    fn dma_fifo_done(&mut self, _sys: &System, _op: crate::f4::dma::FifoOp, _value: u32) {}
+    /// A signal this model listens to (`f4::signals`) changed at `cycle`.
+    fn hw_event(&mut self, _sys: &System, _cycle: u64, _ev: crate::f4::signals::HwEvent) {}
+    /// The clocks stood still for `cycles` (stop mode): move every stored
+    /// point in time. Models on the LSI/LSE domain keep running and ignore
+    /// it.
+    fn shift_time(&mut self, _cycles: u64) {}
     /// A CPU store of `size` bytes into flash at `addr`, for families whose
     /// flash controller applies its own programming rules. `cells` is the
     /// flash from `addr` on.

@@ -72,7 +72,10 @@ impl Peripherals {
                 Model::Tim { index, bits, channels, advanced } => {
                     let up = irq(0);
                     let cc = if d.irqs.len() > 1 { irq(1) } else { up };
-                    Box::new(f4::tim::Tim::new(index, d.base, bits == 32, channels, advanced, up, cc))
+                    let mut t = f4::tim::Tim::new(index, d.base, bits == 32, channels, advanced, up, cc);
+                    // Advanced timers: break, then trigger and commutation.
+                    t.set_break_irqs(irq(2), irq(3));
+                    Box::new(t)
                 }
                 Model::Iwdg => Box::new(f4::misc::Iwdg::new(d.base)),
                 Model::F4Pwr => Box::new(f4::misc::Pwr::new(d.base)),
@@ -134,7 +137,31 @@ impl Peripherals {
                 p.borrow_mut().service(sys, now);
             }
         });
+        self.deliver_signals(sys);
         self.nvic.borrow_mut().maybe_set_systick_intr_pending(now);
+    }
+
+    /// Hand queued signals (`f4::signals`) to the models listening.
+    fn deliver_signals(&self, sys: &System) {
+        // A ring of timers triggering each other within a cycle would never
+        // end; the bound only cuts such a ring.
+        for _ in 0..10_000 {
+            let Some((cycle, ev)) = self.f4.sig.pop() else { return };
+            let mut i = 0;
+            while let Some((base, bits)) = self.f4.sig.listener(i) {
+                i += 1;
+                if bits & ev.bit() == 0 {
+                    continue;
+                }
+                let raw = self.bus.borrow().get(base).map(|s| &s.peripheral as *const RefCell<Box<dyn Peripheral>>);
+                if let Some(raw) = raw {
+                    // SAFETY: as in `each_slot`.
+                    if let Ok(mut p) = unsafe { &*raw }.try_borrow_mut() {
+                        p.hw_event(sys, cycle, ev);
+                    }
+                }
+            }
+        }
     }
 
     /// RCC reset bits rising in register `idx` (AHB1/AHB2/AHB3/APB1/APB2).
@@ -259,20 +286,29 @@ impl Peripherals {
 }
 
 impl Peripherals {
-    /// The next DMA item any controller can move now: (controller slot
-    /// name, item).
-    pub fn f4_dma_next(&self, sys: &System) -> Option<(&'static str, f4::dma::Beat)> {
+    /// The next DMA access any controller can make now: (controller slot
+    /// name, access).
+    pub fn f4_dma_next(&self, sys: &System) -> Option<(&'static str, f4::dma::Step)> {
         let req = sys.p.f4.dma_requests.get();
         for name in ["DMA1", "DMA2"] {
             if let Some(raw) = self.slot_by_name(name) {
                 if let Ok(mut p) = unsafe { &*raw }.try_borrow_mut() {
-                    if let Some(b) = p.dma_next(req) {
+                    if let Some(b) = p.dma_step(sys, req) {
                         return Some((name, b));
                     }
                 }
             }
         }
         None
+    }
+
+    /// A FIFO access of controller `name` finished.
+    pub fn f4_dma_fifo_done(&self, sys: &System, name: &str, op: f4::dma::FifoOp, value: u32) {
+        if let Some(raw) = self.slot_by_name(name) {
+            if let Ok(mut p) = unsafe { &*raw }.try_borrow_mut() {
+                p.dma_fifo_done(sys, op, value);
+            }
+        }
     }
 
     /// An item of `stream` on controller `name` moved.

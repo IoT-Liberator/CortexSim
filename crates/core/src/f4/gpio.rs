@@ -45,6 +45,9 @@ impl GpioPort {
             .get()
             .iter()
             .filter(|t| t.port == self.port)
+            // Pins that only carry a complementary output, ETR or BKIN count
+            // as timer pins while they are routed there.
+            .filter(|t| t.channel < 4 || hub.pin_timer(self.port, t.pin).is_some())
             .map(|t| (t.pin, hub.pin_wave(self.port, t.pin)))
             .collect();
         let (before, after) = {

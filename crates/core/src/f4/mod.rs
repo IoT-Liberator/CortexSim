@@ -21,6 +21,7 @@ pub mod i2c;
 pub mod spi;
 pub mod tim;
 pub mod misc;
+pub mod signals;
 
 use std::cell::RefCell;
 use std::collections::VecDeque;
@@ -388,10 +389,13 @@ pub struct F4Hub {
     pub flash_erase_req: RefCell<Vec<(u32, u32, u64, u64)>>,
     /// Timer channel pins of the chip.
     pub timer_pins: std::cell::Cell<&'static [crate::chip::TimPin]>,
-    /// Current output of each timer channel (index timer, channel).
-    pub tim_wave: RefCell<[[Wave; 4]; 16]>,
+    /// Current output of each timer signal (index timer, then CH1-CH4 at
+    /// 0-3 and CH1N-CH3N at 4-6).
+    pub tim_wave: RefCell<[[Wave; 8]; 16]>,
     /// Changes of what timer-capable pins carry, in time order.
     pub wave_events: RefCell<Vec<WaveEvent>>,
+    /// Signals between models beside the bus, and analog inputs.
+    pub sig: signals::Signals,
 }
 
 impl F4Hub {
@@ -430,8 +434,9 @@ impl F4Hub {
             flash_programmed: std::cell::Cell::new(0),
             flash_erase_req: RefCell::new(Vec::new()),
             timer_pins: std::cell::Cell::new(&[]),
-            tim_wave: RefCell::new([[Wave::Level(false); 4]; 16]),
+            tim_wave: RefCell::new([[Wave::Level(false); 8]; 16]),
             wave_events: RefCell::new(Vec::new()),
+            sig: Default::default(),
         }
     }
 
@@ -453,7 +458,9 @@ impl F4Hub {
     /// What pin `pin` of `port` carries now.
     pub fn pin_wave(&self, port: u8, pin: u8) -> Wave {
         if let Some((t, c)) = self.pin_timer(port, pin) {
-            return self.tim_wave.borrow()[t as usize][c as usize];
+            if c < 8 {
+                return self.tim_wave.borrow()[t as usize][c as usize];
+            }
         }
         Wave::Level(self.level(port, pin))
     }
@@ -515,6 +522,11 @@ impl F4Hub {
         if old == new || pin > 15 {
             return;
         }
+        let now = Self::now(sys);
+        self.sig.emit(sys, now, signals::HwEvent::Pin { port, pin, level: new });
+        if new && matches!((port, pin, self.sig.wkup_pins.get()), (0, 0, 1 | 3 | 5 | 7) | (2, 0, 2 | 3 | 6 | 7) | (2, 1, 4..=7)) {
+            self.sig.wkup_edge.set(true);
+        }
         let sel = (self.exticr.borrow()[(pin / 4) as usize] >> (4 * (pin % 4))) & 0xF;
         if sel != port as u32 {
             return;
@@ -523,6 +535,7 @@ impl F4Hub {
         let mut e = self.exti.borrow_mut();
         let edge = if new { e.rtsr & bit != 0 } else { e.ftsr & bit != 0 };
         if edge {
+            self.exti_edge(sys, pin, &e);
             e.pr |= bit;
             if e.imr & bit != 0 {
                 let irq = self.exti_irq[pin as usize];
@@ -533,12 +546,29 @@ impl F4Hub {
         }
     }
 
+    /// A selected edge on EXTI line `line`: the event output (EMR) wakes a
+    /// WFE; an unmasked line also triggers whoever listens (the ADC).
+    fn exti_edge(&self, sys: &System, line: u8, e: &ExtiState) {
+        let bit = 1u32 << line;
+        if e.emr & bit != 0 {
+            self.sig.cpu_event.set(true);
+            sys.request_resched();
+        }
+        if (e.emr | e.imr) & bit != 0 {
+            self.sig.emit(sys, Self::now(sys), signals::HwEvent::Exti { line });
+        }
+    }
+
     /// A rising edge on an internal EXTI line (RTC alarm 17, tamper and
     /// time stamp 21, wake-up 22).
     pub fn exti_internal_edge(&self, sys: &System, line: u8) {
         let bit = 1u32 << line;
         let mut e = self.exti.borrow_mut();
+        if matches!(line, 17 | 21 | 22) {
+            self.sig.rtc_edge.set(true);
+        }
         if e.rtsr & bit != 0 {
+            self.exti_edge(sys, line, &e);
             e.pr |= bit;
             if e.imr & bit != 0 {
                 let irq = self.exti_irq[line as usize];

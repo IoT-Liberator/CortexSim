@@ -8,6 +8,7 @@
 
 use crate::chip::{ChipDesc, CoreKind};
 use crate::cpu::{Cpu, FlatMemory, Memory};
+use crate::f4::dma::Step;
 use crate::system::{StrictError, System};
 use std::rc::Rc;
 
@@ -208,12 +209,27 @@ impl Mcu {
     }
 
     /// Move the DMA items whose requests are up (see `f4::dma`), at most
-    /// a bounded number per slice boundary.
-    fn apply_dma(&mut self) {
+    /// a bounded number per slice boundary. Returns whether more may wait.
+    fn apply_dma(&mut self) -> bool {
         let sys = self.sys.clone();
         for _ in 0..1024 {
-            let Some((name, b)) = sys.p.f4_dma_next(&sys) else { return };
+            let Some((name, step)) = sys.p.f4_dma_next(&sys) else { return false };
             let is_bus = |a: u32| (0x4000_0000..0x6000_0000).contains(&a);
+            let b = match step {
+                Step::Beat(b) => b,
+                Step::Fifo(op) => {
+                    let a = op.addr & !(op.size - 1);
+                    let mut value = 0;
+                    match op.write {
+                        Some(v) if op.periph || is_bus(a) => sys.p.write(&sys, a, op.size as u8, v),
+                        Some(v) => (0..op.size).for_each(|i| self.mem.write8_raw(a + i, (v >> (8 * i)) as u8)),
+                        None if op.periph || is_bus(a) => value = sys.p.read(&sys, a, op.size as u8),
+                        None => value = (0..op.size).fold(0, |v, i| v | (self.mem.read8_raw(a + i) as u32) << (8 * i)),
+                    }
+                    sys.p.f4_dma_fifo_done(&sys, name, op, value);
+                    continue;
+                }
+            };
             let v = if b.src_periph || is_bus(b.src) {
                 sys.p.read(&sys, b.src, b.src_size as u8)
             } else {
@@ -228,6 +244,7 @@ impl Mcu {
             }
             sys.p.f4_dma_done(&sys, name, b.stream);
         }
+        true
     }
 
     fn apply_flash_erases(&mut self) {
@@ -275,9 +292,7 @@ impl Mcu {
             let now = sys.instruction_count();
             sys.p.service_due(&sys, now);
             self.apply_flash_erases();
-            if sys.p.f4.dma_requests.get() != 0 {
-                self.apply_dma();
-            }
+            let dma_more = sys.p.f4.dma_busy() && self.apply_dma();
             let host_next = match host(&sys, now) {
                 Ok(t) => t,
                 Err(()) => return Stop::Host,
@@ -288,7 +303,7 @@ impl Mcu {
             if now >= until {
                 return Stop::Reached;
             }
-            let mut next = until;
+            let mut next = if dma_more { until.min(now + 1024) } else { until };
             if let Some(t) = sys.p.next_event(&sys) {
                 next = next.min(t.max(now + 1));
             }
