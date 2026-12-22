@@ -581,6 +581,13 @@ impl Peripherals {
         } else { None }
     }
 
+    /// Bit-band accesses read and write the whole word (the word access
+    /// software makes to the alias); the other families keep the byte
+    /// access they had.
+    fn word_bitband(&self) -> bool {
+        self.chip.is_some_and(|c| c.family == crate::chip::Family::Gd32F30x)
+    }
+
     #[inline(always)]
     fn is_register(addr: u32) -> bool {
         // USB packet memory (0x40006000-0x40006400) is byte-addressable SRAM:
@@ -798,6 +805,9 @@ impl Peripherals {
             };
         }
         if let Some((addr, bit_number)) = Self::bitbanding(addr) {
+            if self.word_bitband() {
+                return (self.read(sys, addr & !3, 4) >> (8 * (addr & 3) + bit_number as u32)) & 1;
+            }
             return (self.read(sys, addr, 1) >> bit_number) & 1;
         }
         if addr == Self::STIR_ADDR {
@@ -901,6 +911,11 @@ impl Peripherals {
             return;
         }
         if let Some((addr, bit_number)) = Self::bitbanding(addr) {
+            if self.word_bitband() {
+                let bit = 8 * (addr & 3) + bit_number as u32;
+                let v = self.read(sys, addr & !3, 4) & !(1 << bit) | (value & 1) << bit;
+                return self.write(sys, addr & !3, 4, v);
+            }
             let mut v = self.read(sys, addr, 1);
             v &= !(1 << bit_number);
             v |= (value & 1) << bit_number;

@@ -233,6 +233,11 @@ impl Mcu {
     fn apply_flash_erases(&mut self) {
         let reqs: Vec<(u32, u32, u64, u64)> = self.sys.p.f4.flash_erase_req.borrow_mut().drain(..).collect();
         for (a, l, start, end) in reqs {
+            if a.wrapping_sub(self.mem.flash_base) >= self.chip.flash_size {
+                // Option bytes, outside the main flash.
+                self.mem.fill_sysmem(a, l, 0xFF);
+                continue;
+            }
             let o = (a - self.mem.flash_base) as usize;
             let old = self.mem.flash[o..o + l as usize].iter().map(std::cell::Cell::get).collect();
             self.erasing = Some(Erasing { addr: a, old, start, end });

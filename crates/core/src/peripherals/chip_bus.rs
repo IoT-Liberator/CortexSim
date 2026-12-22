@@ -41,6 +41,9 @@ impl Peripherals {
                 *port = f4::gpio::reset_state(i as u8);
             }
         }
+        if chip.family == crate::chip::Family::Gd32F30x {
+            crate::gd32f30x::gpio::init(&ps.f4);
+        }
         let bus = ps.bus.get_mut();
         let core: [(&str, u32, u32); 4] = [
             ("ITM", 0xE000_0000, 0x1000),
@@ -79,6 +82,11 @@ impl Peripherals {
                 Model::F4Rtc => Box::new(f4::rtc::Rtc::new(d.base, irq(0), irq(1))),
                 Model::F4Dma { index } => Box::new(f4::dma::Dma::new(index, d.base, d.irqs)),
                 Model::F4Dbgmcu => Box::new(f4::misc::Dbgmcu::new(d.base, chip.idcode)),
+                Model::Gd32F30x(b) => crate::gd32f30x::build(b, d, chip),
+            };
+            let p = match chip.family {
+                crate::chip::Family::Gd32F30x => crate::gd32f30x::adapt(d, chip, p),
+                _ => p,
             };
             bus.register(d.base, d.base + d.size, false, p);
         }
@@ -149,6 +157,20 @@ impl Peripherals {
         }
     }
 
+    /// A peripheral behind one of the gates `bits` of enable register `idx`
+    /// is running.
+    pub fn gated_running(&self, sys: &System, idx: usize, bits: u32) -> bool {
+        let Some(chip) = self.chip else { return false };
+        chip.gates.iter().filter(|g| usize::from(g.reg) == idx && bits & (1 << g.bit) != 0).any(|g| {
+            self.slot_by_name(g.name)
+                .and_then(|raw| unsafe { &*raw }.try_borrow().ok().map(|p| {
+                    let usart = chip.find(g.name).is_some_and(|d| matches!(d.model, Model::UsartV1 { .. }));
+                    p.is_enabled() || (usart && p.next_event(sys).is_some())
+                }))
+                .unwrap_or(false)
+        })
+    }
+
     /// A CPU store programmed flash: the FLASH model goes busy.
     pub fn f4_flash_program_started(&self, sys: &System, size: u32) {
         if let Some(raw) = self.slot_by_name("FLASH") {
@@ -160,7 +182,7 @@ impl Peripherals {
 
     /// A CPU store into flash on a family with its own programming rules.
     pub fn chip_flash_store(&self, sys: &System, addr: u32, size: u32, v: u32, cells: &[core::cell::Cell<u8>]) {
-        if let Some(raw) = self.slot_by_name("FLASH") {
+        if let Some(raw) = self.chip.and_then(|c| self.slot_by_name(c.flash_name())) {
             if let Ok(mut p) = unsafe { &*raw }.try_borrow_mut() {
                 p.flash_store(sys, addr, size, v, cells);
             }
@@ -263,7 +285,7 @@ impl Peripherals {
     /// name, item).
     pub fn f4_dma_next(&self, sys: &System) -> Option<(&'static str, f4::dma::Beat)> {
         let req = sys.p.f4.dma_requests.get();
-        for name in ["DMA1", "DMA2"] {
+        for name in self.chip?.dma_names() {
             if let Some(raw) = self.slot_by_name(name) {
                 if let Ok(mut p) = unsafe { &*raw }.try_borrow_mut() {
                     if let Some(b) = p.dma_next(req) {

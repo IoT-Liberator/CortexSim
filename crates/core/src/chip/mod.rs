@@ -9,7 +9,9 @@
 //!
 //! New code of this repository.
 
+mod gd32f303rc;
 mod stm32f412;
+pub use gd32f303rc::GD32F303RC;
 pub use stm32f412::STM32F412RE;
 
 use crate::f4::Clocks;
@@ -60,6 +62,8 @@ pub enum Model {
     /// DMA controller with eight streams; controller number.
     F4Dma { index: u8 },
     F4Dbgmcu,
+    /// A block of the GD32F30x family with a model of its own.
+    Gd32F30x(crate::gd32f30x::Block),
 }
 
 impl Model {
@@ -71,6 +75,7 @@ impl Model {
             Model::Tim { .. } => 0,
             Model::GpioV2 { .. } => 2,
             Model::F4Rcc => 3,
+            Model::Gd32F30x(b) => b.reset_order(),
             _ => 1,
         }
     }
@@ -175,6 +180,14 @@ impl ChipDesc {
             .iter()
             .find(|(a, b, _)| (*a..=*b).contains(&line))
             .map_or(0xFFFF, |v| v.2)
+    }
+
+    /// Names of the DMA controllers and of the flash controller.
+    pub fn dma_names(&self) -> [&'static str; 2] {
+        if self.family == Family::Gd32F30x { ["DMA0", "DMA1"] } else { ["DMA1", "DMA2"] }
+    }
+    pub fn flash_name(&self) -> &'static str {
+        if self.family == Family::Gd32F30x { "FMC" } else { "FLASH" }
     }
 
     pub fn find(&self, name: &str) -> Option<&PeriphDesc> {

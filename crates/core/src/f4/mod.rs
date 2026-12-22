@@ -392,6 +392,8 @@ pub struct F4Hub {
     pub tim_wave: RefCell<[[Wave; 4]; 16]>,
     /// Changes of what timer-capable pins carry, in time order.
     pub wave_events: RefCell<Vec<WaveEvent>>,
+    /// State only the GD32F30x models use.
+    pub gd: crate::gd32f30x::Shared,
 }
 
 impl F4Hub {
@@ -432,6 +434,7 @@ impl F4Hub {
             timer_pins: std::cell::Cell::new(&[]),
             tim_wave: RefCell::new([[Wave::Level(false); 4]; 16]),
             wave_events: RefCell::new(Vec::new()),
+            gd: Default::default(),
         }
     }
 
