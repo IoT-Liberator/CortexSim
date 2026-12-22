@@ -28,6 +28,7 @@ pub mod wdg;
 mod tests;
 
 use std::cell::{Cell, RefCell};
+use std::collections::BTreeMap;
 
 use crate::chip::{ChipDesc, Model, PeriphDesc};
 use crate::f4::dma::Beat;
@@ -111,6 +112,9 @@ pub struct Shared {
     pub m2m: [Cell<bool>; 2],
     /// Items left on the DMA channel serving a request line (0: none).
     pub dma_left: Cell<[u32; 32]>,
+    /// Completed DMA transfers, counted by (controller, channel, items):
+    /// an observation for tests.
+    pub dma_transfers: RefCell<BTreeMap<(u8, u8, u32), u64>>,
     /// 12-bit code each analog input converts to (channels 0-17), set by
     /// the board. An input nobody drives reads 0 V.
     pub analog: RefCell<[u16; 18]>,
@@ -135,6 +139,7 @@ impl Default for Shared {
             fwdgt_on: Cell::new(false),
             m2m: Default::default(),
             dma_left: Cell::new([0; 32]),
+            dma_transfers: Default::default(),
             analog: RefCell::new(analog),
         }
     }

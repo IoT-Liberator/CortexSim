@@ -11,7 +11,7 @@
 
 mod gd32f303rc;
 mod stm32f412;
-pub use gd32f303rc::GD32F303RC;
+pub use gd32f303rc::{GD32F303RC, GD32F303RE};
 pub use stm32f412::STM32F412RE;
 mod stm32f030;
 pub use stm32f030::STM32F030C8;

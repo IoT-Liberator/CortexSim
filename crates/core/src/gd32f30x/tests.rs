@@ -2,7 +2,7 @@
 //! the user manual (UM) and the datasheet (DS), cited per test.
 
 use super::*;
-use crate::chip::GD32F303RC;
+use crate::chip::{GD32F303RC, GD32F303RE};
 use crate::cpu::mem::Memory;
 use crate::f4::{SpiDevice, Wave};
 use crate::mcu::{Mcu, Stop};
@@ -63,7 +63,10 @@ fn mcu() -> Mcu {
 }
 /// The same with the gates closed, as out of reset.
 fn gated() -> Mcu {
-    let mut m = Mcu::new(&GD32F303RC);
+    gated_on(&GD32F303RC)
+}
+fn gated_on(chip: &'static ChipDesc) -> Mcu {
+    let mut m = Mcu::new(chip);
     m.stop_on_strict = false;
     let mut img = Vec::new();
     img.extend(0x2000_1000u32.to_le_bytes());
@@ -469,6 +472,8 @@ fn dma_copies_memory_with_different_widths() {
     assert_eq!(r(&m, c) & 1, 1, "CHEN stays set");
     w(&m, DMA1 + 4, 1 << 12);
     assert_eq!(r(&m, DMA1), 0, "GIFC clears all");
+    assert_eq!(r(&m, DMA1 + 4), 0, "INTC reads 0");
+    assert_eq!(m.sys.p.f4.gd.dma_transfers.borrow().get(&(1, 3, 4)), Some(&1));
     // 32 -> 8 bits keeps the low byte; DIR = 1 reads MADDR.
     w(&m, c, 0);
     w(&m, c + 4, 2);
@@ -974,6 +979,33 @@ fn a_mass_erase_clears_the_whole_flash() {
     go(&mut m, 2_000 * US8);
     assert_eq!(r(&m, FMC + 0x0C), 1 << 5);
     assert_eq!((m.mem.read32(0x0800_0000), m.mem.read32(0x0803_FFFC)), (u32::MAX, u32::MAX));
+}
+
+#[test]
+fn the_re_has_twice_the_flash_and_64_kib_of_sram() {
+    let mut m = gated_on(&GD32F303RE);
+    assert_eq!(m.mem.read32(0x1FFF_F7E0), 0x0040_0200, "memory density");
+    m.mem.write32(0x2000_FFFC, 0x1234);
+    assert_eq!(m.mem.read32(0x2000_FFFC), 0x1234);
+    assert_eq!(errors(&m), 0);
+    assert_eq!(reports(&m, || { m.mem.read32(0x2001_0000); }), 1);
+    m.load(&[0u8; 4], 0x0807_FFFC);
+    unlock(&m);
+    w(&m, FMC + 0x10, 0x44);
+    m.cpu.sleeping = true;
+    go(&mut m, 1_999_000 * US8);
+    assert_eq!(r(&m, FMC + 0x0C), 1, "two banks of 256 KiB");
+    go(&mut m, 2_000 * US8);
+    assert_eq!(r(&m, FMC + 0x0C), 1 << 5);
+    assert_eq!(m.mem.read32(0x0807_FFFC), u32::MAX);
+}
+
+#[test]
+fn the_wait_state_register_ignores_the_prefetch_bits_of_the_f1() {
+    let m = mcu();
+    assert_eq!(reports(&m, || w(&m, FMC, 0x12)), 0);
+    assert_eq!(r(&m, FMC), 2);
+    assert_eq!(reports(&m, || w(&m, FMC, 0x20)), 1);
 }
 
 #[test]
