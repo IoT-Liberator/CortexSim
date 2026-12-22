@@ -25,7 +25,6 @@ extern "C" {
 }
 const UC_ARCH_ARM: u32 = 1;
 const UC_MODE_THUMB: u32 = 16;
-const UC_MODE_MCLASS: u32 = 32;
 const UC_PROT_ALL: u32 = 7;
 const UC_CTL_CPU_MODEL: u32 = 7;
 const UC_CPU_ARM_CORTEX_M4: u32 = 9;
@@ -186,9 +185,14 @@ fn main() {
 
     let mut uc: *mut uc_engine = std::ptr::null_mut();
     unsafe {
-        assert_eq!(uc_open(UC_ARCH_ARM, UC_MODE_THUMB | UC_MODE_MCLASS, &mut uc), 0);
+        // Without UC_MODE_MCLASS: with it Unicorn 2 ignores the model chosen
+        // below and runs a Cortex-M33.
+        assert_eq!(uc_open(UC_ARCH_ARM, UC_MODE_THUMB, &mut uc), 0);
         let ctl = UC_CTL_CPU_MODEL | (1 << 26) | (1 << 30);
         assert_eq!(uc_ctl(uc, ctl, UC_CPU_ARM_CORTEX_M4 as i32), 0);
+        let mut model = -1i32;
+        assert_eq!(uc_ctl(uc, UC_CTL_CPU_MODEL | (1 << 26) | (2 << 30), &mut model as *mut i32), 0);
+        assert_eq!(model, UC_CPU_ARM_CORTEX_M4 as i32);
         assert_eq!(uc_mem_map(uc, 0x0800_0000, 0x1000, UC_PROT_ALL), 0);
         assert_eq!(uc_mem_map(uc, 0x2000_0000, 0x1000, UC_PROT_ALL), 0);
     }
