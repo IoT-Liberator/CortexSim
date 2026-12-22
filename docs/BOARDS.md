@@ -83,17 +83,31 @@ For a co-simulation the boards have the same names
   STM32F030x8 (32 entries with that part's reserved ones empty), set up HSI, the
   flash wait state and the pins like one, copy the table to the SRAM because the
   core has no VTOR, and fit 64 KiB of flash and 8 KiB of SRAM. The C8 is assumed
-  for its 48 pins; the R8 and a compatible part of another maker would run them
-  too.
+  for its 48 pins; an R8, an STM32F030CC or a clone would run them too.
 - **The LED digits.** The drivers take the commands of the TM1628 family over two
   or three wires. The parts, and which segment is which, are not known. The model
   does not answer: reading keys through the driver is not modelled.
-- **Lines with an unknown other end**: PC13 and PB5 of the 3C boards and PB0 of
-  the 4 Lite look like the enable of the Wi-Fi module, PA15 of the `mb4a` and PA1,
-  PA5, PA7 and PA12 of the 4 Lite are only driven. PA11 of the 4 Lite starts a
-  factory test when it is low at power-on; the board holds it high.
-- **The brake of the 3C** is a guess from its timing: low for some ms around the
-  moment the fan clock stops. By default it does nothing to the fan.
+- **Single pins of the `mb5a`, 3C and 4 Lite** that are weak or unknown. Every
+  other pin in the tables above had its effect in a run of the stock image.
+
+  | Board | Pin | What the image does | Role |
+  |---|---|---|---|
+  | `mb5a` | PA5, PA11, PC3, PC7 | drives them high | unknown |
+  | `mb5a` | PA6, PA7, PB0 | PWM | an indicator each; colours unknown |
+  | `mb5a` | PC9 | reads it as a key; held 7 s it locks the keys | mode key, weak: a short press showed nothing |
+  | `mb5a` | PA15 | high while on | sensor control; its effect on the sensor is unknown |
+  | `mb4`, `mb4a` | PB2 | low for some ms around the moment the fan clock stops | fan brake, weak; by default it does nothing to the fan here |
+  | `mb4`, `mb4a` | PA8 | high ahead of the sensor's wake command | supply or wake of the particle sensor |
+  | `mb4` | PC13 | raised when the link is set up | enable of the Wi-Fi module, weak |
+  | `mb4a` | PB5 | switched with the link | enable of the Wi-Fi module, weak |
+  | `mb4a` | PA15 | raised at the start | unknown |
+  | `rmb1` | PA7 | raised 500 ms before the fan starts | a supply switch, weak; of the fan or the sensors |
+  | `rmb1` | PB0 | follows a stored flag | enable of the Wi-Fi module, weak |
+  | `rmb1` | PA12 | high while the display is lit | a panel light |
+  | `rmb1` | PA1, PA5 | drives them low and high | unknown |
+  | `rmb1` | PB6 | writes it, never makes it an output | unknown |
+  | `rmb1` | PA11 | low at power-on starts a factory test | the board holds it high; the other end is unknown |
+
 - **All pins, buses and polarities** (see above), and that nothing else hangs
   on these buses.
 - **The fan.** Tach rate equal to the clock and 15 pulses a turn follow from
