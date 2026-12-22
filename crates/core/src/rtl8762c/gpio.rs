@@ -73,6 +73,12 @@ impl super::Shared {
         });
     }
 
+    /// Pins driven from outside, with their levels.
+    pub fn driven(&self) -> Vec<(u32, bool)> {
+        let g = self.gpio.borrow();
+        (0..32).filter(|n| g.ext_mask >> n & 1 != 0).map(|n| (n, g.ext_level >> n & 1 != 0)).collect()
+    }
+
     pub fn level(&self, n: u32) -> bool {
         self.gpio.borrow().levels() >> n & 1 != 0
     }

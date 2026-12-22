@@ -1,0 +1,14 @@
+[package]
+name = "probe-rtl8762c-app"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+publish = false
+description = "Application that starts through the RTL8762C boot sequence of cortexsim-core"
+
+[workspace]
+
+[profile.release]
+opt-level = "s"
+panic = "abort"
+debug = 1

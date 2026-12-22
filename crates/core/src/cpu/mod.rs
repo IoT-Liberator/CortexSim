@@ -506,6 +506,18 @@ impl Cpu {
         sys.p.nvic.borrow().has_pending_masked(0, self.regs.basepri)
     }
 
+    /// Take a pending exception now, as [`Cpu::run`] does after each
+    /// instruction: for a runner that did the work of one itself.
+    pub(crate) fn deliver_pending(&mut self, sys: &WasmSystem, mem: &mut FlatMemory) {
+        if self.deliver_irqs && self.regs.primask == 0 && sys.p.nvic.borrow().has_pending() {
+            sys.set_intr_masks(self.regs.primask, self.regs.basepri);
+            let next = sys.intr.borrow_mut().next(sys);
+            if next > -100 {
+                self.take_exception(sys, mem, next);
+            }
+        }
+    }
+
     pub fn run(&mut self, sys: &WasmSystem, mem: &mut FlatMemory, budget: u32) -> u32 {
         if self.v6m {
             return self.run_v6m(sys, mem, budget);

@@ -100,6 +100,7 @@ pub struct Gdma {
     base: u32,
     irqs: &'static [u16],
     handshakes: Rc<RefCell<Vec<(u8, Req)>>>,
+    learn: Rc<Cell<bool>>,
     req: Rc<Cell<u32>>,
     on: bool,
     ch: [Channel; CHANNELS],
@@ -110,11 +111,11 @@ pub struct Gdma {
 }
 
 impl Gdma {
-    pub fn new(base: u32, irqs: &'static [u16], handshakes: Rc<RefCell<Vec<(u8, Req)>>>, req: Rc<Cell<u32>>) -> Self {
+    pub fn new(base: u32, irqs: &'static [u16], handshakes: Rc<RefCell<Vec<(u8, Req)>>>, learn: Rc<Cell<bool>>, req: Rc<Cell<u32>>) -> Self {
         // Software handshake until configured (INFERRED), so a transfer with
         // a peripheral that never selected its handshake is refused.
         let c = Channel { cfg_lo: 0xC00, ..Channel::default() };
-        Gdma { base, irqs, handshakes, req, on: false, ch: [c; CHANNELS], raw: [0; 5], mask: [0; 5] }
+        Gdma { base, irqs, handshakes, learn, req, on: false, ch: [c; CHANNELS], raw: [0; 5], mask: [0; 5] }
     }
 
     fn update(&self, sys: &System) {
@@ -143,7 +144,7 @@ impl Gdma {
         }
         // Priority, suspend and handshake select only; the latter counts
         // for peripherals.
-        if c.cfg_lo & !0x0000_0FE0 != 0 || c.cfg_hi & !0x7F9F != 0 {
+        if c.cfg_lo & !0x0000_0FE7 != 0 || c.cfg_hi & !0x7F9F != 0 {
             return None;
         }
         let (from, to) = match c.ctl >> 20 & 7 {
@@ -153,17 +154,22 @@ impl Gdma {
             3 => (true, true),
             _ => return None, // the peripheral controls the flow
         };
-        let find = |hw: bool, num: u32| {
-            let t = self.handshakes.borrow();
-            t.iter().find(|h| hw && u32::from(h.0) == num).map(|h| h.1)
+        let find = |hw: bool, num: u32, addr: u32, reads: bool| {
+            let mut t = self.handshakes.borrow_mut();
+            let known = t.iter().find(|h| hw && u32::from(h.0) == num).map(|h| h.1);
+            known.or_else(|| {
+                let r = Req::of_register(addr, reads).filter(|_| hw && self.learn.get())?;
+                t.push((num as u8, r));
+                Some(r)
+            })
         };
         c.src_req = None;
         c.dst_req = None;
         if from {
-            c.src_req = Some(find(c.cfg_lo & 1 << 11 == 0, c.cfg_hi >> 7 & 15)?);
+            c.src_req = Some(find(c.cfg_lo & 1 << 11 == 0, c.cfg_hi >> 7 & 15, c.src, true)?);
         }
         if to {
-            c.dst_req = Some(find(c.cfg_lo & 1 << 10 == 0, c.cfg_hi >> 11 & 15)?);
+            c.dst_req = Some(find(c.cfg_lo & 1 << 10 == 0, c.cfg_hi >> 11 & 15, c.dst, false)?);
         }
         c.unit = match (from, to) {
             (true, true) if sw != dw => return None,
@@ -226,8 +232,14 @@ impl Gdma {
                 let n = if c.total != 0 { (c.total - c.left) / c.src_width() } else { c.block };
                 n | if c.done { DONE } else { 0 }
             }
-            // Items are never held between source and destination.
-            0x40 => c.cfg_lo | 1 << 9,
+            // Items are never held between source and destination (bit 9),
+            // so a suspended or stopped channel is at rest at once. That
+            // bits 0 to 2 say so is INFERRED: software polls them after
+            // suspending, and they are reserved in the open drivers.
+            0x40 => {
+                let rest = !c.on || c.cfg_lo & SUSPEND != 0;
+                c.cfg_lo & !7 | 1 << 9 | if rest { 7 } else { 0 }
+            }
             0x44 => c.cfg_hi,
             _ => return None,
         })
@@ -352,7 +364,7 @@ impl Peripheral for Gdma {
         self.ch.iter().any(|c| c.on)
     }
     fn reset_model(&mut self, sys: &System) {
-        *self = Gdma::new(self.base, self.irqs, self.handshakes.clone(), self.req.clone());
+        *self = Gdma::new(self.base, self.irqs, self.handshakes.clone(), self.learn.clone(), self.req.clone());
         self.update(sys);
     }
 }
