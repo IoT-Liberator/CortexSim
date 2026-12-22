@@ -1137,10 +1137,14 @@ fn the_window_watchdog_warns_and_resets() {
     w(&m, WWDGT + 4, 0x7F | 1 << 9);
     w(&m, WWDGT, 0xC2); // 0x42: three periods of 512 us at 8 MHz
     go(&mut m, 2 * 4096 - 10);
-    assert_eq!(r(&m, WWDGT + 8), 0);
+    assert!(!pending(&m, 0));
     go(&mut m, 20);
-    assert_eq!(r(&m, WWDGT + 8), 1);
+    // Seen without any register access.
     assert!(pending(&m, 0));
+    assert_eq!(r(&m, WWDGT + 8), 1);
+    w(&m, WWDGT + 8, 0);
+    assert_eq!(r(&m, WWDGT + 8), 0, "stays clear although still at 0x40");
+    assert!(!pending(&m, 0));
     assert_eq!(run(&mut m, 4096), Stop::ResetRequest("WWDGT"));
     assert_eq!(errors(&m), 0);
     // A refresh above the window value resets at once.

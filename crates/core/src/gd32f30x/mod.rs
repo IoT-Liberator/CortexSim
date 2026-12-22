@@ -405,6 +405,8 @@ impl Peripheral for Slot {
                     self.regs[0] = (self.regs[0] & sys.p.f4.exti.borrow().pr) | v & 0x7_FFFF;
                 }
                 self.inner.write(sys, offset, v);
+                // The RTC alarm needs an event only while line 17 listens.
+                sys.request_resched();
             }
             Extra::None => self.inner.write(sys, offset, v),
         }

@@ -55,6 +55,13 @@ pub struct Nvic {
     /// Architectural order only: always the highest-priority pending
     /// exception, no same-batch fairness rotation (chip-described buses).
     pub strict_order: bool,
+    /// Implemented bits of an interrupt priority field (all eight unless
+    /// the chip description says otherwise).
+    pub prio_mask: u8,
+    /// SysTick CTRL.TICKINT, and whether the exception depends on it (the
+    /// other families keep the earlier behaviour: it always pends).
+    pub systick_int: bool,
+    pub systick_obeys_tickint: bool,
 }
 
 impl Default for Nvic {
@@ -74,6 +81,9 @@ impl Default for Nvic {
             last_popped: None,
             shared: Rc::default(),
             strict_order: false,
+            prio_mask: 0xFF,
+            systick_int: false,
+            systick_obeys_tickint: false,
         }
     }
 }
@@ -327,6 +337,9 @@ impl Nvic {
                 // Counter passed zero: COUNTFLAG sticks until a CSR read
                 // or a VAL write clears it (SysTick peripheral owns both).
                 self.systick_countflag = true;
+                if self.systick_obeys_tickint && !self.systick_int {
+                    return;
+                }
                 // The pending SysTick IRQ (set below) delivers the FIRST tick;
                 // debt holds only the REMAINING ticks, which systick_take()
                 // re-pends one per delivery. Adding `ticks` wholesale double-
@@ -452,7 +465,7 @@ impl Peripheral for Nvic {
             0x200..=0x2FF => {
                 let byte_idx = (offset - 0x200) as usize;
                 if byte_idx < IRQ_COUNT {
-                    self.priority[byte_idx] = (value & 0xFF) as u8;
+                    self.priority[byte_idx] = (value & 0xFF) as u8 & self.prio_mask;
                 }
             }
             // Word-level IPR access (ARM correct offset 0x300 from NVIC base)
@@ -461,7 +474,7 @@ impl Peripheral for Nvic {
                 for b in 0..4 {
                     let idx = reg_idx * 4 + b;
                     if idx < IRQ_COUNT {
-                        self.priority[idx] = ((value >> (b * 8)) & 0xFF) as u8;
+                        self.priority[idx] = ((value >> (b * 8)) & 0xFF) as u8 & self.prio_mask;
                     }
                 }
             }

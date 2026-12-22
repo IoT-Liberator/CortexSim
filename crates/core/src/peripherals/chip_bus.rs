@@ -43,6 +43,9 @@ impl Peripherals {
         }
         if chip.family == crate::chip::Family::Gd32F30x {
             crate::gd32f30x::gpio::init(&ps.f4);
+            let n = ps.nvic.get_mut();
+            n.prio_mask = !(0xFFu8 >> chip.prio_bits);
+            n.systick_obeys_tickint = true;
         }
         let bus = ps.bus.get_mut();
         let core: [(&str, u32, u32); 4] = [

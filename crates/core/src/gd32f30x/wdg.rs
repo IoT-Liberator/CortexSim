@@ -116,6 +116,8 @@ pub struct Wwdgt {
     on: bool,
     cfg: u32,
     ewif: bool,
+    /// EWIF was raised for the present load of the counter.
+    warned: bool,
     /// Counter value at cycle `at`.
     cnt: u32,
     at: u64,
@@ -123,7 +125,7 @@ pub struct Wwdgt {
 
 impl Wwdgt {
     pub fn new(base: u32, irq: u16) -> Self {
-        Wwdgt { base, irq, on: false, cfg: 0x7F, ewif: false, cnt: 0x7F, at: 0 }
+        Wwdgt { base, irq, on: false, cfg: 0x7F, ewif: false, warned: false, cnt: 0x7F, at: 0 }
     }
 
     fn period(&self) -> u64 {
@@ -145,7 +147,8 @@ impl Wwdgt {
 
     fn sync(&mut self, sys: &System) {
         let v = self.value(sys);
-        if self.on && v <= 0x40 {
+        if self.on && v <= 0x40 && !self.warned {
+            self.warned = true;
             self.ewif = true;
         }
         if self.on && v < 0x40 {
@@ -178,6 +181,7 @@ impl Peripheral for Wwdgt {
                 // Once on it stays on until a reset.
                 self.on |= v & WDGTEN != 0;
                 self.cnt = v & 0x7F;
+                self.warned = false;
                 self.at = F4Hub::now(sys);
                 if self.on && (early || self.cnt < 0x40) {
                     // Refreshed above the window, or below 0x40.
@@ -203,8 +207,9 @@ impl Peripheral for Wwdgt {
             return None;
         }
         // 0x40 (early wake-up), then the step below it (reset).
-        let v = self.value(sys);
-        Some(self.after(sys, if v > 0x40 { self.cnt - 0x40 } else { self.cnt - 0x3F }))
+        // By what has been serviced, not by the time: the scheduler asks
+        // again when the event is due.
+        Some(self.after(sys, self.cnt - if self.warned { 0x3F } else { 0x40 }))
     }
 
     fn service(&mut self, sys: &System, _now: u64) {

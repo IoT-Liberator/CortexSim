@@ -1,0 +1,26 @@
+# Probe firmware for the GD32F303RC models: built from source by
+# crates/core/tests/gd32f303rc_probe.rs. No external crates, no vendor code.
+[package]
+name = "probe-gd32f303rc"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[features]
+# Only the part an STM32F103 (Cortex-M3) has at the same addresses with the
+# same registers, for comparison with other emulators.
+shared = []
+
+[[bin]]
+name = "probe-gd32f303rc"
+path = "src/main.rs"
+test = false
+bench = false
+
+[profile.release]
+opt-level = "s"
+panic = "abort"
+debug = 1
+lto = true
+
+[workspace]
