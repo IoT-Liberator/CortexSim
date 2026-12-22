@@ -45,6 +45,9 @@ checksums, and places the program where the boot loader would.
 a tag), the particle sensor's period and what follows a reset. From the
 command line: `cortexsim-run --board vb4 <elf or transfer file>`.
 
+For a co-simulation the boards are `meb1`, `mb5`, `vb4` and `za1`
+([COSIM.md](COSIM.md)).
+
 ## What is inferred
 
 - **The Smartmi's chip.** The marking and the SRAM size are not known. A
@@ -83,7 +86,8 @@ command line: `cortexsim-run --board vb4 <elf or transfer file>`.
 `crates/purifier/tests/products.rs` ports the three scenarios of
 `sim/renode/tests/products.robot`, for the four boards, from the ELF and from
 the packed file (24 tests). It adds a 15 s run per board with every device at
-its own pace, and the top Favorite level with and without a filter tag.
+its own pace, a run per board through the co-simulation interface with a power
+cut, and the top Favorite level with and without a filter tag.
 
 `crates/purifier/tests/stock_products.rs` runs the vendor's own programs when
 `PEMU_MEB1_STOCK` and so on name them. They are private and not part of this

@@ -5,6 +5,7 @@
 use crate::board::{AfterReset, Board, Options, SLOT_VTOR};
 use crate::devices::Ee24;
 use crate::elf::Elf;
+use crate::product::{Product, ProductBoard, ProductOptions, MB5, MEB1, VB4, ZA1};
 use cortexsim_core::chip::Family;
 use cortexsim_core::mcu::{Mcu, Stop};
 use std::cell::RefCell;
@@ -62,8 +63,13 @@ pub struct BoardEntry {
     pub open: fn(Setup) -> Result<Box<dyn CosimBoard>, String>,
 }
 
-pub const BOARDS: &[BoardEntry] =
-    &[BoardEntry { name: "3h", about: "AC-M6-B01, Air Purifier 3H, STM32F412RE", app_vectors: SLOT_VTOR, open: open_3h }];
+pub const BOARDS: &[BoardEntry] = &[
+    BoardEntry { name: "3h", about: "AC-M6-B01, Air Purifier 3H, STM32F412RE", app_vectors: SLOT_VTOR, open: open_3h },
+    BoardEntry { name: "meb1", about: "Air Purifier Elite, STM32F412RE", app_vectors: MEB1.vectors, open: |s| open_product(&MEB1, s) },
+    BoardEntry { name: "mb5", about: "Air Purifier 4, GD32F303RC", app_vectors: MB5.vectors, open: |s| open_product(&MB5, s) },
+    BoardEntry { name: "vb4", about: "Air Purifier 4 Pro, GD32F303RC", app_vectors: VB4.vectors, open: |s| open_product(&VB4, s) },
+    BoardEntry { name: "za1", about: "Smartmi Air Purifier, GD32F303RE (assumed)", app_vectors: ZA1.vectors, open: |s| open_product(&ZA1, s) },
+];
 
 /// The chip's side of a power cut: flash keeps what it holds (an erase
 /// under way is torn, `Mcu::torn_erase`), SRAM reads 0, bytes on their way
@@ -86,6 +92,11 @@ fn open_3h(s: Setup) -> Result<Box<dyn CosimBoard>, String> {
     // The other end of the link is whoever drives the co-simulation.
     let opts = Options { host_step_ms: 0, after_reset: s.after_reset, ..Options::default() };
     Ok(Box::new(Board::from_image(s.image, s.start, opts)?))
+}
+
+fn open_product(p: &'static Product, s: Setup) -> Result<Box<dyn CosimBoard>, String> {
+    let opts = ProductOptions { host_step_ms: 0, after_reset: s.after_reset, ..ProductOptions::default() };
+    Ok(Box::new(ProductBoard::from_image(p, s.image, s.start, opts)?))
 }
 
 fn range(name: &str, v: i64, lo: i64, hi: i64) -> Result<i64, String> {
@@ -171,5 +182,180 @@ impl CosimBoard for Board {
     }
     fn describe(&self, addr: u32) -> String {
         Board::describe(self, addr)
+    }
+}
+
+const LEDS: [&str; 5] = ["led_0_permille", "led_1_permille", "led_2_permille", "led_3_permille", "led_4_permille"];
+
+impl CosimBoard for ProductBoard {
+    fn mcu(&self) -> &Mcu {
+        &self.mcu
+    }
+    fn mcu_mut(&mut self) -> &mut Mcu {
+        &mut self.mcu
+    }
+    fn run_until_ns(&mut self, ns: u64) -> Stop {
+        ProductBoard::run_until_ns(self, ns)
+    }
+    fn uarts(&self) -> &'static [(usize, u32)] {
+        match self.mcu.chip.family {
+            Family::Stm32F4 => &[(1, 0x4001_1000), (2, 0x4000_4400), (3, 0x4000_4800), (6, 0x4001_1400)],
+            // USART0 to 2, UART3 and 4 in the numbers of the GD32.
+            _ => &[(1, 0x4001_3800), (2, 0x4000_4400), (3, 0x4000_4800), (4, 0x4000_4C00), (5, 0x4000_5000)],
+        }
+    }
+    fn link_uart(&self) -> usize {
+        self.product.miio
+    }
+    fn sent(&self, uart: usize) -> &[(u64, u8)] {
+        &self.serial[uart]
+    }
+    fn resets(&self) -> &[(u64, &'static str)] {
+        &self.reset_log
+    }
+    fn pin_reset(&mut self) {
+        ProductBoard::pin_reset(self)
+    }
+    fn power_cut(&mut self) {
+        cut_power(&mut self.mcu, self.start);
+        self.ee.borrow_mut().power_cut();
+        if let Some(d) = &self.sht3x {
+            d.borrow_mut().power_cut();
+        }
+        if let Some(d) = &self.sht4x {
+            d.borrow_mut().power_cut();
+        }
+        if let Some(d) = &self.gas {
+            d.borrow_mut().power_cut();
+        }
+        self.reset_log.push((self.mcu.ns(), "power"));
+    }
+    fn eeprom(&self) -> Option<Rc<RefCell<Ee24>>> {
+        Some(self.ee.clone())
+    }
+    fn inputs(&self) -> &'static [&'static str] {
+        macro_rules! with {
+            ($($own:literal),*) => {
+                &["door_open", "fan_stalled", "pm1", "pm25", "pm10", "pm_index", "pm_flag", "pm_period_ms", "temperature_deci_c", "humidity_permille", $($own),*]
+            };
+        }
+        match (self.touch.is_some(), self.lid.is_some()) {
+            (true, _) => with!("touch_keys"),
+            (_, true) => with!("lid_open", "key_0", "key_1", "key_2"),
+            _ => with!("key_0", "key_1"),
+        }
+    }
+    fn set_input(&mut self, name: &str, v: i64) -> Result<(), String> {
+        if !self.inputs().contains(&name) {
+            return Err(format!("no input {name:?}; this board has {}", self.inputs().join(", ")));
+        }
+        let on = || range(name, v, 0, 1).map(|v| v == 1);
+        let word = || range(name, v, 0, 0xFFFF).map(|v| v as u16);
+        match name {
+            "door_open" => self.set_guard(on()?),
+            "lid_open" => self.set_lid(on()?),
+            "key_0" => self.set_key(0, on()?),
+            "key_1" => self.set_key(1, on()?),
+            "key_2" => self.set_key(2, on()?),
+            "touch_keys" => self.set_touch(range(name, v, 0, 15)? as u8),
+            "fan_stalled" => {
+                let on = on()?;
+                self.fan.borrow_mut().set_stalled(self.now_ps(), on);
+            }
+            "pm1" => self.pms.borrow_mut().pm1 = word()?,
+            "pm25" => self.pms.borrow_mut().pm25 = word()?,
+            "pm10" => self.pms.borrow_mut().pm10 = word()?,
+            "pm_index" => self.pms.borrow_mut().words[0] = word()?,
+            "pm_flag" => self.pms.borrow_mut().words[9] = word()?,
+            "pm_period_ms" => self.pms.borrow_mut().period_ms = range(name, v, 0, 3_600_000)? as u64,
+            "temperature_deci_c" => {
+                let t = range(name, v, -450, 1300)? as i32;
+                if let Some(d) = &self.sht3x {
+                    d.borrow_mut().temp_deci_c = t;
+                }
+                if let Some(d) = &self.sht4x {
+                    d.borrow_mut().temp_deci_c = t;
+                }
+            }
+            "humidity_permille" => {
+                let h = range(name, v, 0, 1000)? as u32;
+                if let Some(d) = &self.sht3x {
+                    d.borrow_mut().rh_permille = h;
+                }
+                if let Some(d) = &self.sht4x {
+                    d.borrow_mut().rh_permille = h;
+                }
+            }
+            _ => unreachable!("{name} is in the list"),
+        }
+        Ok(())
+    }
+    fn observe(&self) -> Vec<(&'static str, i64)> {
+        let (f, b) = (self.fan.borrow(), self.buzzer.borrow());
+        let mut v = vec![
+            ("fan_clock_hz", f.clock_hz() as i64),
+            ("fan_rpm", f.rpm().round() as i64),
+            ("fan_runs", f.run_episodes as i64),
+            ("fan_fg_pulses", f.fg_pulses as i64),
+            ("display_on", self.oled.on() as i64),
+            ("display_data_bytes", self.oled.counts().0 as i64),
+            ("buzzer_hz", if b.toggling() { b.freq_hz().round() as i64 } else { 0 }),
+            ("pm_frames_sent", self.pms.borrow().frames_sent as i64),
+        ];
+        v.extend(LEDS.into_iter().zip(&self.indicators).map(|(n, l)| (n, (l.borrow().duty() * 1000.0).round() as i64)));
+        v
+    }
+    fn describe(&self, addr: u32) -> String {
+        ProductBoard::describe(self, addr)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::elf::Segment;
+
+    /// A vector table and a core that spins.
+    fn spinning(at: u32) -> Setup {
+        let words = [0x2000_1000u32, at + 9, 0xE7FE_E7FE];
+        let data = words.iter().flat_map(|w| w.to_le_bytes()).collect();
+        let image = Elf { entry: 0, segments: vec![Segment { paddr: at, data }], symbols: vec![], markers: vec![] };
+        Setup { image, start: at, after_reset: AfterReset::Boot }
+    }
+
+    #[test]
+    fn every_board_opens_and_takes_its_inputs() {
+        let mut links = vec![];
+        for e in BOARDS {
+            let mut b = (e.open)(spinning(e.app_vectors)).unwrap();
+            assert_eq!(b.run_until_ns(1_000_000), Stop::Reached, "{}", e.name);
+            links.push((e.name, b.link_uart()));
+            assert!(b.uarts().iter().any(|u| u.0 == b.link_uart()));
+            for u in b.uarts() {
+                assert!(b.mcu().chip.periphs.iter().any(|p| p.base == u.1), "{} {u:x?}", e.name);
+            }
+            for i in b.inputs() {
+                b.set_input(i, 1).unwrap_or_else(|x| panic!("{}: {x}", e.name));
+                assert!(b.set_input(i, -1000).is_err(), "{} {i}", e.name);
+            }
+            assert!(b.set_input("nothing", 1).is_err());
+            assert!(!b.observe().is_empty());
+            b.power_cut();
+            b.pin_reset();
+            assert_eq!(b.run_until_ns(3_000_000), Stop::Reached, "{}", e.name);
+            assert_eq!(b.resets().iter().map(|r| r.1).collect::<Vec<_>>(), ["power", "NRST"]);
+        }
+        assert_eq!(links, [("3h", 1), ("meb1", 1), ("mb5", 1), ("vb4", 4), ("za1", 2)]);
+    }
+
+    #[test]
+    fn a_loader_in_the_image_is_not_overwritten() {
+        for p in [&MEB1, &ZA1] {
+            let b = open_product(p, spinning(0x0800_0000)).unwrap();
+            assert_eq!(b.mcu().sys.strict_errors(), 0);
+            let mut b = b;
+            use cortexsim_core::cpu::Memory;
+            assert_eq!(b.mcu_mut().mem.read32(0x0800_0004), 0x0800_0009);
+        }
     }
 }

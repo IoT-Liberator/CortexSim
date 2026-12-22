@@ -47,6 +47,14 @@ fn raw(value: i64, span: i64) -> u16 {
 }
 
 impl Sht4x {
+    /// The supply was gone: nothing measured, no transfer under way. The
+    /// values and the injected faults stay.
+    pub fn power_cut(&mut self) {
+        self.cmd.clear();
+        self.out.clear();
+        self.pos = 0;
+        self.ready_ps = 0;
+    }
     pub fn new() -> Self {
         Sht4x {
             temp_deci_c: 220,

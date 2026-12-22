@@ -43,7 +43,7 @@ evidence in the firmware repository supports, or that there is none.
 | curve.robot | tests/curve.rs | 2 | 2 (wait for the EEPROM read-out first) |
 | (none; Renode has no reader) | tests/rfid.rs | +1 new (fixed password) | 1 |
 | e2e_update.robot | tests/e2e_update.rs | 7 | 7 (copy time added to three waits); the upgrade scenario found an ESP32 bug, see below |
-| products.robot | tests/products.rs | 3, on 4 boards, from ELF and packed file (+6 new) | 24 + 6 |
+| products.robot | tests/products.rs | 3, on 4 boards, from ELF and packed file (+10 new) | 24 + 10 |
 | e2e_emu.robot | not applicable | 7 | - |
 
 All 20 suites of `sim/renode/tests` at bd01619 hold 143 scenarios: 136
@@ -283,7 +283,8 @@ models show and Renode's do not:
 | Panel command 0xCB of the SSD1327 boards | ignored | counted as one unknown command: it is not in the controller's datasheet |
 
 New here: 15 s with every device at its own pace on each board, and the top
-Favorite level, which the 4 and 4 Pro allow only with a filter tag.
+Favorite level, which the 4 and 4 Pro allow only with a filter tag, and each
+board through the co-simulation interface, with a power cut.
 
 ### The end-to-end update (e2e_update)
 

@@ -11,7 +11,9 @@
 
 use cortexsim_core::cpu::Memory;
 use cortexsim_core::mcu::Stop;
-use cortexsim_purifier::miio::tokens;
+use cortexsim_purifier::board::AfterReset;
+use cortexsim_purifier::cosim::{Setup, BOARDS};
+use cortexsim_purifier::miio::{tokens, MiioHost};
 use cortexsim_purifier::product::{Display, Product, ProductBoard, ProductOptions};
 
 #[derive(Clone, Copy, PartialEq)]
@@ -364,6 +366,44 @@ fn top_favorite_needs_a_tag(id: &str) {
     }
 }
 
+/// Not in the Robot suite: the board behind the co-simulation interface,
+/// the host's side in lockstep as docs/COSIM.md describes it.
+fn runs_in_a_co_simulation(id: &str) {
+    let Some(elf) = image(id, "ELF") else { return };
+    let entry = BOARDS.iter().find(|b| b.name == id).expect("a board of the co-simulation");
+    let image = cortexsim_purifier::elf::Elf::parse(&elf).unwrap();
+    let mut b = (entry.open)(Setup { image, start: entry.app_vectors, after_reset: AfterReset::Halt }).unwrap();
+    b.set_input("pm25", 35).unwrap();
+    let mut seen = 0;
+    let mut now = 0u64;
+    for unit in 0..2 {
+        // A new unit, then the same after a power cut.
+        let mut host = MiioHost::new();
+        host.queue.push_back("down set_properties 2 1 true".into());
+        for step in 1..=400 {
+            now += 20;
+            assert_eq!(b.run_until_ns(now * 1_000_000), Stop::Reached, "{id} at {now} ms");
+            let sent: Vec<u8> = b.sent(b.link_uart())[seen..].iter().map(|x| x.1).collect();
+            seen += sent.len();
+            let reply = host.pump(now, &sent);
+            let (n, base) = *b.uarts().iter().find(|u| u.0 == b.link_uart()).unwrap();
+            let sys = &b.mcu().sys;
+            sys.p.f4.uart_rx.borrow_mut()[n].extend(reply);
+            sys.p.rx_byte(sys, base, 0);
+            if step == 250 {
+                host.queue.push_back(format!("down get_properties 2 1 3 {}", if id == "za1" { 6 } else { 4 }));
+            }
+        }
+        assert!(host.lines.iter().any(|l| l.1.starts_with("model ")), "{id}, unit {unit}: {:?}", host.lines);
+        let answer = tokens(&host.results.last().expect("answers").1.split_whitespace().skip(1).collect::<Vec<_>>());
+        assert_eq!((answer[3].as_str(), answer[7].as_str()), ("true", "35"), "{id}, unit {unit}");
+        assert!(b.observe().contains(&("display_on", 1)));
+        assert!(b.observe().iter().any(|o| o.0 == "fan_rpm" && o.1 > 100), "{:?}", b.observe());
+        b.power_cut();
+        assert_eq!(b.resets().len(), unit + 1);
+    }
+}
+
 macro_rules! products {
     ($($id:ident),*) => {$(
         mod $id {
@@ -396,6 +436,10 @@ macro_rules! products {
             #[test]
             fn runs_with_every_device_live() {
                 super::runs_with_every_device_live(ID, Elf);
+            }
+            #[test]
+            fn runs_in_a_co_simulation() {
+                super::runs_in_a_co_simulation(ID);
             }
         }
     )*};

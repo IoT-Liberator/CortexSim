@@ -41,6 +41,16 @@ fn now_ps(sys: &System) -> u64 {
 }
 
 impl Sgp30 {
+    /// The supply was gone: idle, without humidity compensation, no
+    /// transfer under way.
+    pub fn power_cut(&mut self) {
+        self.started = false;
+        self.cmd.clear();
+        self.out.clear();
+        self.pos = 0;
+        self.busy_until_ps = 0;
+        self.humidity = 0;
+    }
     pub fn new() -> Self {
         Sgp30 {
             silent: false,

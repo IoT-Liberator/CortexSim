@@ -356,6 +356,9 @@ pub struct ProductBoard {
     /// Every pin/time-driven device, in the order they are served.
     pub devices: Vec<Rc<RefCell<dyn Device>>>,
     pub opts: ProductOptions,
+    /// Where the core starts at power-on and after a reset with
+    /// [`AfterReset::Boot`].
+    pub start: u32,
     /// System resets: (virtual ns, cause).
     pub reset_log: Vec<(u64, &'static str)>,
     /// Bytes each UART sent (index 1..=6), with their cycle.
@@ -399,13 +402,13 @@ fn deliver(sys: &System, link: usize, devices: &[Rc<RefCell<dyn Device>>], seria
 impl ProductBoard {
     /// An application ELF, started from its vector table.
     pub fn new(product: &'static Product, elf_bytes: &[u8], opts: ProductOptions) -> Result<Self, String> {
-        Self::build(product, Elf::parse(elf_bytes)?, opts)
+        Self::build(product, Elf::parse(elf_bytes)?, product.vectors, opts)
     }
 
     /// The bare program, placed at the application's address. No symbols.
     pub fn from_payload(product: &'static Product, program: &[u8], opts: ProductOptions) -> Result<Self, String> {
         let elf = Elf { entry: 0, segments: vec![Segment { paddr: product.vectors, data: program.to_vec() }], symbols: Vec::new(), markers: Vec::new() };
-        Self::build(product, elf, opts)
+        Self::build(product, elf, product.vectors, opts)
     }
 
     /// The program of a transfer file, once its checksums hold.
@@ -413,19 +416,28 @@ impl ProductBoard {
         Self::from_payload(product, product.payload(file)?, opts)
     }
 
-    fn build(p: &'static Product, elf: Elf, opts: ProductOptions) -> Result<Self, String> {
+    /// An image put together by the caller, started from the vector table
+    /// at `start`.
+    pub fn from_image(product: &'static Product, elf: Elf, start: u32, opts: ProductOptions) -> Result<Self, String> {
+        Self::build(product, elf, start, opts)
+    }
+
+    fn build(p: &'static Product, elf: Elf, start: u32, opts: ProductOptions) -> Result<Self, String> {
         let chip = p.chip;
         let mut mcu = Mcu::new(chip);
         // The vector table a boot loader leaves at the start of the flash:
         // a null pointer reads it through the boot alias. Made up here (a
         // stack in the RAM, a reset handler that loops).
-        for (o, v) in [(0, chip.ram_base + 0x1000), (4, chip.flash_base + 0x101), (0x100, 0xE7FE_E7FE)] {
-            mcu.load(&v.to_le_bytes(), chip.flash_base + o);
+        // Not where the image has something of its own there.
+        if elf.segments.iter().all(|s| s.paddr >= p.vectors) {
+            for (o, v) in [(0, chip.ram_base + 0x1000), (4, chip.flash_base + 0x101), (0x100, 0xE7FE_E7FE)] {
+                mcu.load(&v.to_le_bytes(), chip.flash_base + o);
+            }
         }
         for s in &elf.segments {
-            let at = s.paddr.wrapping_sub(chip.flash_base) as usize;
-            if at + s.data.len() > chip.flash_size as usize {
-                return Err(format!("{:#010x}+{:#x} is outside the flash of the {}", s.paddr, s.data.len(), chip.name));
+            let within = |base: u32, size: u32| s.paddr.wrapping_sub(base) as usize + s.data.len() <= size as usize;
+            if !within(chip.flash_base, chip.flash_size) && !within(chip.ram_base, chip.ram_size) {
+                return Err(format!("{:#010x}+{:#x} is outside the flash and the RAM of the {}", s.paddr, s.data.len(), chip.name));
             }
             mcu.load(&s.data, s.paddr);
         }
@@ -525,7 +537,7 @@ impl ProductBoard {
         devices.push(buzzer.clone());
         devices.extend(indicators.iter().map(|d| d.clone() as _));
 
-        mcu.start_at_vector_table(p.vectors);
+        mcu.start_at_vector_table(start);
         Ok(ProductBoard {
             product: p,
             mcu,
@@ -547,6 +559,7 @@ impl ProductBoard {
             buzzer,
             indicators,
             devices,
+            start,
             reset_log: Vec::new(),
             serial: Default::default(),
             trace: Trace::new(),
@@ -593,7 +606,7 @@ impl ProductBoard {
     }
 
     fn reset(&mut self, flags: u32, why: &'static str) {
-        let boot = (self.opts.after_reset == AfterReset::Boot).then_some(self.product.vectors);
+        let boot = (self.opts.after_reset == AfterReset::Boot).then_some(self.start);
         self.mcu.system_reset(flags, boot);
         self.reset_log.push((self.mcu.ns(), why));
     }
@@ -604,7 +617,11 @@ impl ProductBoard {
 
     /// Run `ms` of virtual time with the host answering every step.
     pub fn run_ms(&mut self, ms: u64) -> Stop {
-        let target_ns = self.mcu.ns() + ms * 1_000_000;
+        self.run_until_ns(self.mcu.ns() + ms * 1_000_000)
+    }
+
+    /// Run until virtual time reaches `target_ns` (or a stop).
+    pub fn run_until_ns(&mut self, target_ns: u64) -> Stop {
         let step = self.opts.host_step_ms;
         let link = self.product.miio;
         let link_base = self.product.uart_base(link);
