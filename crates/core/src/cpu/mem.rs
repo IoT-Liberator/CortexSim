@@ -62,6 +62,8 @@ pub struct FlatMemory {
     /// boot alias with BOOT0 low and SYSCFG_MEMRMP 0). Writes there stay
     /// unmapped.
     pub boot_alias: bool,
+    /// Base of a second read window onto the flash (RTL8762C).
+    pub flash_mirror: Option<u32>,
     /// The system this memory belongs to: peripheral windows, the MPU and
     /// watchpoints are reached through it.
     pub(crate) sys: Rc<WasmSystem>,
@@ -79,6 +81,7 @@ impl FlatMemory {
             ram_base: 0x20000000,
             bad: Cell::new(None),
             boot_alias: false,
+            flash_mirror: None,
             sys,
         }
     }
@@ -264,7 +267,7 @@ impl Memory for FlatMemory {
         }
         if self.special(addr) { return self.read16_slow(addr); }
         // Unmapped: legacy lands bad on the LAST byte touched (addr+1).
-        self.mark_bad(addr.wrapping_add(1), false);
+        self.mark_bad(addr, 2, false);
         0
     }
     fn read16_raw(&self, addr: u32) -> u16 {
@@ -299,6 +302,10 @@ impl Memory for FlatMemory {
     #[inline(always)]
     fn read32(&self, addr: u32) -> u32 {
         if (0x2200_0000..0x2400_0000).contains(&addr) {
+            if self.sys.p.f4.rtl.on {
+                self.mark_bad(addr, 4, false); // bit-banding unknown
+                return 0;
+            }
             let (byte, bit) = sram_bit(addr);
             return u32::from((self.read8(byte) >> bit) & 1);
         }
@@ -344,7 +351,7 @@ impl Memory for FlatMemory {
         }
         if self.special(addr) { return self.read32_slow(addr); }
         // Unmapped: legacy lands bad on the LAST byte touched (addr+3).
-        self.mark_bad(addr.wrapping_add(3), false);
+        self.mark_bad(addr, 4, false);
         0
     }
     fn write8(&mut self, addr: u32, v: u8) {
@@ -422,10 +429,13 @@ impl Memory for FlatMemory {
             return self.write16_slow(addr, v);
         }
         // Unmapped: legacy lands bad on the LAST byte touched (addr+1).
-        self.mark_bad(addr.wrapping_add(1), true);
+        self.mark_bad(addr, 2, true);
     }
     fn write32(&mut self, addr: u32, v: u32) {
         if (0x2200_0000..0x2400_0000).contains(&addr) {
+            if self.sys.p.f4.rtl.on {
+                return self.mark_bad(addr, 4, true);
+            }
             let (byte, bit) = sram_bit(addr);
             let old = self.read8(byte);
             self.write8(byte, (old & !(1 << bit)) | (((v & 1) as u8) << bit));
@@ -472,7 +482,7 @@ impl Memory for FlatMemory {
             return self.write32_slow(addr, v);
         }
         // Unmapped: legacy lands bad on the LAST byte touched (addr+3).
-        self.mark_bad(addr.wrapping_add(3), true);
+        self.mark_bad(addr, 4, true);
     }
 }
 
@@ -587,7 +597,7 @@ impl FlatMemory {
                 self.sys.p.read(&self.sys, addr, 1) as u8
             }
         } else {
-            self.mark_bad(addr, false);
+            self.mark_bad(addr, 1, false);
             0
         }
     }
@@ -608,22 +618,28 @@ impl FlatMemory {
             let r = &mut self.extra[idx];
             unsafe { *r.data.get_unchecked_mut((addr - r.base) as usize) = v; }
         } else {
-            self.mark_bad(addr, true);
+            self.mark_bad(addr, 1, true);
         }
     }
 
     /// The flash address a read of `len` bytes at `addr` aliases, if any.
     #[cold]
     fn alias(&self, addr: u32, len: u32) -> Option<u32> {
+        if let Some(o) = self.flash_mirror.and_then(|m| addr.checked_sub(m)) {
+            return (o as u64 + len as u64 <= self.flash.len() as u64).then(|| self.flash_base + o);
+        }
         (self.boot_alias && (addr as u64 + len as u64) <= self.flash.len() as u64)
             .then(|| self.flash_base + addr)
     }
 
-    /// Record an access outside every region (strict mode reports it).
+    /// Record an access of `len` bytes outside every region (strict mode
+    /// reports it): by its last byte, on the RTL8762C by its address.
     #[cold]
     #[inline(never)]
-    fn mark_bad(&self, addr: u32, write: bool) {
-        self.bad.set(Some(addr));
+    fn mark_bad(&self, addr: u32, len: u32, write: bool) {
+        let last = addr.wrapping_add(len - 1);
+        self.bad.set(Some(last));
+        let addr = if self.sys.p.f4.rtl.on { addr } else { last };
         self.sys.strict_record(addr, write, crate::system::StrictKind::Unmapped);
     }
 

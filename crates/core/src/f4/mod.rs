@@ -200,6 +200,8 @@ pub trait I2cDevice {
 /// A device on an SPI controller (full duplex, one byte per transfer).
 pub trait SpiDevice {
     fn transfer(&mut self, sys: &System, mosi: u8) -> u8;
+    /// Chip select driven by the controller itself (RTL8762C model only).
+    fn select(&mut self, _sys: &System, _on: bool) {}
 }
 
 pub type I2cRef = Rc<RefCell<dyn I2cDevice>>;
@@ -397,6 +399,8 @@ pub struct F4Hub {
     pub f0: crate::f0::F0Hub,
     /// State only the GD32F30x models use.
     pub gd: crate::gd32f30x::Shared,
+    /// State only the RTL8762C models use.
+    pub rtl: crate::rtl8762c::Shared,
 }
 
 impl F4Hub {
@@ -439,6 +443,7 @@ impl F4Hub {
             wave_events: RefCell::new(Vec::new()),
             f0: crate::f0::F0Hub::new(chip),
             gd: Default::default(),
+            rtl: crate::rtl8762c::Shared::new(chip),
         }
     }
 

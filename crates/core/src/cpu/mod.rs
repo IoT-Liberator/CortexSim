@@ -574,6 +574,9 @@ impl Cpu {
                     (op, (w >> 16) as u16, thumb::len(op))
                 }
                 None => {
+                    if sys.p.f4.rtl.enters_rom(pc) {
+                        break; // the runner serves or reports the call
+                    }
                     let op = mem.read16_raw(pc);
                     let l = thumb::len(op);
                     (op, if l == 4 { mem.read16_raw(pc + 2) } else { 0 }, l)

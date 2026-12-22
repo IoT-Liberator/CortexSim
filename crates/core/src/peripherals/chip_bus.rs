@@ -97,6 +97,7 @@ impl Peripherals {
                 Model::F0(k) => crate::f0::build(k, d, chip),
                 Model::F4Dbgmcu => Box::new(f4::misc::Dbgmcu::new(d.base, chip.idcode)),
                 Model::Gd32F30x(b) => crate::gd32f30x::build(b, d, chip),
+                Model::Rtl(k) => crate::rtl8762c::build(k, d, &ps.f4.rtl),
             };
             let p = match chip.family {
                 crate::chip::Family::Gd32F30x => crate::gd32f30x::adapt(d, chip, p),
@@ -200,6 +201,9 @@ impl Peripherals {
             if let Ok(mut p) = unsafe { &*raw }.try_borrow_mut() {
                 p.flash_store(sys, addr, size, v, cells);
             }
+        } else {
+            // No model of the flash controller (RTL8762C).
+            sys.strict_unmodelled(addr, true);
         }
     }
 

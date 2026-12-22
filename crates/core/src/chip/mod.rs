@@ -15,6 +15,8 @@ pub use gd32f303rc::GD32F303RC;
 pub use stm32f412::STM32F412RE;
 mod stm32f030;
 pub use stm32f030::STM32F030C8;
+mod rtl8762c;
+pub use rtl8762c::RTL8762CMF;
 
 use crate::f4::Clocks;
 
@@ -38,6 +40,8 @@ pub enum Family {
     Gd32F30x,
     /// STM32F0 (RM0360): GPIO v2, USART/I2C v2, F0 RCC.
     Stm32F0,
+    /// Realtek RTL8762C: Synopsys DesignWare blocks on a Cortex-M4F.
+    Rtl8762c,
 }
 
 /// Which model serves a peripheral window.
@@ -68,6 +72,8 @@ pub enum Model {
     F0(crate::f0::Kind),
     /// A block of the GD32F30x family with a model of its own.
     Gd32F30x(crate::gd32f30x::Block),
+    /// A block of the RTL8762C.
+    Rtl(crate::rtl8762c::Kind),
 }
 
 impl Model {
@@ -112,6 +118,27 @@ pub struct Gate {
     pub name: &'static str,
     pub reg: u8,
     pub bit: u8,
+}
+
+/// What a memory region besides the main flash and RAM is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RegionKind {
+    Ram,
+    /// RAM only when the emulator's user selects it (`Mcu::map_region`).
+    OptionalRam,
+    /// Mask ROM whose content is not available: entering or reading it stops.
+    MissingRom,
+    /// A second window onto the main flash.
+    FlashMirror,
+}
+
+/// A memory region besides the main flash and RAM.
+#[derive(Clone, Copy, Debug)]
+pub struct Region {
+    pub name: &'static str,
+    pub base: u32,
+    pub size: u32,
+    pub kind: RegionKind,
 }
 
 #[derive(Debug)]
@@ -175,6 +202,12 @@ pub(crate) const fn g(name: &'static str, reg: u8, bit: u8) -> Gate {
 }
 
 impl ChipDesc {
+    /// Memory regions besides the main flash and RAM (by family, so chips
+    /// without any need not say so).
+    pub fn regions(&self) -> &'static [Region] {
+        if self.family == Family::Rtl8762c { rtl8762c::REGIONS } else { &[] }
+    }
+
     pub fn gate_of(&self, name: &str) -> Option<&Gate> {
         self.gates.iter().find(|g| g.name == name)
     }
@@ -189,7 +222,11 @@ impl ChipDesc {
 
     /// Names of the DMA controllers and of the flash controller.
     pub fn dma_names(&self) -> [&'static str; 2] {
-        if self.family == Family::Gd32F30x { ["DMA0", "DMA1"] } else { ["DMA1", "DMA2"] }
+        match self.family {
+            Family::Gd32F30x => ["DMA0", "DMA1"],
+            Family::Rtl8762c => ["GDMA", ""],
+            _ => ["DMA1", "DMA2"],
+        }
     }
     pub fn flash_name(&self) -> &'static str {
         if self.family == Family::Gd32F30x { "FMC" } else { "FLASH" }
