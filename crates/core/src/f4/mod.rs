@@ -389,9 +389,12 @@ pub struct F4Hub {
     /// Timer channel pins of the chip.
     pub timer_pins: std::cell::Cell<&'static [crate::chip::TimPin]>,
     /// Current output of each timer channel (index timer, channel).
-    pub tim_wave: RefCell<[[Wave; 4]; 16]>,
+    /// (channels 4-6: complementary outputs).
+    pub tim_wave: RefCell<[[Wave; 8]; 18]>,
     /// Changes of what timer-capable pins carry, in time order.
     pub wave_events: RefCell<Vec<WaveEvent>>,
+    /// State of the STM32F0 models.
+    pub f0: crate::f0::F0Hub,
     /// State only the GD32F30x models use.
     pub gd: crate::gd32f30x::Shared,
 }
@@ -432,8 +435,9 @@ impl F4Hub {
             flash_programmed: std::cell::Cell::new(0),
             flash_erase_req: RefCell::new(Vec::new()),
             timer_pins: std::cell::Cell::new(&[]),
-            tim_wave: RefCell::new([[Wave::Level(false); 4]; 16]),
+            tim_wave: RefCell::new([[Wave::Level(false); 8]; 18]),
             wave_events: RefCell::new(Vec::new()),
+            f0: crate::f0::F0Hub::new(chip),
             gd: Default::default(),
         }
     }
@@ -518,6 +522,9 @@ impl F4Hub {
         if old == new || pin > 15 {
             return;
         }
+        if self.f0.on {
+            self.f0.pin_edge(sys, port, pin, new);
+        }
         let sel = (self.exticr.borrow()[(pin / 4) as usize] >> (4 * (pin % 4))) & 0xF;
         if sel != port as u32 {
             return;
@@ -526,6 +533,7 @@ impl F4Hub {
         let mut e = self.exti.borrow_mut();
         let edge = if new { e.rtsr & bit != 0 } else { e.ftsr & bit != 0 };
         if edge {
+            self.f0.event.set(self.f0.event.get() | (e.emr & bit != 0));
             e.pr |= bit;
             if e.imr & bit != 0 {
                 let irq = self.exti_irq[pin as usize];
@@ -542,6 +550,7 @@ impl F4Hub {
         let bit = 1u32 << line;
         let mut e = self.exti.borrow_mut();
         if e.rtsr & bit != 0 {
+            self.f0.event.set(self.f0.event.get() | (e.emr & bit != 0));
             e.pr |= bit;
             if e.imr & bit != 0 {
                 let irq = self.exti_irq[line as usize];

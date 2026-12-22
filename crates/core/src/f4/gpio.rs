@@ -38,7 +38,7 @@ impl GpioPort {
 
     /// Apply `f` to the port state; report level changes (pin events,
     /// EXTI edges).
-    fn change(&self, sys: &System, f: impl FnOnce(&mut PortState)) {
+    pub(crate) fn change(&self, sys: &System, f: impl FnOnce(&mut PortState)) {
         let hub: &F4Hub = &sys.p.f4;
         let tpins: Vec<(u8, Wave)> = hub
             .timer_pins

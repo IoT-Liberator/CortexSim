@@ -7,6 +7,7 @@
 pub mod regs;
 pub mod mem;
 pub(crate) mod thumb;
+mod v6m;
 pub(crate) mod fpu;
 pub(crate) mod dsp;
 // NOTE: the vendored F407 `tests` module is deleted (it needed F407 SVD,
@@ -103,6 +104,8 @@ pub struct Cpu {
     /// WFE event register (set by SEV, by any exception entry/return and
     /// by an interrupt becoming pending; consumed by WFE).
     pub event: bool,
+    /// ARMv6-M: the current sleep is a WFE (its event register wakes it).
+    pub wfe_sleep: bool,
     /// Debug: when Some, every exception entry (irq, return pc, sp) and
     /// return (-1000 - irq, pc, sp) is appended (bounded by the caller).
     pub exc_log: Option<Vec<(i32, u32, u32)>>,
@@ -141,6 +144,7 @@ impl Cpu {
             fp_dp: false,
             v6m: false,
             event: false,
+            wfe_sleep: false,
             exc_log: None,
         }
     }
@@ -160,6 +164,15 @@ impl Cpu {
         // it_suppress is per-instruction transient (recomputed at each entry).
         self.it_suppress = false;
         self.exclusive = None;
+        if self.v6m {
+            // B1.5.5: SP is word aligned and EPSR.T is bit 0 of the vector.
+            self.regs.r[13] = sp & !3;
+            self.regs.msp = sp & !3;
+            self.regs.r[14] = 0xFFFF_FFFF;
+            self.regs.r[15] = pc;
+            self.event = false;
+            self.wfe_sleep = false;
+        }
     }
 
     /// Architectural xPSR for exception frames and live register snapshots.
@@ -494,6 +507,9 @@ impl Cpu {
     }
 
     pub fn run(&mut self, sys: &WasmSystem, mem: &mut FlatMemory, budget: u32) -> u32 {
+        if self.v6m {
+            return self.run_v6m(sys, mem, budget);
+        }
         let mut done = 0;
         while done < budget {
             if self.fault.is_some() {

@@ -38,8 +38,11 @@ impl Peripherals {
         {
             let mut ports = ps.f4.ports.borrow_mut();
             for (i, port) in ports.iter_mut().enumerate() {
-                *port = f4::gpio::reset_state(i as u8);
+                *port = if ps.f4.f0.on { crate::f0::gpio::reset_state(i as u8) } else { f4::gpio::reset_state(i as u8) };
             }
+        }
+        if ps.f4.f0.on {
+            ps.f4.exti.borrow_mut().imr = crate::f0::exti::IMR_RESET;
         }
         if chip.family == crate::chip::Family::Gd32F30x {
             crate::gd32f30x::gpio::init(&ps.f4);
@@ -52,13 +55,22 @@ impl Peripherals {
             ("NVIC", 0xE000_E000, 0x10),
             ("SysTick", 0xE000_E010, 0x10),
         ];
-        for (name, base, size) in core {
+        let m0 = chip.core == crate::chip::CoreKind::M0;
+        if m0 {
+            // ARMv6-M: one model for the whole system control space, no
+            // ITM or DWT. SysTick calibration: RM0360 §11.1.2.
+            let scs = super::scs_v6m::ScsV6m::new(chip.cpuid, 0x4000_1770);
+            bus.register(0xE000_E000, 0xE000_F000, false, Box::new(scs));
+        }
+        for (name, base, size) in core.into_iter().filter(|_| !m0) {
             let mut g = super::gpio::GpioPorts::default();
             if let Some(p) = Self::build_peripheral(name, ext, &mut g) {
                 bus.register(base, base + size, false, p);
             }
         }
-        bus.register(0xE000_ED00, 0xE000_EE00, false, Box::new(Scb::for_chip(chip.cpuid, chip.ccr_reset)));
+        if !m0 {
+            bus.register(0xE000_ED00, 0xE000_EE00, false, Box::new(Scb::for_chip(chip.cpuid, chip.ccr_reset)));
+        }
         if chip.core == crate::chip::CoreKind::M4F {
             bus.register(0xE000_EF30, 0xE000_EF50, false, Box::new(FpuRegs::default()));
         }
@@ -82,6 +94,7 @@ impl Peripherals {
                 Model::F4Pwr => Box::new(f4::misc::Pwr::new(d.base)),
                 Model::F4Rtc => Box::new(f4::rtc::Rtc::new(d.base, irq(0), irq(1))),
                 Model::F4Dma { index } => Box::new(f4::dma::Dma::new(index, d.base, d.irqs)),
+                Model::F0(k) => crate::f0::build(k, d, chip),
                 Model::F4Dbgmcu => Box::new(f4::misc::Dbgmcu::new(d.base, chip.idcode)),
                 Model::Gd32F30x(b) => crate::gd32f30x::build(b, d, chip),
             };
@@ -262,6 +275,13 @@ impl Peripherals {
             n.set_chip_rules(chip);
         }
         sys.set_intr_masks(0, 0);
+        if chip.core == crate::chip::CoreKind::M0 {
+            if let Some(s) = self.bus.borrow().get(0xE000_E000) {
+                s.peripheral.borrow_mut().reset_model(sys);
+            }
+            sys.request_resched();
+            return;
+        }
         let replace = |addr: u32, p: Box<dyn Peripheral>| {
             let bus = self.bus.borrow();
             if let Some(s) = bus.get(addr) {
@@ -308,3 +328,33 @@ impl Peripherals {
     }
 }
 
+
+impl Peripherals {
+    /// STM32F0: whether clearing the clock enable `bits` of register `reg`
+    /// stops a model in the middle of something.
+    pub fn f0_gate_stops(&self, reg: usize, bits: u32) -> bool {
+        let Some(chip) = self.chip else { return false };
+        chip.gates
+            .iter()
+            .filter(|g| usize::from(g.reg) == reg && bits & (1 << g.bit) != 0)
+            .filter_map(|g| self.slot_by_name(g.name))
+            // SAFETY: as in `each_slot`.
+            .any(|raw| unsafe { &*raw }.try_borrow().is_ok_and(|p| p.is_enabled()))
+    }
+
+    /// The system space of an ARMv6-M chip: no bit-band, no byte lanes.
+    pub(super) fn v6m_slot(&self, sys: &System, addr: u32, size: u8, write: Option<u32>) -> u32 {
+        let bus = self.bus.borrow();
+        match (bus.get(addr), write) {
+            (Some(s), None) => s.peripheral.borrow_mut().read_sized(sys, addr - s.start, size),
+            (Some(s), Some(v)) => {
+                s.peripheral.borrow_mut().write_sized(sys, addr - s.start, size, v);
+                0
+            }
+            (None, w) => {
+                sys.strict_record(addr, w.is_some(), crate::system::StrictKind::Unmapped);
+                0
+            }
+        }
+    }
+}
