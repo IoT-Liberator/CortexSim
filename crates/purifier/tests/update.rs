@@ -76,7 +76,10 @@ fn miio_update_fw_stops_the_fan_writes_only_the_flag_and_resets() {
         }
     }
     let flagged = flagged.expect("update: flag byte not programmed");
-    assert!(flagged >= 400, "update: hand-over before standstill ({flagged} ms after the stop)");
+    // The flag sector's erase, which takes no time in Renode, comes after the
+    // wait and must not stand in for it.
+    let erase_ms = cortexsim_core::f4::flash::erase_us(2, 0) / 1000;
+    assert!(flagged >= 400 + erase_ms, "update: hand-over before standstill ({flagged} ms after the stop)");
     let answered = s.host_now();
     s.host_run(1000);
     let lines = s.b.host.lines_since("", answered);

@@ -42,7 +42,7 @@ evidence in the firmware repository supports, or that there is none.
 | fault.robot | tests/fault.rs | 24 | 24 (UDF log and HardFault entry differ, see below) |
 | curve.robot | tests/curve.rs | 2 | 2 (wait for the EEPROM read-out first) |
 | (none; Renode has no reader) | tests/rfid.rs | +1 new (fixed password) | 1 |
-| e2e_update.robot | tests/e2e_update.rs | 7 | 6 (copy time added to three waits); the upgrade scenario fails, see below |
+| e2e_update.robot | tests/e2e_update.rs | 7 | 7 (copy time added to three waits); the upgrade scenario found an ESP32 bug, see below |
 | e2e_emu.robot | not applicable | 7 | - |
 
 All 20 suites of `sim/renode/tests` at bd01619 hold 143 scenarios: 136
@@ -293,9 +293,10 @@ USART1 in this test only (`F4Hub::uart_rx_fifo`, unit test
 |---|---|---|---|
 | Stock Application Should Be Running, This Firmware Should Be Running, after a transfer | 3000 / 15000 ms | + the copy time: sectors 3-5 erased (3.6 s, x8 typical) and one program operation per byte (16 us each): +3.7 s for the stock stand-in, +6.4 s for this firmware | Renode's flash operations take no time; the loader copies a byte per operation (STOCK_BOOTLOADER.md sections 6-7) |
 | Power cut during the copy: trap | within 2000 ms | within 2000 ms + the three erases (3.6 s) | same |
-| **Upgrade From The Stock Application To This Firmware** | `verdict == 'confirmed'` | **`mismatch`** (test ignored, fails when run) | see below |
+| **Upgrade From The Stock Application To This Firmware** | `verdict == 'confirmed'` | `confirmed`; **`mismatch`** before the ESP32 fix | see below |
 
-The upgrade fails on a timing that Renode cannot show. The transfer ends
+The upgrade failed on a timing that Renode cannot show, until
+Xiaomi-ESP32-Matter 6c395a2 fixed it. The transfer ends
 at 36.66 s; the ESP32 side marks the MCU restarted and queues its probe
 of 91:1. The bootloader then erases and copies for about 8 s and sends
 nothing, so the probe is never sent and its RPC times out after 4 s
@@ -306,7 +307,7 @@ again, reports 91:4 `175504,efd655e9` and 91:5 `0.0.0+00000001`, which
 match the image sent, but the verdict stays `mismatch`. With typical
 datasheet flash times the copy of a 175 KiB image is 6.4 s or more, so
 on a unit the ESP32 would report a successful install as a mismatch.
-This is a finding about the ESP32 firmware (the 4 s probe deadline
-counts while the MCU is copying), not about the emulator; no firmware
-code was changed.
+The fault was in the ESP32 firmware (the 4 s probe deadline counted
+while the MCU was copying), not in the emulator. A probe that was never
+sent now counts as no answer yet and is asked again.
 
