@@ -99,6 +99,19 @@ impl Ee24 {
         let n = img.len().min(self.memory.len());
         self.memory[..n].copy_from_slice(&img[..n]);
     }
+    /// The supply is gone: the transfer under way ends without a write, the
+    /// address counter starts over. The contents stay; a page write that
+    /// had started counts as finished (on the part that page is undefined).
+    pub fn power_cut(&mut self) {
+        if self.in_write && self.rx.len() > 2 {
+            self.aborted_writes += 1;
+        }
+        self.in_write = false;
+        self.first_read_byte = false;
+        self.rx.clear();
+        self.ptr = 0;
+        self.busy_until_ps = 0;
+    }
     pub fn busy(&self, now_ps: u64) -> bool {
         now_ps < self.busy_until_ps
     }
@@ -293,6 +306,21 @@ mod tests {
         let a = read(&mut e, &m.sys, 0, 1)[0];
         let b = read(&mut e, &m.sys, 0, 1)[0];
         assert_ne!(a, b);
+    }
+
+    #[test]
+    fn a_power_cut_drops_the_transfer_under_way_and_keeps_the_contents() {
+        let m = mcu();
+        let mut e = Ee24::new();
+        assert!(write(&mut e, &m.sys, 0x0040, &[5]));
+        e.power_cut();
+        assert!(e.start(&m.sys, false), "no write cycle after the cut");
+        for b in [0x00, 0x40, 0x77] {
+            e.write(&m.sys, b);
+        }
+        e.power_cut();
+        e.stop(&m.sys);
+        assert_eq!((e.peek(0x40), e.write_cycles, e.aborted_writes), (5, 1, 1));
     }
 
     #[test]

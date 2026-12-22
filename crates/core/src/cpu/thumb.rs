@@ -94,6 +94,16 @@ fn branch(
     1
 }
 
+/// A data-processing result written to the PC (ALUWritePC, then
+/// BranchWritePC: ARMv7-M ARM A2.3.1): a simple branch that ignores bit 0
+/// and never returns from an exception. Compilers jump through tables with
+/// it (`adr.w` and `mov pc, rN`, where bit 0 is clear).
+#[inline(always)]
+fn alu_write_pc(c: &mut Cpu, t: u32) -> u32 {
+    c.regs.r[15] = t | 1;
+    1
+}
+
 // ---- flags ----
 #[inline]
 fn nz(c: &mut Cpu, v: u32) {
@@ -1656,7 +1666,7 @@ pub fn exec16(
                 0 => {
                     let r = add_high(cpu, rd, rs, pc);
                     if rd == 15 {
-                        return branch(cpu, sys, mem, r, pc, op, 0, 2);
+                        return alu_write_pc(cpu, r);
                     }
                     cpu.regs.r[rd] = r;
                 }
@@ -1667,7 +1677,7 @@ pub fn exec16(
                 2 => {
                     let v = rr(cpu, rs, pc);
                     if rd == 15 {
-                        return branch(cpu, sys, mem, v, pc, op, 0, 2);
+                        return alu_write_pc(cpu, v);
                     }
                     cpu.regs.r[rd] = v;
                 }

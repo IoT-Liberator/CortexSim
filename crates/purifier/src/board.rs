@@ -150,6 +150,12 @@ impl Board {
         Ok(b)
     }
 
+    /// An image put together by the caller, started from the vector table
+    /// at `boot_vtor`.
+    pub fn from_image(elf: Elf, boot_vtor: u32, opts: Options) -> Result<Board, String> {
+        Self::build(elf, boot_vtor, opts)
+    }
+
     fn build(elf: Elf, boot_vtor: u32, opts: Options) -> Result<Board, String> {
         let mut mcu = Mcu::new(&STM32F412RE);
         for s in &elf.segments {
@@ -305,7 +311,6 @@ impl Board {
         self.fan.borrow_mut().pulse_fg(t, n);
     }
 
-    /// Run `ms` of virtual time with the host answering every step.
     /// Drop what the MCU sent on the MIIO line that the host has not read
     /// yet (MiioHost.py "Host Skip": nobody was there to read it).
     pub fn host_skip(&mut self) {
@@ -320,8 +325,15 @@ impl Board {
         self.reset_log.push((self.mcu.ns(), "NRST"));
     }
 
+    /// Run `ms` of virtual time with the host answering every step.
     pub fn run_ms(&mut self, ms: u64) -> Stop {
-        let target_ns = self.mcu.ns() + ms * 1_000_000;
+        self.run_until_ns(self.mcu.ns() + ms * 1_000_000)
+    }
+
+    /// Run until virtual time reaches `target_ns` (or a stop). The last
+    /// instruction may end a few cycles later; a caller that counts in
+    /// absolute times does not add these up.
+    pub fn run_until_ns(&mut self, target_ns: u64) -> Stop {
         let mut host = std::mem::replace(&mut self.host, MiioHost::new());
         let mut serial = std::mem::take(&mut self.serial);
         let mut trace = self.trace;

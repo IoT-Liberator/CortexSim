@@ -128,6 +128,25 @@ fn usat_ssat_q() {
     assert_ne!(cpu.regs.xpsr & 0x08000000, 0);
 }
 
+/// MOV and ADD with the PC as destination branch whatever bit 0 says
+/// (ARMv7-M ARM A7.7.77, A7.7.4: ALUWritePC); BX with bit 0 clear does not.
+#[test]
+fn mov_and_add_to_pc_ignore_bit_0() {
+    let _held = crate::test_util::lock();
+    // mov pc, r6 / movs r0, #1 / movs r1, #2 / b .
+    for target in [0x2000_2004, 0x2000_2005] {
+        let (cpu, _) = run_snippet(&[0x46B7, 0x2001, 0x2102, 0xE7FE], &[(6, target)]);
+        assert!(cpu.fault.is_none());
+        assert_eq!((cpu.regs.r[0], cpu.regs.r[1]), (0, 2));
+    }
+    // add pc, r6: the PC reads as the instruction's address + 4.
+    let (cpu, _) = run_snippet(&[0x44B7, 0x2001, 0x2102, 0xE7FE], &[(6, 0)]);
+    assert!(cpu.fault.is_none());
+    assert_eq!((cpu.regs.r[0], cpu.regs.r[1]), (0, 2));
+    let (cpu, _) = run_snippet(&[0x4730, 0x2001, 0x2102, 0xE7FE], &[(6, 0x2000_2004)]);
+    assert!(cpu.fault.is_some());
+}
+
 #[test]
 fn addw_subw_plain_imm() {
     let _held = crate::test_util::lock();
