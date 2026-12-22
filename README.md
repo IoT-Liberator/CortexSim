@@ -58,20 +58,20 @@ PEMU_APP3H_SIM_ELF=.../sim/thumbv7em-none-eabihf/release/app-3h \
 cargo test --release --workspace
 ```
 
-Scenarios whose images are not named skip and say so. To build all the 3H
-variants from a checkout of Xiaomi-STM32-Embassy at `firmware-revision.txt`:
+Scenarios whose images are not named skip and say so. To build all of
+them from a checkout of Xiaomi-STM32-Embassy at `firmware-revision.txt`:
 
 ```
-tools/build-3h-firmware.sh PATH/TO/Xiaomi-STM32-Embassy "$PWD/target/3h.env"
-set -a; . target/3h.env; set +a
+tools/build-firmware.sh PATH/TO/Xiaomi-STM32-Embassy "$PWD/target/firmware.env"
+set -a; . target/firmware.env; set +a
 ```
 
 CI (`.github/workflows/ci.yml`) runs the core tests with the probe firmware
-and the 3H scenarios on that revision. The MCU update together with the
+and the scenarios of all five purifiers on that revision. The MCU update together with the
 ESP32's code, and the stock image, are local checks.
 
 The other boards take `PEMU_MEB1_ELF` and `PEMU_MEB1_TRANSFER` (the packed
-file), and the same for `MB5`, `VB4` and `ZA1`. CI does not run them.
+file), and the same for `MB5`, `VB4` and `ZA1`.
 
 Fuzzing (needs a Unicorn 2 shared library):
 
