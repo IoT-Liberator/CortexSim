@@ -1,0 +1,21 @@
+# Runs the shared part of the probe on Renode 1.16.1 and prints R[0..31].
+#   cargo build --release --features shared --target thumbv7m-none-eabi
+#   renode --disable-gui --console --plain \
+#     -e '$elf=@<probe ELF>; $repl=@<this directory>/shared.repl; i @<this file>'
+mach create "probe"
+machine LoadPlatformDescription $repl
+sysbus LoadELF $elf
+cpu VectorTableOffset 0x08000000
+sysbus WriteDoubleWord 0x20000004 0
+emulation RunFor "00:00:00.050000"
+sysbus.usart1 WriteChar 0x70
+emulation RunFor "00:00:00.001000"
+sysbus.usart1 WriteChar 0x69
+emulation RunFor "00:00:00.001000"
+sysbus.usart1 WriteChar 0x6E
+emulation RunFor "00:00:00.001000"
+sysbus.usart1 WriteChar 0x67
+emulation RunFor "00:00:20.000000"
+cpu PC
+python "print(' '.join('%d:%x' % (i, self.Machine.SystemBus.ReadDoubleWord(0x20000000 + 4*i)) for i in range(32)))"
+quit

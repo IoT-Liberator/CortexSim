@@ -267,6 +267,11 @@ impl Mcu {
     fn apply_flash_erases(&mut self) {
         let reqs: Vec<(u32, u32, u64, u64)> = self.sys.p.f4.flash_erase_req.borrow_mut().drain(..).collect();
         for (a, l, start, end) in reqs {
+            if a.wrapping_sub(self.mem.flash_base) >= self.chip.flash_size {
+                // Option bytes, outside the main flash.
+                self.mem.fill_sysmem(a, l, 0xFF);
+                continue;
+            }
             let o = (a - self.mem.flash_base) as usize;
             let old = self.mem.flash[o..o + l as usize].iter().map(std::cell::Cell::get).collect();
             self.erasing = Some(Erasing { addr: a, old, start, end });
@@ -420,7 +425,11 @@ impl Mcu {
                 let by_event = event && sys.p.f4.sig.wfe.get();
                 let wake = !self.halted
                     && !matches!(self.low_power, Some((LowPower::Standby, _)))
-                    && (by_event || sys.p.nvic.borrow().has_pending_masked(0, self.cpu.regs.basepri));
+                    && if self.cpu.v6m {
+                        self.cpu.v6m_try_wake(&sys)
+                    } else {
+                        by_event || sys.p.nvic.borrow().has_pending_masked(0, self.cpu.regs.basepri)
+                    };
                 if wake {
                     self.cpu.sleeping = false;
                     sys.cpu_sleeping.set(false);
@@ -510,6 +519,94 @@ mod tests {
         assert_eq!(m.mem.read8(0x2000_0000), 0x5A, "SRAM kept");
         assert!(m.halted);
         assert_eq!(m.resets, 1);
+    }
+
+    /// An interrupt handler that uses the FPU saves the interrupted code's
+    /// FPSCR in the lazily stacked frame, and the return restores it
+    /// (ARMv7-M PreserveFPState, PopStack).
+    #[test]
+    fn lazy_stacking_keeps_the_interrupted_fpscr() {
+        let mut m = Mcu::new(&STM32F412RE);
+        let mut img = vec![0u8; 0x200];
+        let mut put = |at: usize, hw: &[u16]| {
+            for (i, h) in hw.iter().enumerate() {
+                img[at + 2 * i..at + 2 * i + 2].copy_from_slice(&h.to_le_bytes());
+            }
+        };
+        put(0, &[0x1000, 0x2000, 0x0101, 0x0800]); // SP, reset -> 0x100
+        put(0x40 + 4 * 6, &[0x0141, 0x0800]); // IRQ 6 -> 0x140
+        // vmsr fpscr, r0; nop x4; vmrs r2, fpscr; b .
+        put(0x100, &[0xEEE1, 0x0A10, 0xBF00, 0xBF00, 0xBF00, 0xBF00, 0xEEF1, 0x2A10, 0xE7FE]);
+        // vmsr fpscr, r1; bx lr
+        put(0x140, &[0xEEE1, 0x1A10, 0x4770]);
+        m.load(&img, 0x0800_0000);
+        m.start_at_vector_table(0x0800_0000);
+        w(&m, 0xE000_ED88, 0xF << 20); // CPACR
+        w(&m, 0xE000_E100, 1 << 6);
+        m.cpu.regs.r[0] = 0x0240_0000; // DN, RMode = plus infinity
+        m.cpu.regs.r[1] = 0x0100_0000; // FZ
+        m.step();
+        w(&m, 0xE000_E200, 1 << 6);
+        run_for(&mut m, 40);
+        assert_eq!(m.cpu.fault.map(|f| f.pc), None);
+        assert_eq!(m.cpu.regs.r[2], 0x0240_0000);
+    }
+
+    #[test]
+    fn core_registers_follow_the_implemented_bits() {
+        let m = Mcu::new(&STM32F412RE);
+        // Four priority bits.
+        w(&m, 0xE000_E400, 0xFFFF_FFFF);
+        assert_eq!(r(&m, 0xE000_E400), 0xF0F0_F0F0);
+        // A bit-band write leaves the other bits of the word alone.
+        w(&m, 0x4002_3830, 1 << 22); // DMA2EN
+        w(&m, 0x4200_0000 + 0x23830 * 32, 1); // GPIOAEN
+        assert_eq!(r(&m, 0x4002_3830), 1 << 22 | 1);
+        assert_eq!(r(&m, 0x4200_0000 + 0x23830 * 32 + 22 * 4), 1);
+    }
+
+    /// A handler that returns with its line still asserted is entered again;
+    /// after the line drops it is not (ARMv7-M, level-sensitive interrupts).
+    #[test]
+    fn an_asserted_line_pends_again_after_the_handler() {
+        let mut m = Mcu::new(&STM32F412RE);
+        let mut img = vec![0u8; 0x200];
+        let mut put = |at: usize, hw: &[u16]| {
+            for (i, h) in hw.iter().enumerate() {
+                img[at + 2 * i..at + 2 * i + 2].copy_from_slice(&h.to_le_bytes());
+            }
+        };
+        put(0, &[0x1000, 0x2000, 0x0101, 0x0800]);
+        put(0x40 + 4 * 6, &[0x0141, 0x0800]);
+        put(0x100, &[0xE7FE]); // b .
+        put(0x140, &[0x3401, 0x4770]); // adds r4, #1; bx lr
+        m.load(&img, 0x0800_0000);
+        m.start_at_vector_table(0x0800_0000);
+        m.cpu.regs.r[4] = 0;
+        w(&m, 0xE000_E100, 1 << 6);
+        m.sys.p.f4.irq_level(&m.sys, 6, 1, true);
+        run_for(&mut m, 500);
+        let n = m.cpu.regs.r[4];
+        assert!(n > 3, "entered {n} times");
+        m.sys.p.f4.irq_level(&m.sys, 6, 1, false);
+        run_for(&mut m, 100);
+        let n = m.cpu.regs.r[4];
+        run_for(&mut m, 500);
+        assert_eq!(m.cpu.regs.r[4], n);
+    }
+
+    #[test]
+    fn systick_without_tickint_counts_but_raises_nothing() {
+        for (csr, want) in [(5, false), (7, true)] {
+            let mut m = spinning();
+            m.cpu.regs.primask = 1;
+            w(&m, 0xE000_E014, 99);
+            w(&m, 0xE000_E018, 0);
+            w(&m, 0xE000_E010, csr);
+            run_for(&mut m, 500);
+            assert_eq!(r(&m, 0xE000_ED04) & (1 << 26) != 0, want, "PENDSTSET");
+            assert_ne!(r(&m, 0xE000_E010) & (1 << 16), 0, "COUNTFLAG");
+        }
     }
 
     /// A core spinning in place (`b .`) from a minimal vector table.

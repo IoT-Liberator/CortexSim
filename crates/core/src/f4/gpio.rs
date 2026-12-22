@@ -38,7 +38,7 @@ impl GpioPort {
 
     /// Apply `f` to the port state; report level changes (pin events,
     /// EXTI edges).
-    fn change(&self, sys: &System, f: impl FnOnce(&mut PortState)) {
+    pub(crate) fn change(&self, sys: &System, f: impl FnOnce(&mut PortState)) {
         let hub: &F4Hub = &sys.p.f4;
         // Pins with a CH1-CH4 output always count as timer pins, those with
         // only a complementary output, ETR or BKIN while routed there.

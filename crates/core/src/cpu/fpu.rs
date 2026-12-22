@@ -1328,6 +1328,9 @@ fn fp_lazy_complete(cpu: &mut Cpu, sys: &WasmSystem, mem: &mut FlatMemory, pc: u
     for i in 0..16 {
         mem.write32(fpcar.wrapping_add(4 * i as u32), cpu.regs.s[i]);
     }
+    // FPSCR belongs to the frame too (ARMv7-M PreserveFPState): exception
+    // return loads it from there.
+    mem.write32(fpcar.wrapping_add(0x40), cpu.regs.fpscr);
     if vlstm {
         for i in 16..32 {
             mem.write32(fpcar.wrapping_add(0x48 + 4 * (i as u32 - 16)), cpu.regs.s[i]);

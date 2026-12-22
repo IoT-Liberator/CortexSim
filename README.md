@@ -65,7 +65,9 @@ This repository is a fork, with its complete history, of
 moves upstream's `src/` to `crates/core/src/` and removes the web build
 (moves and removals only, so `git log --follow` and `git blame` reach
 upstream), one commit carries RobotSim's changes to the core (RobotSim keeps
-no history of its own), and our commits follow.
+no history of its own), and our commits follow. Later RobotSim snapshots are
+commits on the branch line tagged `robotsim-core-<date>`, merged into `main`.
+RobotSim itself moves to this crate as docs/ROBOTSIM_MIGRATION.md describes.
 
 The repository is private and standalone (not a GitHub fork, which would
 make it public). To take later upstream changes:

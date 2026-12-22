@@ -37,6 +37,10 @@ pub enum Request {
     Usart6Tx,
     Usart3Rx,
     Usart3Tx,
+    // For the GD32F30x, which reuses the USART model and numbers its own
+    // lines from 16: every USART line stays below 10.
+    Uart4Rx,
+    Uart4Tx,
     I2c1Rx,
     I2c1Tx,
     I2c2Rx,
@@ -67,6 +71,8 @@ impl Request {
             (3, true) => Request::Usart3Tx,
             (6, false) => Request::Usart6Rx,
             (6, true) => Request::Usart6Tx,
+            (4, false) => Request::Uart4Rx,
+            (4, true) => Request::Uart4Tx,
             _ => return None,
         })
     }

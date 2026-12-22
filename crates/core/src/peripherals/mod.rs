@@ -32,6 +32,7 @@ pub mod itm;
 pub mod swd;
 pub mod fpu_regs;
 pub mod chip_bus;
+pub mod scs_v6m;
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -599,6 +600,13 @@ impl Peripherals {
         } else { None }
     }
 
+    /// On a described chip a bit-band access reads and writes the whole
+    /// word, as the word access software makes to the alias does. The F103
+    /// path keeps the byte access it had.
+    fn word_bitband(&self) -> bool {
+        self.chip.is_some()
+    }
+
     #[inline(always)]
     fn is_register(addr: u32) -> bool {
         // USB packet memory (0x40006000-0x40006400) is byte-addressable SRAM:
@@ -792,6 +800,10 @@ impl Peripherals {
         r
     }
 
+    fn is_v6m(&self) -> bool {
+        self.chip.is_some_and(|c| c.core == crate::chip::CoreKind::M0)
+    }
+
     pub fn read(&self, sys: &System, addr: u32, size: u8) -> u32 {
         // Hot lane: the peripheral bus proper (0x4000_0000..0xE000_0000 minus
         // the bit-band alias window). Polling firmware (USB ISTR, UART SR,
@@ -847,7 +859,13 @@ impl Peripherals {
                 value
             };
         }
+        if self.is_v6m() {
+            return self.v6m_slot(sys, addr, size, None);
+        }
         if let Some((addr, bit_number)) = Self::bitbanding(addr) {
+            if self.word_bitband() {
+                return (self.read(sys, addr & !3, 4) >> (8 * (addr & 3) + bit_number as u32)) & 1;
+            }
             return (self.read(sys, addr, 1) >> bit_number) & 1;
         }
         if addr == Self::STIR_ADDR {
@@ -932,6 +950,11 @@ impl Peripherals {
                     }
                 }
             }
+            if self.f4.f0.on {
+                // STM32F0: the model's bridge knows what a narrow write does.
+                self.v6m_slot(sys, addr, size, Some(value));
+                return;
+            }
             let (addr, byte_offset) = if Self::is_register(addr) {
                 Self::align_addr_4(addr)
             } else {
@@ -953,16 +976,26 @@ impl Peripherals {
                     return;
                 }
                 // A store to another lane than the first was merged into a
-                // whole word above; a described chip's models get it as one
-                // (with the narrow size they would drop the upper lanes).
-                let size = if byte_offset != 0 && self.chip.is_some() { 4 } else { size };
+                // whole word above; the F4 models get it as one (with the
+                // narrow size they would drop the upper lanes). The other
+                // families check the access width themselves.
+                let size = if byte_offset != 0 && self.chip.is_some_and(|c| c.family == crate::chip::Family::Stm32F4) { 4 } else { size };
                 p.peripheral.borrow_mut().write_sized(sys, addr - p.start, size, value);
             } else {
                 sys.strict_record(addr, true, crate::system::StrictKind::Unmapped);
             }
             return;
         }
+        if self.is_v6m() {
+            self.v6m_slot(sys, addr, size, Some(value));
+            return;
+        }
         if let Some((addr, bit_number)) = Self::bitbanding(addr) {
+            if self.word_bitband() {
+                let bit = 8 * (addr & 3) + bit_number as u32;
+                let v = self.read(sys, addr & !3, 4) & !(1 << bit) | (value & 1) << bit;
+                return self.write(sys, addr & !3, 4, v);
+            }
             let mut v = self.read(sys, addr, 1);
             v &= !(1 << bit_number);
             v |= (value & 1) << bit_number;
