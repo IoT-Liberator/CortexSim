@@ -197,6 +197,7 @@ impl FlatMemory {
 }
 
 impl Memory for FlatMemory {
+    #[inline(always)]
     fn read8(&self, addr: u32) -> u8 {
         // MPU data-read gate: one mirrored-flag load + branch when disabled
         // (debugger, DMA and firmware-install paths use raw variants instead).
