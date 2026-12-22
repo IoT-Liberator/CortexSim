@@ -92,7 +92,35 @@ away; explain it first.
    `tools/compare-r16-native.py`. Remove lines starting with `IPC ` from both
    logs first: they hold a process ID and host timings.
 
-@RESULTS@
+## Trial of 2026-12-22
+
+Two copies of RobotSim's sources from 08:58, one with its own core and one
+with `cortexsim-core` at the merge commit `c3aed01`, same images and scene.
+
+| Check | Own core | cortexsim-core |
+|---|---|---|
+| 900 s, `--sync parallel` | reference | identical: 4498 poses, 8958 LED samples, 1394960 lidar rays, console |
+| 900 s, `--sync serial` | reference | identical: 4497 poses, 8899 LED samples, 1394861 lidar rays, console |
+| Default tests | 751 passed, 0 failed, 45 ignored | 541 passed, 0 failed, 40 ignored |
+| `--ignored`, private images | 32 passed, 13 failed | 29 passed, 11 failed |
+
+The first default run on the own core had one failure, caused by `FUZZ_OUT`
+naming a directory; that test passed when rerun. The three session tests of
+`headless.rs` need a `S50_REF_60_LOG` made from the same sources; with an
+older log they fail on both cores, with a fresh one they pass on both.
+
+Failures of the `--ignored` run, the same on both cores:
+
+- nine probes and writers that want parameters (`S50_RUG_PROBE`,
+  `S50_STEP_PROBE`, `S50_PROBE`, `S50_RAM_DUMP_FILE`,
+  `S50_WRITE_DUTY_FIXTURE` and similar);
+- `real_mcu_no_translation_with_spinning_tyres`: 4847 pulses against 4848;
+- `live_continues_after_version_and_reports_only_new_traffic`: first rising
+  edge at 1800000 cycles, 360000 expected.
+
+The last two are RobotSim's to look at; the core does not change them. The
+own core also fails the two `periph39_*` tests, whose expectation CortexSim
+corrected.
 
 ## Going back
 
