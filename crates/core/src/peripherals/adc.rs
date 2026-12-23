@@ -641,6 +641,16 @@ impl Peripheral for Adc {
                     self.conv = None;
                     self.disc_next = 0;
                 }
+                // Calibration runs on the converter itself, so it abandons a
+                // sequence in flight. The S50 firmware leaves a continuous
+                // scan running into STOP and relies on this to restart at
+                // rank 1 after re-arming its DMA buffer. Inferred from that
+                // firmware working on the robot; RM0008 does not say.
+                if value & (1 << 2) != 0 {
+                    self.conv = None;
+                    self.jconv = None;
+                    self.disc_next = 0;
+                }
                 if second_adon || value & (1 << 22) != 0 {
                     self.start_regular(sys); // SWSTART
                 }
@@ -721,6 +731,34 @@ mod board_timing {
         mcu.sys().cpu_sleeping.set(false);
         assert_eq!(conversions(&mcu, 71), [0; 3]);
         assert_eq!(conversions(&mcu, 1), [1, 0, 0]);
+    }
+
+    /// A continuous scan left running across STOP, then calibrated and
+    /// started again, begins at rank 1. Otherwise the circular DMA buffer
+    /// the firmware has just re-armed receives every rank rotated.
+    #[test]
+    fn adc_board_calibration_abandons_the_sequence_in_flight() {
+        let mcu = board(PLL72 | (2 << 14));
+        const CONTINUOUS: u32 = 1 | (1 << 1);
+        mcu.periph_write(ADC1 + 0x2c, 4, 2 << 20); // three conversions
+        mcu.periph_write(ADC1 + 0x34, 4, 1 | (2 << 5) | (3 << 10));
+        mcu.periph_write(ADC1 + 8, 4, CONTINUOUS);
+        mcu.periph_write(ADC1 + 8, 4, CONTINUOUS | (1 << 22));
+        let first = |mcu: &Mcu| {
+            mcu.step_batch(84); // one 1.5 + 12.5 cycle conversion at PCLK2/6
+            let channels: Vec<u8> = mcu
+                .take_events()
+                .into_iter()
+                .filter_map(|e| match e { VmEvent::AdcDone { chan, .. } => Some(chan), _ => None })
+                .collect();
+            channels
+        };
+        assert_eq!(first(&mcu), [1]);
+        for bit in [3, 2] {
+            mcu.periph_write(ADC1 + 8, 4, CONTINUOUS | (1 << bit));
+        }
+        mcu.periph_write(ADC1 + 8, 4, CONTINUOUS | (1 << 22));
+        assert_eq!(first(&mcu), [1]);
     }
 
     #[test]
