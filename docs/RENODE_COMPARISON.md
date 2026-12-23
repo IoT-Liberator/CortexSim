@@ -182,7 +182,7 @@ their 8-bit offset in bytes instead of words (ARMv7-M A7.7.52/167:
 imm32 = imm8:'00'). The firmware's `TARGET[32].swap` (the tag UID cell) then
 landed on `TARGET[8]`, and the save loop wrote the UID over
 `AQI_THRESHOLD_GOOD_H` (0x01F4) and `LEVEL_SPEED[0]` (0x0200). Fixed, with
-an ISA test. The same line is in the RobotSim core this crate came from.
+an ISA test. The same line is in the SweeperSim core this crate came from.
 
 With a tag fitted the firmware records its UID at EEPROM 0x0400/0x0404
 at start (DRIVER_RFID.md), so nv.robot's "never written" holds only

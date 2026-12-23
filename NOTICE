@@ -5,9 +5,9 @@ upstream danish9661/STM32F1-emulator; LICENSE (root) is upstream's text
 with its copyright line unchanged.
 
 crates/core is the Cortex-M interpreter and STM32 peripheral crate of
-RobotSim (IoT Liberator S50 Simulator, crates/stm32), which is derived from
+SweeperSim (formerly RobotSim; IoT Liberator S50 Simulator, crates/stm32), which is derived from
 danish9661/STM32F1-emulator (commit 1ac029b7) and used under the MIT
-License; see crates/core/LICENSE. RobotSim's own changes to it (instance
+License; see crates/core/LICENSE. SweeperSim's own changes to it (instance
 state instead of globals, native driver) are by IoT Liberator.
 
 Parts of the Cortex-M4F floating-point and DSP implementation in

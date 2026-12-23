@@ -323,7 +323,7 @@ fn psp_task_switch_roundtrip() {
     assert_eq!(mem.read32(0x200000A0), 0xAAAAAAAA);
     assert_eq!(mem.read32(0x200000A4), 0xBBBBBBBB);
     // ARMv7-M B1.5.6: the stacked ReturnAddress is halfword aligned (bit 0
-    // clear); RobotSim stacked the Thumb bit. Changed with the frame rewrite.
+    // clear); SweeperSim stacked the Thumb bit. Changed with the frame rewrite.
     assert_eq!(mem.read32(0x200000B8), 0x080000C0, "stacked return address");
 
     // PendSV-style switch to task B, then return through bx lr.

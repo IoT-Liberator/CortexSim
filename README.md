@@ -1,15 +1,15 @@
 # CortexSim
 
 A deterministic Cortex-M emulator, shared by the open source projects of
-IoT-Liberator: RobotSim and the purifier firmware. It runs a firmware image
+IoT-Liberator: SweeperSim and the purifier firmware. It runs a firmware image
 headless, with the devices of its board, in virtual time. It grew from
-RobotSim's core (MIT, see NOTICE).
+SweeperSim's core (MIT, see NOTICE).
 
 ## Chips
 
 | Chip | Core | Used in | Document |
 |---|---|---|---|
-| STM32F103 | M3 | Roborock S50 (RobotSim) | [differences from RobotSim's own core](docs/ROBOTSIM_MIGRATION.md#what-is-different-on-the-f103) |
+| STM32F103 | M3 | Roborock S50 (SweeperSim) | [differences from SweeperSim's own core](docs/SWEEPERSIM_MIGRATION.md#what-is-different-on-the-f103) |
 | STM32F412RE | M4F | Air Purifier 3H, Elite | [STM32F412](docs/chips/STM32F412.md) |
 | GD32F303RC, GD32F303RE | M4F | Air Purifier 4, 4 Pro (RC), Smartmi (RE) | [GD32F303RC](docs/chips/GD32F303RC.md) |
 | STM32F030C8 | M0 | Air Purifier 3C, 4 Lite | [STM32F030C8](docs/chips/STM32F030C8.md) |
@@ -87,7 +87,7 @@ DIFFUZZ_MODES=default ...   # FPSCR at reset values (what firmware runs with)
 A chip described by a `ChipDesc` runs strict: an access to an address that
 is not mapped, or to a register or mode that no model implements, is
 recorded as a `StrictError` and stops the run (`Stop::Strict`). Nothing
-reads as a silent 0. The F1 path (no description) keeps RobotSim's
+reads as a silent 0. The F1 path (no description) keeps SweeperSim's
 behaviour.
 
 ## Simplifications
@@ -104,7 +104,7 @@ behaviour.
   model, unless a test gives its contents.
 - Pull-ups and pull-downs count for input levels.
 - Each chip's document lists what its models cover, simplify and refuse.
-- Still specific to RobotSim's S50 inside `cortexsim-core`:
+- Still specific to SweeperSim's S50 inside `cortexsim-core`:
   `ext_devices/bq24773.rs`, `peripherals/bosch.rs`, and the F1 memory map and
   RCC hooks used when no `ChipDesc` is given.
 
@@ -115,10 +115,10 @@ This repository is a fork, with its complete history, of
 (MIT). Its history starts there and runs to commit 1ac029b7; then one commit
 moves upstream's `src/` to `crates/core/src/` and removes the web build
 (moves and removals only, so `git log --follow` and `git blame` reach
-upstream), one commit carries RobotSim's changes to the core (RobotSim keeps
-no history of its own), and our commits follow. Later RobotSim snapshots are
+upstream), one commit carries SweeperSim's changes to the core (SweeperSim keeps
+no history of its own), and our commits follow. Later SweeperSim snapshots are
 commits on the branch line tagged `robotsim-core-<date>`, merged into `main`.
-RobotSim itself moves to this crate as docs/ROBOTSIM_MIGRATION.md describes.
+SweeperSim itself moves to this crate as docs/SWEEPERSIM_MIGRATION.md describes.
 
 The repository is public and stands on its own: GitHub does not list it as a
 fork. To take later upstream changes:
