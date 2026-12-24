@@ -453,7 +453,8 @@ pub struct ProductOptions {
     pub host_step_ms: u64,
     /// Particle sensor frame period (0: only what a test sends).
     pub pms_period_ms: u64,
-    /// The control line puts the particle sensor to sleep while low. Off
+    /// The control line puts the particle sensor to sleep while low, also
+    /// from power-on until it is raised for the first time. Off
     /// by default: the simulator firmware never raises the line.
     pub pms_control: bool,
     /// EEPROM contents at power-on (None: erased, with the family marker
@@ -710,6 +711,9 @@ impl ProductBoard {
             let mut s = pms.borrow_mut();
             s.header = 0x44;
             s.period_ms = opts.pms_period_ms;
+            if set != NONE {
+                s.start_asleep();
+            }
         }
         let gestures = p.gestures.map(|u| Rc::new(RefCell::new(UartFeed::new(u, p.uart_base(u), 9600))));
         let output = |pin: Pin| Rc::new(RefCell::new(PwmOut::new(pin.0, pin.1)));

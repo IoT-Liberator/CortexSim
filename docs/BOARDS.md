@@ -106,7 +106,7 @@ For a co-simulation the boards have the same names
   meaning of the words after PM10 (an index, a flag) is what this
   project's firmware makes of them. Its control line does nothing by default,
   because that firmware holds it low and still expects frames; `pms_control`
-  makes low mean sleep.
+  makes low mean sleep, from power-on until the line is raised.
 - **The tag reader's CRC units and timers** follow the CLRC663 data sheet:
   a timer with StopRx stops after the first 4 bits of the answer. CRCs other than
   the 16-bit ones with a fixed preset are listed in `unmodelled`.
