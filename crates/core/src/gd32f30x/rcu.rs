@@ -324,7 +324,7 @@ impl Peripheral for Rcu {
     /// A system reset: IRC8M, every gate closed. The backup domain, LXTAL
     /// and the reset flags are kept; the flags of this cause are added.
     fn system_reset(&mut self, sys: &System) {
-        let flags = self.flags | sys.p.f4.reset_flags.take();
+        let flags = crate::f4::flags_after(self.flags, sys.p.f4.reset_flags.take());
         let (bdctl, lxtal) = (self.bdctl, self.lxtal);
         *self = Rcu::new(self.base);
         self.flags = flags;

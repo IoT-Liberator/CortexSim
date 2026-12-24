@@ -347,6 +347,17 @@ pub struct ExtiState {
     pub swier: u32,
 }
 
+/// The reset flags after another reset: they add up until firmware clears them, but a
+/// power-on reset (bit 27 on every family) leaves only its own.
+pub fn flags_after(kept: u32, new: u32) -> u32 {
+    const POWER_ON: u32 = 1 << 27;
+    if new & POWER_ON != 0 {
+        new
+    } else {
+        kept | new
+    }
+}
+
 /// State shared between F4 models and the board, outside the bus borrow.
 pub struct F4Hub {
     pub clocks: RefCell<ClockTree>,

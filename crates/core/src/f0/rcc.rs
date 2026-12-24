@@ -30,6 +30,7 @@ pub const RESET_CLOCKS: Clocks =
 pub const CSR_OBLRSTF: u32 = 1 << 25;
 pub const CSR_PINRSTF: u32 = 1 << 26;
 pub const CSR_PORRSTF: u32 = 1 << 27;
+const CSR_V18PWRRSTF: u32 = 1 << 23;
 pub const CSR_SFTRSTF: u32 = 1 << 28;
 pub const CSR_IWDGRSTF: u32 = 1 << 29;
 pub const CSR_WWDGRSTF: u32 = 1 << 30;
@@ -112,7 +113,7 @@ impl Rcc {
             enr: ENR_RESET,
             bdcr: 3 << 3,
             // Power-on: PORRSTF and PINRSTF, V18PWRRSTF.
-            flags: CSR_PORRSTF | CSR_PINRSTF | 1 << 23,
+            flags: CSR_PORRSTF | CSR_PINRSTF | CSR_V18PWRRSTF,
         }
     }
 
@@ -376,7 +377,11 @@ impl Peripheral for Rcc {
     /// by every reset because the part drives NRST low (§7.1.1).
     fn system_reset(&mut self, sys: &System) {
         let n = Rcc::new(self.base, self.irq);
-        let flags = self.flags | sys.p.f4.reset_flags.take() | CSR_PINRSTF;
+        let mut new = sys.p.f4.reset_flags.take() | CSR_PINRSTF;
+        if new & CSR_PORRSTF != 0 {
+            new |= CSR_V18PWRRSTF;
+        }
+        let flags = crate::f4::flags_after(self.flags, new);
         let (bdcr, lse) = (self.bdcr, self.osc[LSE]);
         *self = Rcc { flags, bdcr, ..n };
         self.osc[LSE] = lse;

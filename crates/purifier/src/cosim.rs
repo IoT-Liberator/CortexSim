@@ -412,6 +412,22 @@ mod tests {
     }
 
     #[test]
+    fn a_power_cut_clears_the_flags_of_earlier_resets() {
+        for e in BOARDS {
+            let mut b = (e.open)(spinning(e.app_vectors)).unwrap();
+            let csr = if b.mcu().chip.family == Family::Stm32F4 { 0x4002_3874 } else { 0x4002_1024 };
+            let watchdog = |b: &dyn CosimBoard| {
+                let sys = &b.mcu().sys;
+                sys.p.probe_read(sys, csr, 4) >> 29 & 1
+            };
+            b.mcu_mut().system_reset(1 << 29, None);
+            assert_eq!(watchdog(&*b), 1, "{}: nobody cleared it", e.name);
+            b.power_cut();
+            assert_eq!(watchdog(&*b), 0, "{}", e.name);
+        }
+    }
+
+    #[test]
     fn a_filter_goes_in_and_out() {
         for e in BOARDS.iter().filter(|e| ["3h", "meb1", "mb5", "vb4", "za1"].contains(&e.name)) {
             let mut b = (e.open)(spinning(e.app_vectors)).unwrap();
