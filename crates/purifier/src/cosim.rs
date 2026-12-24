@@ -2,8 +2,8 @@
 //! runner's `cortexsim-cosim` works on [`CosimBoard`] only. A new board
 //! implements the trait and adds its line to [`BOARDS`].
 
-use crate::board::{AfterReset, Board, Options, SLOT_VTOR};
-use crate::devices::Ee24;
+use crate::board::{AfterReset, Board, Options, SLOT_VTOR, SYNTHETIC_TAG_UID};
+use crate::devices::{Ee24, Ntag, Password};
 use crate::elf::Elf;
 use crate::product::{Display, Product, ProductBoard, ProductOptions, MB4, MB4A, MB5, MB5A, MEB1, RMB1, VB4, ZA1};
 use cortexsim_core::chip::Family;
@@ -111,6 +111,30 @@ fn range(name: &str, v: i64, lo: i64, hi: i64) -> Result<i64, String> {
     }
 }
 
+/// Put a filter with a tag in, or take it out. The same one comes back with what is
+/// written on it.
+fn fit_filter(tag: &mut Option<Ntag>, taken_out: &mut Option<Ntag>, fitted: bool) {
+    if !fitted {
+        *taken_out = tag.take().or(taken_out.take());
+    } else if tag.is_none() {
+        *tag = Some(taken_out.take().unwrap_or_else(|| Ntag::new(SYNTHETIC_TAG_UID, Password::Any)));
+    }
+}
+
+/// Page of the tag with the weighted seconds of use, least significant byte first.
+const USE_PAGE: usize = 8;
+
+fn set_filter_use(tag: &mut Option<Ntag>, seconds: i64) -> Result<(), String> {
+    let seconds = range("filter_used_s", seconds, 0, u32::MAX.into())? as u32;
+    let tag = tag.as_mut().ok_or("filter_used_s needs a tag, see filter_tag")?;
+    tag.pages[USE_PAGE] = seconds.to_le_bytes();
+    Ok(())
+}
+
+fn filter_use(tag: &Option<Ntag>) -> Option<(&'static str, i64)> {
+    tag.as_ref().map(|t| ("filter_used_s", u32::from_le_bytes(t.pages[USE_PAGE]).into()))
+}
+
 impl CosimBoard for Board {
     fn mcu(&self) -> &Mcu {
         &self.mcu
@@ -146,7 +170,7 @@ impl CosimBoard for Board {
         Some(self.ee.clone())
     }
     fn inputs(&self) -> &'static [&'static str] {
-        &["door_open", "button", "touch", "fan_stalled", "pm1", "pm25", "pm10", "pm_period_ms", "temperature_deci_c", "humidity_permille"]
+        &["door_open", "button", "touch", "fan_stalled", "pm1", "pm25", "pm10", "pm_period_ms", "temperature_deci_c", "humidity_permille", "filter_tag", "filter_used_s"]
     }
     fn set_input(&mut self, name: &str, v: i64) -> Result<(), String> {
         let on = || range(name, v, 0, 1).map(|v| v == 1);
@@ -161,6 +185,8 @@ impl CosimBoard for Board {
             "pm_period_ms" => self.pms.borrow_mut().period_ms = range(name, v, 0, 3_600_000)? as u64,
             "temperature_deci_c" => self.sht.borrow_mut().temp_deci_c = range(name, v, -450, 1300)? as i32,
             "humidity_permille" => self.sht.borrow_mut().rh_permille = range(name, v, 0, 1000)? as u32,
+            "filter_tag" => fit_filter(&mut self.rfid.borrow_mut().tag, &mut self.filter_taken_out, on()?),
+            "filter_used_s" => set_filter_use(&mut self.rfid.borrow_mut().tag, v)?,
             _ => return Err(format!("no input {name:?}; this board has {}", self.inputs().join(", "))),
         }
         Ok(())
@@ -168,7 +194,7 @@ impl CosimBoard for Board {
     fn observe(&self) -> Vec<(&'static str, i64)> {
         let f = self.fan.borrow();
         let (o, b, p) = (self.oled.borrow(), self.buzzer.borrow(), self.pms.borrow());
-        vec![
+        let mut v = vec![
             ("fan_clock_hz", f.clock_hz() as i64),
             ("fan_rpm", f.rpm().round() as i64),
             ("fan_runs", f.run_episodes as i64),
@@ -182,7 +208,9 @@ impl CosimBoard for Board {
             ("led_pa7_permille", (self.leds[1].borrow().duty() * 1000.0).round() as i64),
             ("led_pb0_permille", (self.leds[2].borrow().duty() * 1000.0).round() as i64),
             ("pm_frames_sent", p.frames_sent as i64),
-        ]
+        ];
+        v.extend(filter_use(&self.rfid.borrow().tag));
+        v
     }
     fn describe(&self, addr: u32) -> String {
         Board::describe(self, addr)
@@ -248,10 +276,13 @@ impl CosimBoard for ProductBoard {
             };
         }
         macro_rules! with {
-            ($($own:literal),*) => { list!("temperature_deci_c", "humidity_permille", $($own),*) };
+            ($($own:literal),*) => { list!("temperature_deci_c", "humidity_permille", "filter_tag", "filter_used_s", $($own),*) };
         }
         if self.product.climate.is_none() {
             return list!("key_0", "key_1");
+        }
+        if self.rfid.is_none() {
+            return list!("temperature_deci_c", "humidity_permille", "key_0", "key_1");
         }
         match (self.touch.is_some(), self.lid.is_some()) {
             (true, _) => with!("touch_keys"),
@@ -300,6 +331,14 @@ impl CosimBoard for ProductBoard {
                     d.borrow_mut().rh_permille = h;
                 }
             }
+            "filter_tag" | "filter_used_s" => {
+                let tag = &mut self.rfid.as_ref().expect("a board with a reader").borrow_mut().tag;
+                if name == "filter_tag" {
+                    fit_filter(tag, &mut self.filter_taken_out, on()?);
+                } else {
+                    set_filter_use(tag, v)?;
+                }
+            }
             _ => unreachable!("{name} is in the list"),
         }
         Ok(())
@@ -317,6 +356,16 @@ impl CosimBoard for ProductBoard {
             ("pm_frames_sent", self.pms.borrow().frames_sent as i64),
         ];
         v.extend(LEDS.into_iter().zip(&self.indicators).map(|(n, l)| (n, (l.borrow().duty() * 1000.0).round() as i64)));
+        if let Some(reader) = &self.rfid {
+            v.extend(filter_use(&reader.borrow().tag));
+        }
+        // What charges the air, high is on.
+        let outputs: &[(&str, u8, u8)] = match self.product.id {
+            "mb5" | "vb4" => &[("ionizer", 2, 13)],
+            "meb1" => &[("plasma", 2, 11), ("uv", 1, 3)],
+            _ => &[],
+        };
+        v.extend(outputs.iter().map(|&(name, port, pin)| (name, self.mcu.sys.p.f4.level(port, pin) as i64)));
         v
     }
     fn describe(&self, addr: u32) -> String {
@@ -360,6 +409,31 @@ mod tests {
             assert_eq!(b.resets().iter().map(|r| r.1).collect::<Vec<_>>(), ["power", "NRST"]);
         }
         assert_eq!(links, [("3h", 1), ("meb1", 1), ("mb4", 1), ("mb4a", 1), ("mb5", 1), ("mb5a", 1), ("rmb1", 2), ("vb4", 4), ("za1", 2)]);
+    }
+
+    #[test]
+    fn a_filter_goes_in_and_out() {
+        for e in BOARDS.iter().filter(|e| ["3h", "meb1", "mb5", "vb4", "za1"].contains(&e.name)) {
+            let mut b = (e.open)(spinning(e.app_vectors)).unwrap();
+            let used = |b: &dyn CosimBoard| b.observe().iter().find(|v| v.0 == "filter_used_s").map(|v| v.1);
+            assert_eq!(used(&*b), None, "{}: no tag at first", e.name);
+            assert!(b.set_input("filter_used_s", 5).is_err());
+            b.set_input("filter_tag", 1).unwrap();
+            assert_eq!(used(&*b), Some(0));
+            b.set_input("filter_used_s", 0x0102_0304).unwrap();
+            // Out and in again: the same filter. In twice changes nothing.
+            for fitted in [0, 0, 1, 1] {
+                b.set_input("filter_tag", fitted).unwrap();
+                assert_eq!(used(&*b), (fitted == 1).then_some(0x0102_0304), "{}", e.name);
+            }
+            let outputs: Vec<_> = b.observe().iter().map(|v| v.0).filter(|n| ["ionizer", "plasma", "uv"].contains(n)).collect();
+            let expected: &[&str] = match e.name {
+                "mb5" | "vb4" => &["ionizer"],
+                "meb1" => &["plasma", "uv"],
+                _ => &[],
+            };
+            assert_eq!(outputs, expected, "{}", e.name);
+        }
     }
 
     #[test]
