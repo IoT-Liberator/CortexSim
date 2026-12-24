@@ -30,7 +30,7 @@ pub use clrc663::{Clrc663, Ntag, Password};
 pub use ee24::Ee24;
 pub use led_digits::LedDigits;
 pub use pms::Pms;
-pub use pwm_out::PwmOut;
+pub use pwm_out::{Chime, PwmOut};
 pub use sgp30::Sgp30;
 pub use sht3x::Sht3x;
 pub use sht4x::Sht4x;

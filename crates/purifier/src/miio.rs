@@ -24,9 +24,11 @@ pub struct MiioHost {
     pub lines: Vec<(u64, String)>,
     pub queue: VecDeque<String>,
     pub network: String,
-    /// What `country_code` is answered with, after the same word (None: no
-    /// answer).
+    /// What `country_code` is answered with (None: no answer), after the
+    /// same word unless [`MiioHost::bare_country`].
     pub country: Option<String>,
+    /// The controller takes the code alone.
+    pub bare_country: bool,
     /// What `mac` is answered with (None: no answer).
     pub mac: Option<String>,
     pub polls: u64,
@@ -84,6 +86,7 @@ impl MiioHost {
             queue: VecDeque::new(),
             network: "offline".into(),
             country: None,
+            bare_country: false,
             mac: None,
             polls: 0,
             silent: false,
@@ -149,7 +152,7 @@ impl MiioHost {
             // The Elite's controller starts with this one.
             "echo off" => Some("ok".into()),
             "mac" => self.mac.clone(),
-            "country_code" => self.country.as_ref().map(|c| format!("country_code {c}")),
+            "country_code" => self.country.as_ref().map(|c| if self.bare_country { c.clone() } else { format!("country_code {c}") }),
             "net" => Some(self.network.clone()),
             "time posix" => Some("0".into()),
             "get_down" => {
@@ -231,5 +234,7 @@ mod tests {
         assert_eq!(h.pump(10, b"mac\rcountry_code\r"), b"");
         (h.mac, h.country) = (Some("020000000001".into()), Some("de".into()));
         assert_eq!(h.pump(11, b"mac\rcountry_code\r"), b"020000000001\rcountry_code de\r");
+        h.bare_country = true;
+        assert_eq!(h.pump(12, b"country_code\r"), b"de\r");
     }
 }

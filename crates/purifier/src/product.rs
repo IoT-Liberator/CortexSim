@@ -14,7 +14,7 @@ use crate::devices::fan::{Fan, FanParams};
 use crate::devices::led_digits::Wires;
 use crate::devices::switch::Switch;
 use crate::devices::{
-    clrc663, touch_keys, Clrc663, Device, Ee24, Io, LedDigits, Ntag, Password, Pms, PwmOut, Sgp30, Sht3x, Sht4x, Ssd1320, Ssd1327, TouchKeys, UartFeed,
+    clrc663, touch_keys, Chime, Clrc663, Device, Ee24, Io, LedDigits, Ntag, Password, Pms, PwmOut, Sgp30, Sht3x, Sht4x, Ssd1320, Ssd1327, TouchKeys, UartFeed,
 };
 use crate::elf::{Elf, Segment};
 use crate::miio::MiioHost;
@@ -117,6 +117,11 @@ pub struct Product {
     /// effect on the sensor is not known (`NONE`: no such line).
     pub particle_control: Pin,
     pub buzzer: Pin,
+    /// Line whose pulse starts a note of the buzzer (`NONE`: the tone alone
+    /// sounds). Low on the simulator firmware, which has no sound.
+    pub strike: Pin,
+    /// The controller takes the country code without the word ahead of it.
+    pub bare_country: bool,
     pub indicators: &'static [Pin],
     /// Text at 0x20 that marks the EEPROM as this family's.
     pub eeprom_marker: Option<&'static [u8]>,
@@ -153,6 +158,8 @@ pub static MEB1: Product = Product {
     keys: &[],
     particle_control: (A, 0),
     buzzer: (A, 7),
+    strike: (A, 1),
+    bare_country: false,
     // Air quality, then the backlight pair.
     indicators: &[(A, 9), (C, 7), (C, 8), (A, 15), (B, 10)],
     eeprom_marker: None,
@@ -185,6 +192,8 @@ pub static MB5: Product = Product {
     keys: &[((B, 10), false), ((B, 11), false), ((C, 12), false)],
     particle_control: (A, 15),
     buzzer: (C, 8),
+    strike: NONE,
+    bare_country: false,
     indicators: &[(A, 6), (A, 7), (B, 0)],
     eeprom_marker: FAMILY_4,
     held: &[],
@@ -218,6 +227,8 @@ pub static MB5A: Product = Product {
     keys: &[((B, 10), false), ((C, 9), false), ((C, 12), false)],
     particle_control: (A, 15),
     buzzer: (C, 8),
+    strike: NONE,
+    bare_country: false,
     indicators: &[(A, 6), (A, 7), (B, 0)],
     eeprom_marker: FAMILY_4,
     held: &[],
@@ -249,6 +260,8 @@ pub static VB4: Product = Product {
     keys: &[((B, 7), false), ((B, 6), false), ((B, 0), false)],
     particle_control: (A, 1),
     buzzer: (C, 9),
+    strike: NONE,
+    bare_country: false,
     indicators: &[(A, 9), (A, 10), (A, 11)],
     eeprom_marker: FAMILY_4,
     held: &[],
@@ -280,6 +293,8 @@ pub static ZA1: Product = Product {
     keys: &[((C, 7), true), ((C, 15), false)],
     particle_control: (A, 15),
     buzzer: (C, 8),
+    strike: NONE,
+    bare_country: false,
     indicators: &[(A, 6), (A, 7), (B, 0), (B, 1)],
     eeprom_marker: None,
     held: &[],
@@ -313,6 +328,8 @@ pub static MB4: Product = Product {
     keys: &[((B, 14), false), ((B, 13), false)],
     particle_control: (A, 8),
     buzzer: (A, 7),
+    strike: NONE,
+    bare_country: false,
     indicators: &[],
     eeprom_marker: None,
     held: &[],
@@ -345,6 +362,8 @@ pub static MB4A: Product = Product {
     keys: &[((B, 13), false), ((B, 14), false)],
     particle_control: (A, 8),
     buzzer: (A, 7),
+    strike: NONE,
+    bare_country: true,
     indicators: &[],
     eeprom_marker: None,
     held: &[],
@@ -377,6 +396,8 @@ pub static RMB1: Product = Product {
     keys: &[((B, 14), false), ((B, 15), false)],
     particle_control: NONE,
     buzzer: (B, 1),
+    strike: NONE,
+    bare_country: false,
     indicators: &[],
     eeprom_marker: None,
     // Low at power-on starts the factory test.
@@ -517,6 +538,8 @@ pub struct ProductBoard {
     pub lid: Option<Rc<RefCell<Switch>>>,
     pub keys: Vec<Rc<RefCell<Switch>>>,
     pub buzzer: Rc<RefCell<PwmOut>>,
+    /// The buzzer's notes, on the boards that strike them.
+    pub chime: Option<Rc<RefCell<Chime>>>,
     pub indicators: Vec<Rc<RefCell<PwmOut>>>,
     /// Every pin/time-driven device, in the order they are served.
     pub devices: Vec<Rc<RefCell<dyn Device>>>,
@@ -691,6 +714,7 @@ impl ProductBoard {
         let gestures = p.gestures.map(|u| Rc::new(RefCell::new(UartFeed::new(u, p.uart_base(u), 9600))));
         let output = |pin: Pin| Rc::new(RefCell::new(PwmOut::new(pin.0, pin.1)));
         let buzzer = output(p.buzzer);
+        let chime = (p.strike != NONE).then(|| Rc::new(RefCell::new(Chime::new(p.buzzer, p.strike))));
         let indicators: Vec<_> = p.indicators.iter().map(|&i| output(i)).collect();
 
         let mut devices: Vec<Rc<RefCell<dyn Device>>> = vec![fan.clone(), guard.clone()];
@@ -704,14 +728,17 @@ impl ProductBoard {
         devices.extend(touch.iter().map(|d| d.clone() as _));
         devices.extend(gestures.iter().map(|d| d.clone() as _));
         devices.push(buzzer.clone());
+        devices.extend(chime.iter().map(|d| d.clone() as _));
         devices.extend(indicators.iter().map(|d| d.clone() as _));
 
         mcu.start_at_vector_table(start);
+        let mut host = MiioHost::new();
+        host.bare_country = p.bare_country;
         Ok(ProductBoard {
             product: p,
             mcu,
             elf,
-            host: MiioHost::new(),
+            host,
             sht3x,
             sht4x,
             gas,
@@ -726,6 +753,7 @@ impl ProductBoard {
             lid,
             keys,
             buzzer,
+            chime,
             indicators,
             devices,
             start,
@@ -862,7 +890,7 @@ mod tests {
     fn no_pin_has_two_uses() {
         for p in PRODUCTS {
             let mut pins = p.panel.pins();
-            pins.extend([p.reader_reset, p.fan_clock, p.fan_fg, p.fan_brake, p.particle_control, p.buzzer].iter().filter(|&&x| x != NONE));
+            pins.extend([p.reader_reset, p.fan_clock, p.fan_fg, p.fan_brake, p.particle_control, p.buzzer, p.strike].iter().filter(|&&x| x != NONE));
             pins.extend(p.held.iter().map(|h| h.0));
             pins.extend([&p.guard].into_iter().chain(&p.lid).chain(&p.touch).chain(p.indicators));
             pins.extend(p.keys.iter().map(|k| k.0));

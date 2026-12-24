@@ -15,12 +15,17 @@
 //! | ISO/IEC 14443-3 A states, cascade levels, BCC, CRC_A | ISO/IEC 14443-3 |
 //! | NTAG READ / WRITE / PWD_AUTH, AUTH0, PROT, PWD/PACK read as 0, NAK codes | NTAG213 datasheet only |
 //! | Air times: 128/fc per bit, 9 bits per byte, FDT 1172/fc; WRITE 4.1 ms | ISO/IEC 14443-2/3, NTAG213 datasheet; not measured |
-//! | Timers T0-T3: control 0x0F + 5n (StopRx, start after Tx, AutoRestart, clock 13.56 MHz, 211.875 kHz or another timer), reload, start and stop by TControl 0x0E, underflow flag n in IRQ1 | datasheet only |
+//! | Timers T0-T3: control 0x0F + 5n (StopRx: stops after the first 4 bits received; start after Tx, AutoRestart, clock 13.56 MHz, 211.875 kHz or another timer), reload, start and stop by TControl 0x0E, underflow flag n in IRQ1 | datasheet only |
+//! | CRC units: TxCrcPreset 0x2C, RxCrcCon 0x2D (enable, invert, type, preset, RxForceCRCWrite), 0x18 after a reset; IntegErr (0x01) and ErrIRQ for a wrong CRC | datasheet only |
+//! | An answer of 4 bits has no CRC to check, whatever RxCrcCon says; RxIRQ comes with a wrong CRC too | INFERRED |
 //! | IRQ1 bit 6 (GlobalIRQ) reads as the OR of the enabled flags | INFERRED |
 //! | LoadProtocol and SoftReset durations | placeholders (`load_us`, 0) |
 //!
-//! Not modelled: the reader's own CRC units (the firmware turns them off
-//! and computes CRC_A itself), the timers' counter values and other start
+//! The 3H firmware leaves the CRC units off and computes CRC_A itself.
+//! They know the 16-bit CRC with its fixed presets; a frame under any
+//! other setting is kept in [`Clrc663::unmodelled`] and goes without CRC.
+//!
+//! Not modelled: the timers' counter values and other start
 //! conditions, collisions, AUTHLIM, the
 //! originality signature, a combined write-read (the bench saw wrong
 //! values; the firmware never does it).
@@ -49,19 +54,73 @@ const IRQ0_TX: u8 = 0x08;
 const IRQ0_RX: u8 = 0x04;
 const IRQ0_ERR: u8 = 0x02;
 const MIN_FRAME_ERR: u8 = 0x10;
+const INTEG_ERR: u8 = 0x01;
+
+const TX_CRC: u8 = 0x2C;
+const RX_CRC: u8 = 0x2D;
+/// Both CRC registers after a reset: off, 16 bits, preset 6363.
+const CRC_RESET: u8 = 0x18;
+const RX_FORCE_CRC_WRITE: u8 = 0x80;
 
 /// Cycle of the 13.56 MHz carrier (ps, times 339 to stay whole).
 const CARRIER_PS_339: u64 = 25_000_000;
 
 /// ISO/IEC 14443-3 CRC_A, low byte first.
 pub fn crc_a(data: &[u8]) -> [u8; 2] {
-    let mut crc: u16 = 0x6363;
+    crc16(0x6363, data).to_le_bytes()
+}
+
+/// The 16-bit CRC of ISO/IEC 14443 from a preset, sent low byte first.
+fn crc16(preset: u16, data: &[u8]) -> u16 {
+    let mut crc = preset;
     for &b in data {
         let mut ch = b ^ (crc as u8);
         ch ^= ch << 4;
         crc = (crc >> 8) ^ (u16::from(ch) << 8) ^ (u16::from(ch) << 3) ^ (u16::from(ch) >> 4);
     }
-    crc.to_le_bytes()
+    crc
+}
+
+/// What a CRC register asks for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CrcUnit {
+    Off,
+    Crc16 { preset: u16, invert: bool },
+    Unmodelled,
+}
+
+impl CrcUnit {
+    fn new(reg: u8) -> Self {
+        if reg & 1 == 0 {
+            return CrcUnit::Off;
+        }
+        let preset = match (reg >> 2 & 3, reg >> 4 & 7) {
+            (2, 0) => 0x0000,
+            (2, 1) => 0x6363,
+            (2, 2) => 0xA671,
+            (2, 3) => 0xFFFE,
+            (2, 7) => 0xFFFF,
+            _ => return CrcUnit::Unmodelled,
+        };
+        CrcUnit::Crc16 { preset, invert: reg & 2 != 0 }
+    }
+    /// The CRC bytes of `data`; none without a (modelled) CRC.
+    fn of(self, data: &[u8]) -> Option<[u8; 2]> {
+        let CrcUnit::Crc16 { preset, invert } = self else { return None };
+        let crc = crc16(preset, data);
+        Some(if invert { !crc } else { crc }.to_le_bytes())
+    }
+}
+
+/// The end of a command: when, its IRQ0 bits, its error and what it leaves
+/// in the FIFO.
+struct Due {
+    at: u64,
+    /// The first 4 bits of an answer are in: StopRx.
+    heard: Option<u64>,
+    irq: u8,
+    error: u8,
+    fifo: Vec<u8>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -281,8 +340,7 @@ pub struct Clrc663 {
     pointer: u8,
     pointer_set: bool,
     fifo: VecDeque<u8>,
-    /// Command result due at a time: (ps, IRQ0 bits, error, FIFO bytes).
-    due: Option<(u64, u8, u8, Vec<u8>)>,
+    due: Option<Due>,
     /// When each running timer was last loaded (ps).
     timers: [Option<u64>; 4],
     was_in_reset: bool,
@@ -291,6 +349,8 @@ pub struct Clrc663 {
     pub transceives: u64,
     pub resets: u64,
     pub field_on_count: u64,
+    /// CRC settings (register, value) of frames that this model lacks.
+    pub unmodelled: Vec<(u8, u8)>,
     /// Register accesses (ps, write, register, value) when set to Some.
     pub reg_log: Option<Vec<(u64, bool, u8, u8)>>,
 }
@@ -312,6 +372,7 @@ impl Clrc663 {
             transceives: 0,
             resets: 0,
             field_on_count: 0,
+            unmodelled: Vec::new(),
             reg_log: None,
         };
         c.reset_regs();
@@ -320,6 +381,8 @@ impl Clrc663 {
     fn reset_regs(&mut self) {
         self.regs = [0; 0x80];
         self.regs[0x7F] = VERSION;
+        self.regs[TX_CRC as usize] = CRC_RESET;
+        self.regs[RX_CRC as usize] = CRC_RESET;
         self.fifo.clear();
         self.due = None;
         self.timers = [None; 4];
@@ -363,26 +426,30 @@ impl Clrc663 {
         sys.p.f4.ps(F4Hub::now(sys))
     }
     fn settle(&mut self, now: u64) {
-        if let Some((t, irq, ..)) = self.due {
-            if now >= t && irq & (IRQ0_RX | IRQ0_ERR) != 0 {
-                // StopRx: those still running at the answer stop there.
-                self.run_timers(t);
-                for n in 0..4 {
-                    if self.timer_control(n) & 0x80 != 0 {
-                        self.timers[n] = None;
-                    }
+        if let Some(t) = self.due.as_mut().and_then(|d| d.heard.take_if(|t| now >= *t)) {
+            // Those that ran out before keep their flag.
+            self.run_timers(t);
+            for n in 0..4 {
+                if self.timer_control(n) & 0x80 != 0 {
+                    self.timers[n] = None;
                 }
             }
         }
         self.run_timers(now);
-        if let Some((t, irq, err, bytes)) = &self.due {
-            if now >= *t {
-                self.regs[0x06] |= *irq;
-                self.regs[0x0A] = *err;
-                self.fifo.extend(bytes.iter().copied());
-                self.due = None;
-            }
+        if let Some(d) = self.due.take_if(|d| now >= d.at) {
+            self.regs[0x06] |= d.irq;
+            self.regs[0x0A] = d.error;
+            self.fifo.extend(d.fifo);
         }
+    }
+    /// The CRC unit set up in register `r` for the frame at hand.
+    fn crc_unit(&mut self, r: u8) -> CrcUnit {
+        let v = self.regs[r as usize];
+        let unit = CrcUnit::new(v);
+        if unit == CrcUnit::Unmodelled {
+            self.unmodelled.push((r, v));
+        }
+        unit
     }
     fn command(&mut self, now: u64, cmd: u8) {
         self.regs[0x0A] = 0;
@@ -403,11 +470,14 @@ impl Clrc663 {
                 // LoadProtocol: two FIFO bytes (receive, transmit protocol).
                 self.fifo.pop_front();
                 self.fifo.pop_front();
-                self.due = Some((now + self.load_us * PS_PER_US, IRQ0_IDLE, 0, vec![]));
+                self.due = Some(Due { at: now + self.load_us * PS_PER_US, heard: None, irq: IRQ0_IDLE, error: 0, fifo: vec![] });
             }
             0x07 => {
                 self.transceives += 1;
-                let tx: Vec<u8> = self.fifo.drain(..).collect();
+                let mut tx: Vec<u8> = self.fifo.drain(..).collect();
+                if let Some(c) = self.crc_unit(TX_CRC).of(&tx) {
+                    tx.extend(c);
+                }
                 let bits = self.regs[0x2E] & 7;
                 let tx_bits = if tx.is_empty() { 0 } else { (tx.len() as u64 - 1) * 9 + if bits == 0 { 9 } else { bits as u64 } };
                 let sent = now + tx_bits * BIT_PS;
@@ -423,13 +493,26 @@ impl Clrc663 {
                 };
                 let write = tx.first() == Some(&0xA2);
                 match answer {
-                    Some(Answer::Bytes(b)) => {
-                        let t = sent + FDT_PS + b.len() as u64 * 9 * BIT_PS;
-                        self.due = Some((t, IRQ0_TX | IRQ0_RX | IRQ0_IDLE, 0, b));
+                    Some(Answer::Bytes(mut b)) => {
+                        let begin = sent + FDT_PS;
+                        let at = begin + b.len() as u64 * 9 * BIT_PS;
+                        let (mut irq, mut error) = (IRQ0_TX | IRQ0_RX | IRQ0_IDLE, 0);
+                        let unit = self.crc_unit(RX_CRC);
+                        let data = b.len().saturating_sub(2);
+                        if let Some(c) = unit.of(&b[..data]) {
+                            if b[data..] != c {
+                                irq |= IRQ0_ERR;
+                                error = INTEG_ERR;
+                            }
+                            if self.regs[RX_CRC as usize] & RX_FORCE_CRC_WRITE == 0 {
+                                b.truncate(data);
+                            }
+                        }
+                        self.due = Some(Due { at, heard: Some(begin + 4 * BIT_PS), irq, error, fifo: b });
                     }
                     Some(Answer::Nibble(n)) => {
-                        let t = sent + FDT_PS + if write { WRITE_PS } else { 0 } + 4 * BIT_PS;
-                        self.due = Some((t, IRQ0_TX | IRQ0_ERR | IRQ0_IDLE, MIN_FRAME_ERR, vec![n & 0x0F]));
+                        let at = sent + FDT_PS + if write { WRITE_PS } else { 0 } + 4 * BIT_PS;
+                        self.due = Some(Due { at, heard: Some(at), irq: IRQ0_TX | IRQ0_ERR | IRQ0_IDLE, error: MIN_FRAME_ERR, fifo: vec![n & 0x0F] });
                     }
                     // No answer: the receiver waits; only a timer ends it.
                     None => self.regs[0x06] |= IRQ0_TX,
@@ -661,6 +744,131 @@ mod tests {
         assert_eq!(r.read_reg(t + 100 * PS_PER_US, 0x0E), 0x60);
         assert_eq!(r.read_reg(t + 900 * PS_PER_US, 0x0E), 0);
         assert_eq!(r.read_reg(t + 900 * PS_PER_US, 0x07) & 2, 0);
+    }
+
+    /// A reader with a tag, the field on and timer 1 as the end of the
+    /// wait: started by the end of a frame, stopped by an answer.
+    fn ready(ticks: u16) -> Clrc663 {
+        let mut r = Clrc663::new((1, 8));
+        r.was_in_reset = false;
+        r.tag = Some(Ntag::new(UID, Password::Any));
+        let [hi, lo] = (ticks - 1).to_be_bytes();
+        for (reg, v) in [(0x14, 0x90), (0x15, hi), (0x16, lo), (0x28, 0x08)] {
+            r.write_reg(0, reg, v);
+        }
+        r
+    }
+    fn send(r: &mut Clrc663, t: u64, bytes: &[u8], bits: u8) {
+        for (reg, v) in [(0x06, 0x7F), (0x07, 0x7F), (0x02, 0x10), (0x2E, 0x08 | bits)] {
+            r.write_reg(t, reg, v);
+        }
+        for &b in bytes {
+            r.write_reg(t, 0x05, b);
+        }
+        r.write_reg(t, 0x00, 0x07);
+    }
+    fn fifo(r: &mut Clrc663, t: u64) -> Vec<u8> {
+        (0..r.read_reg(t, 0x04)).map(|_| r.read_reg(t, 0x05)).collect()
+    }
+    fn carrier(ps: u64) -> u16 {
+        (ps * 339 / CARRIER_PS_339) as u16
+    }
+
+    #[test]
+    fn stop_rx_acts_on_the_first_bits_of_an_answer() {
+        // Longer than the way to the first 4 bits, shorter than ATQA.
+        let wait = FDT_PS + 8 * BIT_PS;
+        let mut r = ready(carrier(wait));
+        send(&mut r, 0, &[0x26], 7);
+        let end = 7 * BIT_PS + FDT_PS + 18 * BIT_PS;
+        assert_eq!(r.read_reg(end, 0x07) & 2, 0, "ran out during the answer");
+        assert_eq!(r.read_reg(end, 0x0E) & 0x20, 0, "still running");
+        assert_eq!(fifo(&mut r, end), [0x44, 0x00]);
+    }
+
+    #[test]
+    fn a_timer_out_before_the_fourth_bit_raises_its_flag() {
+        let mut r = ready(carrier(FDT_PS + 3 * BIT_PS));
+        send(&mut r, 0, &[0x26], 7);
+        let end = 7 * BIT_PS + FDT_PS + 18 * BIT_PS;
+        assert_eq!(r.read_reg(end, 0x07) & 2, 2);
+        assert_eq!(fifo(&mut r, end), [0x44, 0x00]);
+    }
+
+    #[test]
+    fn a_four_bit_answer_stops_the_timer_at_its_end() {
+        let nak_at = |t: u64| t + 4 * 9 * BIT_PS + FDT_PS + 4 * BIT_PS;
+        for (extra, flag) in [(5, 0), (3, 2)] {
+            let mut r = ready(carrier(FDT_PS + extra * BIT_PS));
+            select(r.tag.as_mut().unwrap());
+            // READ with a wrong CRC: NAK.
+            send(&mut r, 0, &[0x30, 4, 0, 0], 0);
+            assert_eq!(r.read_reg(nak_at(0), 0x07) & 2, flag, "{extra} bits");
+            assert_eq!(r.read_reg(nak_at(0), 0x0A), MIN_FRAME_ERR);
+            assert_eq!(fifo(&mut r, nak_at(0)), [1]);
+        }
+    }
+
+    #[test]
+    fn the_crc_registers_start_off_with_the_preset_of_type_a() {
+        let mut r = ready(1);
+        assert_eq!((r.read_reg(0, TX_CRC), r.read_reg(0, RX_CRC)), (0x18, 0x18));
+        assert_eq!(CrcUnit::new(0x18), CrcUnit::Off);
+        assert_eq!(CrcUnit::new(0x19), CrcUnit::Crc16 { preset: 0x6363, invert: false });
+    }
+
+    #[test]
+    fn the_reader_adds_and_checks_the_crc_itself() {
+        const LATER: u64 = 10_000 * PS_PER_US;
+        for (rx, crc_too) in [(0x19, false), (0x99, true)] {
+            let mut r = ready(1);
+            select(r.tag.as_mut().unwrap());
+            r.write_reg(0, TX_CRC, 0x19);
+            r.write_reg(0, RX_CRC, rx);
+            send(&mut r, 0, &[0x30, 0], 0);
+            let irq = r.read_reg(LATER, 0x06);
+            assert_eq!((irq & IRQ0_ERR, r.read_reg(LATER, 0x0A)), (0, 0));
+            let got = fifo(&mut r, LATER);
+            assert_eq!(got.len(), if crc_too { 18 } else { 16 });
+            assert_eq!(got[..3], UID[..3]);
+        }
+    }
+
+    #[test]
+    fn a_wrong_crc_is_an_integrity_error() {
+        const LATER: u64 = 10_000 * PS_PER_US;
+        let mut r = ready(1);
+        // ATQA has no CRC: to a checking receiver it is wrong.
+        r.write_reg(0, RX_CRC, 0x19);
+        send(&mut r, 0, &[0x26], 7);
+        assert_ne!(r.read_reg(LATER, 0x06) & IRQ0_ERR, 0);
+        assert_eq!(r.read_reg(LATER, 0x0A), INTEG_ERR);
+        // Another preset does not match the tag's either.
+        let mut r = ready(1);
+        select(r.tag.as_mut().unwrap());
+        r.write_reg(0, TX_CRC, 0x19);
+        r.write_reg(0, RX_CRC, 0x79);
+        send(&mut r, 0, &[0x30, 0], 0);
+        assert_eq!(r.read_reg(LATER, 0x0A), INTEG_ERR);
+        assert!(r.unmodelled.is_empty());
+    }
+
+    #[test]
+    fn the_crc_presets_and_the_inversion() {
+        // ISO/IEC 14443-3 CRC_B: preset FFFF, inverted; 00 00 00 -> CC C6.
+        assert_eq!(CrcUnit::new(0x7B).of(&[0, 0, 0]), Some([0xCC, 0xC6]));
+        assert_eq!(CrcUnit::new(0x19).of(&[0x12, 0x34]), Some([0x26, 0xCF]));
+        for (reg, preset) in [(0x09, 0), (0x29, 0xA671), (0x39, 0xFFFE)] {
+            assert_eq!(CrcUnit::new(reg), CrcUnit::Crc16 { preset, invert: false });
+        }
+    }
+
+    #[test]
+    fn other_crcs_are_reported() {
+        let mut r = ready(1);
+        r.write_reg(0, TX_CRC, 0x15);
+        send(&mut r, 0, &[0x26], 7);
+        assert_eq!(r.unmodelled, [(TX_CRC, 0x15)]);
     }
 
     #[test]

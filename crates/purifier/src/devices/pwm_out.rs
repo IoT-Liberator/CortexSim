@@ -14,6 +14,46 @@ pub struct PwmOut {
     pub history: Vec<(u64, Wave)>,
 }
 
+/// The Elite's chime: a pulse on a second line starts each note, and the
+/// tone line then keeps toggling at the note's frequency for good. So a note
+/// sounds at the end of the pulse and dies away by itself; how long it is
+/// heard is not known. INFERRED from what the firmware drives.
+pub struct Chime {
+    pub strike: (u8, u8),
+    tone: PwmOut,
+    /// When each note was struck (ps), and its frequency (Hz).
+    pub notes: Vec<(u64, f64)>,
+    struck: bool,
+}
+
+impl Chime {
+    pub fn new(tone: (u8, u8), strike: (u8, u8)) -> Self {
+        Chime { strike, tone: PwmOut::new(tone.0, tone.1), notes: Vec::new(), struck: false }
+    }
+    fn pulse(&mut self, t: u64, level: bool) {
+        if self.struck && !level {
+            self.notes.push((t, self.tone.freq_hz()));
+        }
+        self.struck = level;
+    }
+}
+
+impl Device for Chime {
+    fn pin(&mut self, io: &Io, e: &PinEvent) {
+        self.tone.pin(io, e);
+        if (e.port, e.pin) == self.strike {
+            self.pulse(io.ps(e.cycle), e.level);
+        }
+    }
+    fn wave(&mut self, io: &Io, e: &WaveEvent) {
+        self.tone.wave(io, e);
+        // A note whose tone starts right after its pulse.
+        if let Some(n) = self.notes.last_mut().filter(|n| io.ps(e.cycle) <= n.0 + 1_000_000_000) {
+            n.1 = self.tone.freq_hz();
+        }
+    }
+}
+
 fn toggling(w: &Wave) -> bool {
     matches!(*w, Wave::Periodic { period_ps, high_ps, .. } if high_ps > 0 && high_ps < period_ps)
 }
@@ -63,5 +103,24 @@ impl Device for PwmOut {
         if (e.port, e.pin) == (self.port, self.pin) {
             self.set(io.ps(e.cycle), e.wave);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_note_needs_the_pulse_on_the_second_line() {
+        let mut c = Chime::new((0, 7), (0, 1));
+        let tone = |period_ps| Wave::Periodic { rise_ps: 0, period_ps, high_ps: period_ps / 2 };
+        c.tone.set(5, tone(500_000_000));
+        assert!(c.notes.is_empty(), "the tone alone is silent");
+        c.pulse(10, true);
+        assert!(c.notes.is_empty());
+        c.pulse(20, false);
+        assert_eq!(c.notes, [(20, 2000.0)]);
+        c.pulse(30, false);
+        assert_eq!(c.notes.len(), 1);
     }
 }
