@@ -47,7 +47,7 @@ fn boots_through_its_loader_and_announces_itself_on_the_link() {
 fn powers_on_from_the_link_and_reads_the_particle_sensor_through_dma() {
     let Some(mut s) = prepare_flash(VAR) else { return };
     // A set during the display start-up is acknowledged and then lost
-    // (see docs/RENODE_COMPARISON.md); wait until the start-up is over.
+    // (docs/SCENARIO_TIMING.md); wait until the start-up is over.
     s.run_ms(12_000);
     assert_eq!(s.host_get(2, 2), "false", "starts off");
     assert_eq!(s.host_set(2, 2, "true"), 0);

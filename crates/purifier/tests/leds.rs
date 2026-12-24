@@ -1,4 +1,4 @@
-//! The three air-quality LEDs (no Renode suite; aqi_led.rs): the PM2.5
+//! The three air-quality LEDs (aqi_led.rs): the PM2.5
 //! band lights LED 0 (PA6, TIM13), 1 (PA7, TIM14) or 2 (PB0, TIM3 CH3) at
 //! 10 % duty bright, 3 % dim, none with the display off. Read from the pin
 //! waveforms. In Auto the curve is active and the LED follows its bands

@@ -1,10 +1,9 @@
-//! sim/renode/tests/nv.robot: the settings EEPROM (24C64 on I2C1) read
+//! The settings EEPROM (24C64 on I2C1) read
 //! twice at start-up, never written, faults on 91:3 bit 5.
 //!
-//! Same steps and checks; the waits differ where the read-out takes bus
-//! time here (about 0.9 s per 8 KiB pass at 100 kHz) and none in Renode.
-//! Each such wait is marked and the measured time printed; see
-//! docs/RENODE_COMPARISON.md.
+//! The read-out takes about 0.9 s per 8 KiB pass at 100 kHz. Each wait that
+//! spans it is marked and the measured time printed; see
+//! docs/SCENARIO_TIMING.md.
 
 mod common;
 use common::*;
@@ -70,7 +69,7 @@ fn a_read_glitch_is_caught_by_the_second_pass() {
     s.b.ee.borrow_mut().glitch_on_read = 100;
     let d = digest(&s);
     s.establish();
-    // Renode: Host Run 3000. Here the third pass ends at ~3.8 s.
+    // The third pass ends at ~3.8 s.
     let t = wait_log(&mut s, &format!("nv: recognised digest={d}"), 6000).expect("verify: digest of the loaded image differs");
     eprintln!("recognised after the glitch at {t} ms");
     assert!(s.b.ee.borrow().reads >= 1124, "verify: too few read transfers after glitch");
@@ -92,7 +91,7 @@ fn an_eeprom_that_never_reads_the_same_twice_is_a_storage_fault_and_the_bus_stay
     let first_th = s.log().iter().find(|l| l.contains("th: first reading")).cloned().expect("no first T/RH reading");
     let secs: f64 = first_th.split_whitespace().next().unwrap().parse().unwrap();
     eprintln!("first T/RH reading at {secs} s");
-    // Renode: before 1.3 s. Here the first reading comes in the pause
+    // The first reading comes in the pause
     // after the second read-out (~2.7 s): the start command goes out in
     // the first pause, the fetch a period later finds the bus taken.
     assert!(secs < 3.0, "bus: T/RH polling waited for the read-out ({secs} s)");
@@ -109,7 +108,7 @@ fn a_stored_off_never_runs_the_motor_even_with_a_slow_read_out() {
         }
         e.glitch_on_read = 100;
     }
-    // Renode: 300 x 10 ms. Here the restore comes at ~3.8 s, so the
+    // The restore comes at ~3.8 s, so the
     // motor is watched until then and 1 s beyond.
     let mut restored_at = None;
     for _ in 0..600 {
@@ -147,7 +146,7 @@ fn a_failed_read_out_runs_the_motor_only_after_it_has_ended() {
     assert_eq!(s.b.ee.borrow().reads, reads, "nv: the motor ran while the EEPROM was still being read");
 }
 
-/// Not in nv.robot (Renode has no reader): with a filter tag fitted the
+/// With a filter tag fitted the
 /// firmware records the tag's UID in the EEPROM at start (two words of its
 /// own at 0x0400, DRIVER_RFID.md), so "never written" holds only without
 /// a tag.

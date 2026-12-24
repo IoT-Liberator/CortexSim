@@ -1,8 +1,7 @@
-//! The Elite, 4, 4 Pro and Smartmi: `sim/renode/tests/products.robot` of
-//! the firmware repository, step for step, once from the application ELF
-//! and once from the program inside the packed transfer file, plus what
-//! Renode's models cannot show (tach feedback, a sensor on its own
-//! schedule, a reader that is missing or has a tag).
+//! The Elite, 4, 4 Pro and Smartmi: the product scenarios, once from the
+//! application ELF and once from the program inside the packed transfer
+//! file, plus tach feedback, a sensor on its own schedule, and a reader
+//! that is missing or has a tag.
 //!
 //! Images, nothing is vendored: `PEMU_MEB1_ELF` and `PEMU_MEB1_TRANSFER`
 //! (`cargo xtask build` and `cargo xtask pack` with `--board meb1`), the

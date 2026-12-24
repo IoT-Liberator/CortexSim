@@ -1,6 +1,5 @@
 //! Flash fault injection: a reset that lands while the update hand-over
-//! erases the flag sector. Not in the Renode suites (Renode erases at
-//! once). What the interrupted sector holds is `Mcu::torn_erase`.
+//! erases the flag sector. What the interrupted sector holds is `Mcu::torn_erase`.
 
 mod common;
 use common::*;

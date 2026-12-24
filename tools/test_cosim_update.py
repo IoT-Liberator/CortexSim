@@ -1,5 +1,5 @@
-"""The 3H's whole MCU update driven through cortexsim_cosim.py, as sim/renode/tests/E2eUpdate.py of the
-firmware repository drives it in Renode, and as crates/purifier/tests/e2e_update.rs does without the protocol.
+"""The 3H's whole MCU update driven through cortexsim_cosim.py, as
+crates/purifier/tests/e2e_update.rs does without the protocol.
 
 The MCU boots from its own flash (the stand-in loader, the mode flag, a slot image). The ESP32's side is the
 `update-host` process, built from the ESP32 firmware's sources. This file is the wire and the clock between
@@ -8,7 +8,7 @@ tests are skipped:
 
     CORTEXSIM_COSIM, PEMU_E2E_STANDIN_DIR, PEMU_E2E_APP_SLOT, PEMU_E2E_APP_KEY, PEMU_E2E_HOST
 
-The bootloader erases three sectors and programs a byte at a time, which takes seconds (Renode: none);
+The bootloader erases three sectors and programs a byte at a time, which takes seconds;
 `Unit.silence` is the longest time the MCU sent nothing, from the stamps of its bytes.
 """
 import os
@@ -34,7 +34,7 @@ APP_VECTORS = PRIMARY + 0x200
 VTOR = 0xE000ED08
 COPY_MIDDLE = 0x08015C00
 QUANTUM_MS, TRANSFER_QUANTUM_MS = 20, 2
-# What the bootloader's erases and byte writes add to the limits of the Renode suite.
+# What the bootloader's erases and byte writes add to the limits.
 COPY_MS = 8000
 
 LINK_PHASE = ('idle', 'handover', 'transfer', 'ended', 'refused')
@@ -94,7 +94,7 @@ class Unit:
         flash[FLAG - FLASH] = 0
         flash[PRIMARY - FLASH:PRIMARY - FLASH + len(self.images[image])] = self.images[image]
         self.mcu = Cosim(os.environ['CORTEXSIM_COSIM'])
-        # The stand-ins count on a receiver that queues, as Renode's does (docs/RENODE_COMPARISON.md).
+        # The stand-ins count on a receiver that queues (docs/SCENARIO_TIMING.md).
         self.mcu.open('3h', [data(flash, FLASH)], rx_fifo=[1])
         self.now_ms, self.flowing, self.sent, self.status = 0, False, bytearray(), {}
         self.last_byte_ns, self.silence = 0, (0, 0)

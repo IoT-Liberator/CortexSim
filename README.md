@@ -2,14 +2,13 @@
 
 A deterministic Cortex-M emulator, shared by the open source projects of
 IoT-Liberator: SweeperSim and the purifier firmware. It runs a firmware image
-headless, with the devices of its board, in virtual time. It grew from
-SweeperSim's core (MIT, see NOTICE).
+headless, with the devices of its board, in virtual time.
 
 ## Chips
 
 | Chip | Core | Used in | Document |
 |---|---|---|---|
-| STM32F103 | M3 | Roborock S50 (SweeperSim) | [differences from SweeperSim's own core](docs/SWEEPERSIM_MIGRATION.md#what-is-different-on-the-f103) |
+| STM32F103 | M3 | Roborock S50 (SweeperSim) | [STM32F103](docs/chips/STM32F103.md) |
 | STM32F412RE | M4F | Air Purifier 3H, Elite | [STM32F412](docs/chips/STM32F412.md) |
 | GD32F303RC, GD32F303RE | M4F | Air Purifier 4, 4 Pro (RC), Smartmi (RE) | [GD32F303RC](docs/chips/GD32F303RC.md) |
 | STM32F030C8 | M0 | Air Purifier 3C, 4 Lite | [STM32F030C8](docs/chips/STM32F030C8.md) |
@@ -22,11 +21,11 @@ the tests compare them with those documents.
 
 | Board | Chip | Firmware tests | Document |
 |---|---|---|---|
-| Air Purifier 3H (AC-M6-B01) | STM32F412RE | every Renode suite of the firmware, and more | [comparison](docs/RENODE_COMPARISON.md) |
-| Air Purifier Elite (`meb1`) | STM32F412RE | `products.robot`, 3 scenarios, and one more | [boards](docs/BOARDS.md) |
-| Air Purifier 4 (`mb5`) | GD32F303RC | the same | [boards](docs/BOARDS.md) |
-| Air Purifier 4 Pro (`vb4`) | GD32F303RC | the same | [boards](docs/BOARDS.md) |
-| Smartmi Air Purifier (`za1`) | GD32F303RE, assumed | the same | [boards](docs/BOARDS.md) |
+| Air Purifier 3H (AC-M6-B01) | STM32F412RE | the firmware's 3H scenarios, and more | [timing](docs/SCENARIO_TIMING.md) |
+| Air Purifier Elite (`meb1`) | STM32F412RE | 3 product scenarios and two more | [boards](docs/BOARDS.md) |
+| Air Purifier 4 (`mb5`) | GD32F303RC | the same, and the top Favorite level | [boards](docs/BOARDS.md) |
+| Air Purifier 4 Pro (`vb4`) | GD32F303RC | the same as the 4 | [boards](docs/BOARDS.md) |
+| Smartmi Air Purifier (`za1`) | GD32F303RE, assumed | the same as the Elite | [boards](docs/BOARDS.md) |
 | Air Purifier 4 (`mb5a`) | STM32F412RE, assumed | none: no firmware yet | [boards](docs/BOARDS.md) |
 | Air Purifier 3C (`mb4`, `mb4a`), 4 Lite (`rmb1`) | STM32F030C8, assumed | none: no firmware yet | [boards](docs/BOARDS.md) |
 
@@ -94,34 +93,25 @@ behaviour.
 
 - Timing: one instruction per cycle, without flash wait states or pipeline.
 - The fan model has parameters for speed, delay, coasting and braking. The
-  defaults follow the firmware repository's Renode model and are not measured
-  on a fan (`crates/purifier/src/devices/fan.rs`).
+  defaults are placeholders, not measured on a fan (`crates/purifier/src/devices/fan.rs`).
 - The PM sensor sends whole frames byte by byte at 9600 baud, by default the
   same values every second. Tests can change values, timing and faults.
 - The display keeps the 128x128 picture and applies the panel settings. The
   touch key reports what a test presses; its pulse width is a placeholder.
-- The EEPROM starts erased except for a marker text at 0x20, as in the Renode
-  model, unless a test gives its contents.
+- The EEPROM starts erased except for a marker text at 0x20, unless a test
+  gives its contents.
 - Pull-ups and pull-downs count for input levels.
 - Each chip's document lists what its models cover, simplify and refuse.
 - Still specific to SweeperSim's S50 inside `cortexsim-core`:
   `ext_devices/bq24773.rs`, `peripherals/bosch.rs`, and the F1 memory map and
   RCC hooks used when no `ChipDesc` is given.
 
-## History and upstream
+## Upstream
 
-This repository is a fork, with its complete history, of
+The core is derived from
 [danish9661/STM32F1-emulator](https://github.com/danish9661/STM32F1-emulator)
-(MIT). Its history starts there and runs to commit 1ac029b7; then one commit
-moves upstream's `src/` to `crates/core/src/` and removes the web build
-(moves and removals only, so `git log --follow` and `git blame` reach
-upstream), one commit carries SweeperSim's changes to the core (SweeperSim keeps
-no history of its own), and our commits follow. Later SweeperSim snapshots are
-commits on the branch line tagged `robotsim-core-<date>`, merged into `main`.
-SweeperSim itself moves to this crate as docs/SWEEPERSIM_MIGRATION.md describes.
-
-The repository is public and stands on its own: GitHub does not list it as a
-fork. To take later upstream changes:
+(MIT, see NOTICE). This repository shares its git history, with upstream's
+`src/` in `crates/core/src/`. To take later upstream changes:
 
 ```sh
 git remote add upstream https://github.com/danish9661/STM32F1-emulator.git  # once
@@ -134,4 +124,5 @@ The shared history lets git follow the move, so upstream changes to `src/`
 land in `crates/core/src/` (checked with a test merge). Files upstream adds
 outside `src/` (site, pkg, tests, docs) come in as additions; delete those
 again in the merge commit. Review the core changes like any other PR: run the whole test suite
-and compare the traces in docs/BENCHMARK.md before merging.
+and compare the trace hash `cortexsim-run` prints for the same image before
+and after the merge.

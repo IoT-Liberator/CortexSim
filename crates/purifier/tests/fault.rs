@@ -1,12 +1,9 @@
-//! sim/renode/tests/fault.robot: injected faults (the sim-fault-inject
+//! Injected faults (the sim-fault-inject
 //! build), the fault stop, the boot-attempt record across resets, and the
 //! supervisor deadline (TIM4 one-pulse, gating TIM5 through ITR2).
 //!
-//! The robot's fan model watches the TIM4 registers (feeds, stray count
-//! writes, gate stops). Here a write watch on TIM4/TIM5 and TIM4's TRGO
-//! history give the same observations (`Deadline`). The model-shadow
-//! teardown check has no counterpart: the fan here follows the timer's
-//! output waves, there is no copy of the registers to diverge.
+//! A write watch on TIM4/TIM5 and TIM4's TRGO history show the feeds, stray
+//! count writes and gate stops (`Deadline`).
 
 mod common;
 use common::*;
@@ -78,7 +75,7 @@ impl Deadline {
     }
 }
 
-/// TIM5's enable as the robot's TimerEnabled, replayed from the watched
+/// TIM5's enable, replayed from the watched
 /// writes (registers at their reset values before the first one).
 fn tim5_enabled_at(log: &[(u64, u32, u32)], c: u64) -> bool {
     let (mut cr1, mut ccer, mut arr) = (0u32, 0u32, u32::MAX);
@@ -109,7 +106,7 @@ fn record(s: &Sim) -> u32 {
 }
 
 fn start_healthy_fan(s: &mut Sim, failure: &str) {
-    // First start: FIRST_START_MS for the robot's 1000.
+    // The first start waits for the EEPROM read-out.
     if let Err(e) = s.wait_for_clock(DEMAND_HZ, FIRST_START_MS) {
         panic!("{failure}: {e}");
     }
@@ -301,8 +298,7 @@ fn three_faulting_starts_end_in_the_loader_window_on(image: &str) {
     enter_through_the_stand_in_loader(&mut s);
     s.b.mcu.load(&0x4770u16.to_le_bytes(), 0x0800_0120);
     s.b.mcu.load(&0x0800_0121u32.to_le_bytes(), 0x0800_003C);
-    // RunEpisodes counts from the entry (the robot's fan model is reset
-    // with the machine).
+    // RunEpisodes counts from power-on, so compare with the count at the entry.
     let episodes = s.episodes();
     s.run_ms(200);
     assert_eq!(s.pc(), 0x0800_010C, "fault: loader did not regain control after three faulting starts");
@@ -415,9 +411,8 @@ fn s3a_panic_stops_the_clock_and_it_stays_stopped() {
     fault_stops_and_remains_stopped(1, &["fault: panic", "injected"]);
 }
 
-/// Renode delivers UsageFault (-10) through DefaultHandler; hardware
-/// escalates the disabled UsageFault to HardFault, and so does this core:
-/// the log names the HardFault (RENODE_COMPARISON.md).
+/// The core escalates the disabled UsageFault to HardFault, as ARMv7-M says:
+/// the log names the HardFault (docs/SCENARIO_TIMING.md).
 #[test]
 fn s3a_undefined_instruction_stops_the_clock_and_it_stays_stopped() {
     fault_stops_and_remains_stopped(2, &["fault: HardFault"]);
@@ -446,10 +441,10 @@ fn s3a_hardfault_entry_with_an_exhausted_stack_stops_the_clock_on(image: &str) {
     assert_eq!(s.clock(), DEMAND_HZ, "fault: fan not running before injection");
     let pc = s.symbol("HardFault") & !1;
     let top = s.symbol("_stack_start") as i64;
-    // The robot sets PC and SP in thread mode, where a pending interrupt
-    // may enter first and stack below SRAM. Here the core is put at the
+    // In thread mode a pending interrupt may enter first and stack below
+    // SRAM, so the core is put at the
     // HardFault's own level (IPSR 3, priority -1, no frame pushed), as on
-    // entry: nothing preempts the handler (RENODE_COMPARISON.md).
+    // entry: nothing preempts the handler (docs/SCENARIO_TIMING.md).
     s.b.mcu.sys.p.nvic.borrow_mut().push_active(-13);
     s.b.mcu.sys.vect_active.set(3);
     s.b.mcu.cpu.ipsr = 3;
@@ -516,7 +511,7 @@ fn control_fan_runs_for_five_seconds_on(image: &str) {
     }
 }
 
-/// Run with the brake build (the robot's variant-brake tag, BRAKE:True).
+/// Run with the brake build (feature fan-brake).
 #[test]
 fn fault_stop_asserts_the_brake() {
     let Some((mut s, _d)) = prepare_fault(BRAKE_FAULT) else { return };

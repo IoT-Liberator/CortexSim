@@ -1,4 +1,4 @@
-//! sim/renode/tests/smoke.robot: start from the slot, clocks, start-up pin
+//! Start from the slot, clocks, start-up pin
 //! levels, the defmt greeting.
 
 mod common;
@@ -12,8 +12,7 @@ fn boots_from_the_primary_slot() {
     assert_eq!(s.read32(0xE000_ED08), 0x0800_C200, "smoke: the simulator must start from the slot's vector table");
     s.run_ms(100);
     assert_eq!(s.read32(0xE000_ED08), 0x0800_C400, "smoke: the run-time vector table was not selected");
-    // Renode reads 0 here: its flash starts zero-filled. The flash model
-    // here starts erased, as the part does (RENODE_COMPARISON.md).
+    // The flash model starts erased, as the part does (docs/SCENARIO_TIMING.md).
     assert_eq!(s.read32(0x0800_0000), 0xFFFF_FFFF, "smoke: the image wrote into the loader sectors");
 }
 

@@ -1,4 +1,4 @@
-//! sim/renode/tests/link.robot: the MIIO link with a host standing in for
+//! The MIIO link with a host standing in for
 //! the ESP32 (identity, the service 91 probe, S5 requests, S4 host loss,
 //! S1 under line garbage).
 
@@ -42,7 +42,7 @@ fn s5_commands_are_requests() {
     s.establish();
     assert_eq!(s.host_set(2, 5, "3"), 0, "S5: manual mode refused");
     assert_eq!(s.host_set(2, 4, "3"), 0, "S5: level 3 refused");
-    // First start: FIRST_START_MS for the robot's 1000.
+    // The first start waits for the EEPROM read-out.
     s.wait_for_link_clock(1600, FIRST_START_MS, "S5: ClockHz did not reach 1600");
     s.host_wait_value(2, 4, "3", 1000, 200).unwrap();
     assert_eq!(s.host_set(2, 4, "9"), -4005, "S5: expected -4005 for level 9");
@@ -81,7 +81,7 @@ fn s4_host_loss_keeps_the_fan_running_and_the_interlock_alive() {
     s.establish();
     s.host_set(2, 5, "3");
     s.host_set(2, 4, "3");
-    // First start: FIRST_START_MS for the robot's 1000.
+    // The first start waits for the EEPROM read-out.
     s.wait_for_link_clock(1600, FIRST_START_MS, "ClockHz did not reach expected value");
     s.host_silent(true);
     let since = s.host_now();
@@ -102,12 +102,12 @@ fn s4_host_loss_keeps_the_fan_running_and_the_interlock_alive() {
 #[test]
 fn s1_holds_under_link_garbage() {
     let Some(mut s) = prepare_link(SIM) else { return };
-    // First start: FIRST_START_MS for the robot's 1000.
+    // The first start waits for the EEPROM read-out.
     s.wait_for_link_clock(1000, FIRST_START_MS, "ClockHz did not reach expected value");
-    // random.Random(0x5133).randbytes(3000), as the robot writes it.
+    // random.Random(0x5133).randbytes(3000) in Python.
     let data = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/link-garbage-5133.bin")).unwrap();
     assert_eq!(data.len(), 3000);
-    // The robot writes with "Run Ms": nobody reads the link meanwhile.
+    // Nobody reads the link while this is written.
     s.b.opts.host_step_ms = 0;
     let mut pressed = 0;
     for chunk in 0..300 {

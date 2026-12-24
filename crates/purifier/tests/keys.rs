@@ -1,4 +1,4 @@
-//! sim/renode/tests/touch.robot and button.robot: the touch key (I2C3
+//! The touch key (I2C3
 //! 0x10, IRQ on PC7) and the rear button (PC12), through the firmware's
 //! SIM_KEY_EVENTS counters (key 0 touch, key 1 button).
 
@@ -7,7 +7,7 @@ use common::*;
 
 const SIM: &str = "PEMU_APP3H_SIM_ELF";
 
-// touch.robot ------------------------------------------------------------
+// Touch key --------------------------------------------------------------
 
 #[test]
 fn a_short_touch_is_reported_once_as_key_0() {
@@ -40,7 +40,7 @@ fn the_status_register_is_read_only_when_the_controller_signals() {
     assert_eq!(s.b.touch.borrow().status_reads, before, "touch: bus polled without a touch");
 }
 
-// button.robot -----------------------------------------------------------
+// Rear button ------------------------------------------------------------
 
 #[test]
 fn a_short_press_is_reported_once() {
@@ -76,7 +76,7 @@ fn a_bounce_shorter_than_the_debounce_time_is_ignored() {
     assert!(all.is_empty(), "button: bounce reported");
 }
 
-/// Not in button.robot: real contact bounce (toggles 1 ms apart) on a
+/// Real contact bounce (toggles 1 ms apart) on a
 /// press and a release around a 100 ms hold is one press.
 #[test]
 fn contact_bounce_on_press_and_release_is_one_press() {
@@ -111,7 +111,7 @@ fn a_button_held_at_start_reports_nothing_for_that_press() {
 fn the_fan_is_not_affected_by_the_button() {
     let Some(mut s) = prepare_link(SIM) else { return };
     s.establish();
-    // Renode: 2000 ms; the first start is ~2 s after boot here.
+    // The first start is ~2 s after boot.
     s.wait_for_clock(1000, 4000).expect("button: fan changed");
     let before = s.clock();
     s.button(true);
@@ -128,10 +128,8 @@ fn the_fan_is_not_affected_by_the_button() {
     assert_eq!(s.clock(), before, "button: fan changed");
 }
 
-/// button.robot's last scenario shows a Renode 1.16.1 defect (a timer
-/// compare value of 0 never matches) and its repair model. Here TIM2 is
-/// modelled after RM0402 and CCR1 = 0 matches when the counter wraps, so
-/// the same stimulus shows the timers going on: the firmware reprograms
+/// TIM2 is modelled after RM0402: CCR1 = 0 matches when the counter wraps,
+/// so the timers go on after a compare value of 0: the firmware reprograms
 /// the compare value and the press arrives.
 #[test]
 fn thread_mode_timers_survive_a_compare_value_of_zero() {
@@ -147,7 +145,7 @@ fn thread_mode_timers_survive_a_compare_value_of_zero() {
     s.button(true);
     s.run_ms(150);
     let compare = s.read32(0x4000_0038);
-    assert_ne!(compare, 0, "timer: a compare value of 0 did not match (as in Renode without its repair)");
+    assert_ne!(compare, 0, "timer: a compare value of 0 did not match");
     s.b.pms.borrow_mut().enabled = true;
     s.host_silent(false);
     s.run_ms(100);

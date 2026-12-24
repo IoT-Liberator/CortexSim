@@ -1,4 +1,4 @@
-//! sim/renode/tests/curve.robot: the curves over service 91 (91:30-91:33)
+//! The curves over service 91 (91:30-91:33)
 //! on the sim-curve-forced build (a synthetic EEPROM and a qualified
 //! board), PEMU_APP3H_CURVE_ELF.
 
@@ -7,9 +7,9 @@ use common::*;
 
 const CURVE: &str = "PEMU_APP3H_CURVE_ELF";
 
-/// The robot runs 1000 ms after the link is up. The board qualifies the
-/// curve once the EEPROM is read, at once in Renode and after about 1.9 s
-/// here (100 kHz I2C, as on the board; FIRST_START_MS): wait for that
+/// The board qualifies the
+/// curve once the EEPROM is read, after about 1.9 s
+/// (100 kHz I2C; FIRST_START_MS): wait for that
 /// read-out first, at most FIRST_START_MS from power-on.
 fn wait_for_the_eeprom(s: &mut Sim) {
     while !s.log_contains("curve: active") {

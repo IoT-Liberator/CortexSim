@@ -1,4 +1,4 @@
-//! sim/renode/tests/climate.robot: the SHT3x on I2C1 through the MIIO
+//! The SHT3x on I2C1 through the MIIO
 //! link (3:8 temperature, 3:7 humidity, 91:3 bit 3 climate fault).
 
 mod common;
@@ -140,9 +140,8 @@ fn measurement_is_restarted_after_the_sensor_loses_its_mode() {
     wait_for_climate_or(&mut s, 250, 400, 10_000, "restart: readings did not resume");
     assert_eq!(s.b.sht.borrow().start_commands, 2, "restart: unexpected start count");
     // The part refuses a read while it has no result, and the driver starts
-    // over after any bus error. Renode's model answers with a frame that
-    // fails its checksum instead, until it is started again: the driver's
-    // other way to a restart, and the one its mutant removes.
+    // over after any bus error. A frame that fails its checksum is the
+    // driver's other way to a restart, and the one its mutant removes.
     {
         let mut th = s.b.sht.borrow_mut();
         th.corrupt_crc = true;

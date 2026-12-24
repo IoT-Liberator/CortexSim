@@ -1,4 +1,4 @@
-//! sim/renode/tests/filter.robot: filter use and life (4:5 hours, 4:3
+//! Filter use and life (4:5 hours, 4:3
 //! percent) from the EEPROM, and how the air wears the filter.
 
 mod common;

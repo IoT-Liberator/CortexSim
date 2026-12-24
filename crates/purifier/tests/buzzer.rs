@@ -1,5 +1,4 @@
-//! sim/renode/tests/buzzer.robot. Renode samples the TIM8 registers; here
-//! the buzzer is the waveform on PC8 (TIM8_CH3): sounding = the pin
+//! The buzzer: the waveform on PC8 (TIM8_CH3): sounding = the pin
 //! toggles.
 
 mod common;
@@ -82,10 +81,10 @@ fn buzzer_setting_suppresses_chirps_but_not_presses() {
 fn update_hold_silences_the_panel() {
     let Some(mut s) = prepare_link(SIM) else { return };
     s.establish();
-    // Renode starts at once. Here the EEPROM read-out (blocking, at the
+    // The EEPROM read-out (blocking, at the
     // 100 kHz bus rate, the first ~2 s) keeps the control task from the
     // line for ~18 ms, past the first silent sample: start after it
-    // (docs/RENODE_COMPARISON.md, EEPROM read-out bus time).
+    // (docs/SCENARIO_TIMING.md, EEPROM read-out bus time).
     s.host_run(BOOT_EXTRA_MS);
     set_ok(&mut s, 5, 1, "true");
     s.host_silent(true);
@@ -93,9 +92,9 @@ fn update_hold_silences_the_panel() {
     s.host_wait_line("get_down", 2000, Some(now)).unwrap();
     s.button(true);
     let mut sounding = false;
-    // Renode: 20 x 2 ms. The press is seen after the 30 ms debounce at a
+    // The press is seen after the 30 ms debounce at a
     // 10 ms poll, so the chirp starts 30-40 ms after the press plus the
-    // panel's reaction; here 43 ms (docs/RENODE_COMPARISON.md).
+    // panel's reaction, 43 ms (docs/SCENARIO_TIMING.md).
     for _ in 0..30 {
         s.run_ms(2);
         sounding = s.buzzer_sounding();
@@ -105,10 +104,10 @@ fn update_hold_silences_the_panel() {
     }
     assert!(sounding, "buzzer: the press did not chirp");
     s.host_write_raw("down update_fw");
-    // Renode: 10 ms. The press redraws the panel, a 6 KiB frame sent with
+    // The press redraws the panel, a 6 KiB frame sent with
     // blocking SPI at 7 MHz (SPI2 BR=/4 of 28 MHz), which holds the beep
-    // task for ~10 ms; the tone stops ~14.4 ms after the line here. Renode's
-    // SPI takes no time (docs/RENODE_COMPARISON.md).
+    // task for ~10 ms; the tone stops ~14.4 ms after the line
+    // (docs/SCENARIO_TIMING.md).
     s.run_ms(20);
     silent(&mut s, 30, 2, "buzzer: tone during update hold");
     s.button(false);
@@ -117,7 +116,7 @@ fn update_hold_silences_the_panel() {
     silent(&mut s, 100, 10, "buzzer: tone during update hold");
     s.button(false);
     silent(&mut s, 400, 10, "buzzer: tone during update hold");
-    // Not in buzzer.robot: the hand-over then resets the chip (stock
+    // The hand-over then resets the chip (stock
     // flag protocol) and the core waits, as under the stock loader.
     s.run_ms(1500);
     assert_eq!(s.b.reset_log.len(), 1, "update: no system reset after update_fw");

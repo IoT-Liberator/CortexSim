@@ -76,7 +76,7 @@ would run is not in the image; the default otherwise). `eeprom` is the whole
 contents; without it the EEPROM is erased but for the board's marker.
 `stop_on_strict:false` lists accesses no model covers in the replies
 (`strict`) instead of stopping. `rx_fifo` lists USARTs whose receiver queues
-bytes as Renode's does, for firmware written against that; the part has one
+bytes, for firmware that counts on that; the part has one
 receive register and overruns.
 
 **run** answers with
@@ -139,19 +139,7 @@ with Cosim('target/release/cortexsim-cosim') as mcu:
 ```
 
 Standard library only. Errors raise `CosimError` with `kind` and `detail`;
-what the MCU sent before the stop can still be taken. The Renode calls of the
-firmware repositories' harnesses map as follows:
-
-| Renode | Client |
-|---|---|
-| `sysbus LoadELF`, `LoadBinary`, `cpu VectorTableOffset` | `open(board, [elf(...)])`, `[binary(path, at)]`, `start=` |
-| `emulation RunFor "0.020000"` | `run_ms(20)` |
-| socket terminal, `CreateFileBackend` | `take(uart)`, `send(uart, bytes)` |
-| `sysbus.usart6 WriteChar` | `send(6, bytes)` |
-| `sysbus ReadDoubleWord`, `ReadByte`, `ReadBytes` | `word`, `byte`, `read` |
-| `sysbus.trap Arm`, `Hits` | `trap(addr)`, `len(mcu.traps)` |
-| `machine Reset`, `ZeroRange` of the RAM, `cpu Reset` | `power_cut()` |
-| EEPROM model: `Blank`, `Poke`, `Peek`, `DataWrites` | `eeprom_blank()`, `eeprom_write`, `eeprom_read`, `eeprom_counts()` |
+what the MCU sent before the stop can still be taken.
 
 ## Lockstep
 
@@ -179,8 +167,7 @@ the copy.
 ## How long an update is silent
 
 After the transfer the stock loader erases three sectors and programs the
-image a byte at a time, with no byte on the serial line. Renode's flash takes
-no time, so there the silence does not exist. Measured with
+image a byte at a time, with no byte on the serial line. Measured with
 `tools/test_cosim_update.py` as the time between two bytes of the MCU, with
 the stand-in loader and the typical flash times of the datasheet:
 

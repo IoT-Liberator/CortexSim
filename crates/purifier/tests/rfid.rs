@@ -1,4 +1,4 @@
-//! The filter tag (no Renode suite: Renode has no reader model). The
+//! The filter tag. The
 //! firmware's rfid.rs against the CLRC663/NTAG213 model: what the bench
 //! established (address, reset line, register access, the tag) and what
 //! rests on the datasheets only is listed in devices/clrc663.rs.
@@ -17,8 +17,7 @@ fn with_tag(s: &mut Sim, password: Password, used: u32) {
     s.b.rfid.borrow_mut().tag = Some(t);
 }
 
-/// FILTER_USE and FILTER_MAX_TIME in the EEPROM image (input.robot's
-/// Seed Filter Use): the default image holds a saturated use, and a tag
+/// FILTER_USE and FILTER_MAX_TIME in the EEPROM image: the default image holds a saturated use, and a tag
 /// behind the EEPROM does not count.
 fn seed_filter_use(s: &mut Sim, used: u32) {
     let mut ee = s.b.ee.borrow_mut();
@@ -158,7 +157,7 @@ fn a_filter_reset_from_the_panel_writes_zero_to_the_tag() {
     with_tag(&mut s, Password::Any, 6_300_000);
     s.establish();
     wait_log(&mut s, "use=Some(6300000)", 4000);
-    // input.robot row 9: door open, back 5 s, a confirming tap.
+    // Door open, back 5 s, a confirming tap.
     s.b.set_door(true);
     s.host_run(300);
     s.button(true);

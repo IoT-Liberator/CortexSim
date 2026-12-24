@@ -110,11 +110,11 @@ For a co-simulation the boards have the same names
 - **The tag reader's CRC units and timers** follow the CLRC663 data sheet:
   a timer with StopRx stops after the first 4 bits of the answer. CRCs other than
   the 16-bit ones with a fixed preset are listed in `unmodelled`.
-- **The climate sensor** of the first three answers SHT4x commands. The part
+- **The climate sensor** of the first four answers SHT4x commands. The part
   is not identified.
 - **The gas sensor** answers SGP30 commands. Its run times, 1 ms for the
-  feature set among them, are not checked against a part. The raw values are those of the
-  firmware's Renode model, not of a sensor in air.
+  feature set among them, are not checked against a part. The raw values are
+  synthetic, not those of a sensor in air.
 - **The touch controller** of the Elite is not identified. Register 0x22 has a
   bit per key. The line falls when a key is touched and again when it is
   released, and stays low until that register is read: a program that samples
@@ -139,8 +139,8 @@ For a co-simulation the boards have the same names
 
 ## Tests
 
-`crates/purifier/tests/products.rs` ports the three scenarios of
-`sim/renode/tests/products.robot`, for the four boards with a firmware, from the ELF and from
+`crates/purifier/tests/products.rs` runs the three product
+scenarios for the four boards with a firmware, from the ELF and from
 the packed file (24 tests). It adds a 15 s run per board with every device at
 its own pace, a run per board through the co-simulation interface with a power
 cut, and the top Favorite level with and without a filter tag.
