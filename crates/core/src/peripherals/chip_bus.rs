@@ -91,6 +91,7 @@ impl Peripherals {
                     let mut t = f4::tim::Tim::new(index, d.base, bits == 32, channels, advanced, up, cc);
                     // Advanced timers: break, then trigger and commutation.
                     t.set_break_irqs(irq(2), irq(3));
+                    t.run_at_zero(chip.family == crate::chip::Family::Gd32F30x);
                     Box::new(t)
                 }
                 Model::Iwdg => Box::new(f4::misc::Iwdg::new(d.base)),

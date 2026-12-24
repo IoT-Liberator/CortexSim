@@ -1292,6 +1292,22 @@ fn a_timer_without_its_clock_stands_still() {
     assert_eq!(b.r(TIM2 + 0x24), 100);
 }
 
+/// The counter is blocked by an auto-reload value of 0 (RM0402), so a
+/// preloaded one has no update to load the next value with.
+#[test]
+fn an_auto_reload_value_of_zero_blocks_until_an_update_is_asked_for() {
+    let mut b = bench();
+    b.w(TIM3, 0x81);
+    b.w(TIM3 + 0x2C, 0);
+    b.w(TIM3 + 0x14, 1);
+    b.w(TIM3 + 0x2C, 999);
+    b.run(500);
+    assert_eq!(b.r(TIM3 + 0x24), 0);
+    b.w(TIM3 + 0x14, 1);
+    b.run(500);
+    assert_ne!(b.r(TIM3 + 0x24), 0);
+}
+
 #[test]
 fn stop_and_a_system_reset_reach_a_timer_without_its_clock() {
     let mut b = sleeper(0xBF30);

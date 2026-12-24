@@ -70,6 +70,9 @@ pub struct Tim {
     irq_cc: u16,
     irq_brk: u16,
     irq_trg: u16,
+    /// The counter runs on with an auto-reload value of 0, one update a
+    /// step (GD32). On the STM32 it stands.
+    runs_at_zero: bool,
     cr1: u32,
     cr2: u32,
     smcr: u32,
@@ -165,7 +168,7 @@ impl Tim {
         Tim {
             next: Default::default(),
             index, base, bits32, channels, advanced, domain, irq_up, irq_cc,
-            irq_brk: 0xFFFF, irq_trg: 0xFFFF,
+            irq_brk: 0xFFFF, irq_trg: 0xFFFF, runs_at_zero: false,
             cr1: 0, cr2: 0, smcr: 0, dier: 0, sr: 0, ccmr: [0; 2], ccer: 0, cnt: 0,
             psc: 0, psc_active: 0, arr: max, arr_active: max,
             rcr: 0, rep: 0, ccr: [0; 4], ccr_active: [0; 4], bdtr: 0, lock_written: false, dcr: 0, or: 0,
@@ -179,6 +182,15 @@ impl Tim {
     pub fn set_break_irqs(&mut self, brk: u16, trg: u16) {
         self.irq_brk = brk;
         self.irq_trg = trg;
+    }
+
+    /// See `runs_at_zero`.
+    pub fn run_at_zero(&mut self, yes: bool) {
+        self.runs_at_zero = yes;
+    }
+    /// The counter is blocked by an auto-reload value of 0.
+    fn blocked(&self) -> bool {
+        self.arr_now() == 0 && (!self.runs_at_zero || self.center())
     }
 
     // --- Implemented bits by timer kind (register descriptions of §16.4,
@@ -588,8 +600,7 @@ impl Tim {
         loop {
             let div = self.psc_active as u64 + 1;
             let steps = total / div;
-            if self.arr_now() == 0 {
-                // The counter is blocked while the auto-reload value is 0.
+            if self.blocked() {
                 self.psc_cnt = total % div;
                 break;
             }
@@ -689,7 +700,7 @@ impl Tim {
 
     /// Counter steps until the next event somebody needs.
     fn steps_to_event(&self, sys: &System) -> Option<u64> {
-        if !self.running() || self.external_clock() || self.arr_now() == 0 {
+        if !self.running() || self.external_clock() || self.blocked() {
             return None;
         }
         let tb = self.to_boundary();
@@ -1575,9 +1586,10 @@ impl Peripheral for Tim {
     }
 
     fn reset_model(&mut self, sys: &System) {
-        let (brk, trg) = (self.irq_brk, self.irq_trg);
+        let (brk, trg, at_zero) = (self.irq_brk, self.irq_trg, self.runs_at_zero);
         *self = Tim::new(self.index, self.base, self.bits32, self.channels, self.advanced, self.irq_up, self.irq_cc);
         self.set_break_irqs(brk, trg);
+        self.run_at_zero(at_zero);
         let now = F4Hub::now(sys);
         self.at = now;
         self.set_anchor(sys, now);
