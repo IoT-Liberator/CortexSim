@@ -1,10 +1,10 @@
-//! e2e_update.robot: the whole MCU update, both ways, from the ESP32's
+//! The whole MCU update, both ways, from the ESP32's
 //! update code to the bootloader's copy. The MCU is this emulator, booting
 //! from its own flash: the stand-in bootloader of the firmware repository's
 //! `sim/standin` in sectors 0-1, the mode flag, a slot image in the primary
 //! slot. The ESP32's side is the process `sim/e2e/build-host.sh` builds
 //! from the ESP32 firmware's own sources. This test is the wire and the
-//! clock between them, as `sim/renode/tests/E2eUpdate.py` is in Renode:
+//! clock between them:
 //! run the MCU for one step of virtual time, hand the process the bytes
 //! USART1 sent with the time, put its answer on USART1.
 //!
@@ -35,7 +35,7 @@ const SECONDARY: u32 = 0x0804_0000;
 const FLAG: u32 = 0x0800_8000;
 const APP_VECTORS: u32 = 0x0800_C200;
 /// The bootloader's write to the middle of this project's image while it
-/// copies it from staging (e2e_update.robot's COPY_MIDDLE).
+/// copies it from staging (about its middle).
 const COPY_MIDDLE: u32 = 0x0801_5C00;
 const RAM: u32 = 0x2000_0000;
 const RAM_BYTES: usize = 0x4_0000;
@@ -238,8 +238,8 @@ impl E2e {
         let opts = Options { host_step_ms: 0, after_reset: AfterReset::Boot, ..Options::default() };
         let b = Board::from_flash_image(&build_flash(&im.boot, 0, im.get(image)), opts).expect("board");
         // The stand-ins poll RXNE once per 1 ms tick and lose bytes on the
-        // part's single receive register; they were written against
-        // Renode's UART, which queues them (RENODE_COMPARISON.md).
+        // part's single receive register, so this test queues them
+        // (docs/SCENARIO_TIMING.md).
         b.mcu.sys.p.f4.uart_rx_fifo.set(1 << 1);
         Some(E2e { im, b, host, stdin, stdout, scratch, now_ms: 0, seen: 0, sent: Vec::new(), st: Status::default(), flowing: false, trap: None, trapped: 0, last_status: String::new(), copy_pending: None, offered: Img::App })
     }
@@ -470,7 +470,7 @@ impl E2e {
         self.should("flag == 0", self.byte(FLAG) == 0);
     }
     /// The time the bootloader's copy after the last transfer adds to the
-    /// suite's limits (RENODE_COMPARISON.md, e2e_update).
+    /// suite's limits (docs/SCENARIO_TIMING.md, the update).
     fn copy_margin(&mut self) -> u64 {
         self.copy_pending.take().map_or(0, |i| copy_ms(self.im.get(i)))
     }
@@ -481,8 +481,7 @@ impl E2e {
     }
 }
 
-/// What the bootloader's copy of `image` takes on the part, and Renode
-/// not at all: sectors 3, 4 and 5 erased (x8, typical) and every byte
+/// What the bootloader's copy of `image` takes: sectors 3, 4 and 5 erased (x8, typical) and every byte
 /// programmed on its own (16 us each, `flash.rs`).
 fn copy_ms(image: &[u8]) -> u64 {
     use cortexsim_core::f4::flash::erase_us;
@@ -502,9 +501,8 @@ fn name(i: Img) -> &'static str {
 /// with the offer; the application enters its bootloader; the bootloader
 /// takes the image, copies it and starts it.
 ///
-/// Needs the ESP32 side with the verdict fix (Xiaomi-ESP32-Matter 6c395a2):
-/// before it, a probe that had waited out the copy unsent was read as a
-/// silent MCU (RENODE_COMPARISON.md, e2e_update).
+/// The ESP32 side must not count a probe that waited out the copy unsent
+/// as a silent MCU (docs/SCENARIO_TIMING.md, the update).
 #[test]
 fn upgrade_from_the_stock_application_to_this_firmware() {
     let Some(mut s) = E2e::power_on_with(Img::Stock, "upgrade") else { return };
@@ -606,7 +604,7 @@ fn mcu_power_cut_during_the_copy_still_ends_with_the_new_firmware() {
     // The bootloader waits 100 ms after its reset before it looks at the
     // slots: time to arm the trap on its write to the middle of the image.
     s.arm_trap(COPY_MIDDLE);
-    // Renode allows 2000 ms; the three sector erases come first here.
+    // The three sector erases come before the write.
     let erases = (3..=5).map(|n| cortexsim_core::f4::flash::erase_us(n, 0)).sum::<u64>() / 1000;
     s.run_until("trapped", 2000 + erases, |s| s.trapped == 1);
     s.copy_pending = None;

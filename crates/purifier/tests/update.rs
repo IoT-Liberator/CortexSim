@@ -1,4 +1,4 @@
-//! sim/renode/tests/update.robot: service 91's image description and the
+//! Service 91's image description and the
 //! stock update path (`down update_fw`: stop, flag, reset).
 
 mod common;
@@ -37,7 +37,7 @@ fn the_running_image_is_described_on_service_91() {
 #[test]
 fn miio_update_fw_stops_the_fan_writes_only_the_flag_and_resets() {
     let Some(mut s) = prepare_link(SIM) else { return };
-    // The robot answers every 10 ms in this test ("Host Run 10 10").
+    // The host answers every 10 ms in this test.
     s.b.opts.host_step_ms = 10;
     for a in OUTSIDE {
         s.write8(a, 0x5A);
@@ -76,7 +76,7 @@ fn miio_update_fw_stops_the_fan_writes_only_the_flag_and_resets() {
         }
     }
     let flagged = flagged.expect("update: flag byte not programmed");
-    // The flag sector's erase, which takes no time in Renode, comes after the
+    // The flag sector's erase comes after the
     // wait and must not stand in for it.
     let erase_ms = cortexsim_core::f4::flash::erase_us(2, 0) / 1000;
     assert!(flagged >= 400 + erase_ms, "update: hand-over before standstill ({flagged} ms after the stop)");
@@ -104,9 +104,8 @@ fn the_same_path_works_for_a_host_that_never_probed_service_91() {
     s.host_wait_line("get_down", 4000, Some(0)).unwrap();
     s.wait_for_link_clock(1000, 3000, "update: auto fan did not start");
     s.b.host.poll_update = true;
-    // Renode erases the flag sector at once; the part takes up to 400 ms
-    // (16 KiB sector, x8), and so does this flash model. The robot's
-    // 1500 ms is the budget without the erase (RENODE_COMPARISON.md).
+    // Erasing the flag sector takes up to 400 ms (16 KiB sector, x8).
+    // 1500 ms is the budget without the erase (docs/SCENARIO_TIMING.md).
     let erase_ms = cortexsim_core::f4::flash::erase_us(2, 0) / 1000;
     s.host_run(1500 + erase_ms);
     assert_eq!(s.clock(), 0, "update: fan running after update_fw");

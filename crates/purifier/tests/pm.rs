@@ -1,4 +1,4 @@
-//! sim/renode/tests/pm.robot: the particulate sensor on USART6 through Air
+//! The particulate sensor on USART6 through Air
 //! telemetry (3:6), the Auto speed table, the parser and the 91:3 bit 2
 //! fault.
 
@@ -58,8 +58,8 @@ fn set_pm(s: &Sim, raw: u16) {
     s.b.pms.borrow_mut().pm25 = raw;
 }
 
-// The first motor start is ~1.98 s after boot here (EEPROM read-out at
-// 100 kHz, docs/RENODE_COMPARISON.md); waits that span it get 2 s more.
+// The first motor start is ~1.98 s after boot (EEPROM read-out at
+// 100 kHz, docs/SCENARIO_TIMING.md); waits that span it get 2 s more.
 const BOOT_EXTRA_MS: u64 = 2000;
 
 #[test]
@@ -225,8 +225,7 @@ fn sensor_silence_raises_and_clears_the_pm_sensor_fault() {
     wait_for_mask_bit(&mut s, 4, 0, 3500, "pm-fault: fault not cleared in 91:3");
 }
 
-/// Not in pm.robot (the Renode model does not answer requests): a
-/// header-0x43 sensor (Cubic PM2008MZ) is asked for its identity, which
+/// A header-0x43 sensor (Cubic PM2008MZ) is asked for its identity, which
 /// stops its stream until the 1 s SET pulse (bench, DRIVER_PMS.md); the
 /// serial number reaches 91:13 and the stream comes back.
 #[test]

@@ -1,4 +1,4 @@
-//! sim/renode/tests/input.robot: the front-panel gestures of the input
+//! The front-panel gestures of the input
 //! specification (ui_3h::input), checked through what the MCU reports.
 
 mod common;

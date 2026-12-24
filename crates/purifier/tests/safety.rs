@@ -1,11 +1,8 @@
-//! sim/renode/tests/safety.robot of the firmware repository, step by step,
-//! on this emulator (fan model in its Renode-compatible profile).
+//! The motor safety scenarios, with the fan model's placeholder profile.
 //!
-//! One deliberate difference, reported: "Start Healthy Fan" waits up to
-//! 3000 ms instead of 1000 ms for the first clock. The firmware reads the
-//! whole 8 KiB EEPROM twice before it runs the motor; on our I2C at the
-//! configured 100 kHz that read-out takes about 1.9 s (as it would on the
-//! board), while Renode's I2C completes bytes at once.
+//! A healthy start waits up to 3000 ms for the first clock. The firmware reads the
+//! whole 8 KiB EEPROM twice before it runs the motor; at the
+//! configured 100 kHz that read-out takes about 1.9 s.
 
 mod common;
 use common::*;
@@ -151,8 +148,7 @@ fn s2_latch_survives_the_fault_going_away_on(image: &str) {
     let Some(mut s) = prepare_image(image) else { return };
     eprintln!("image {image}");
     s.b.set_stalled(true);
-    // Renode: 14000 ms from power-on. Ours starts ~1.9 s later (EEPROM
-    // read-out), so the same three attempts end later.
+    // The first start comes ~1.9 s after power-on (EEPROM read-out).
     s.run_ms(14_000 + 2_000);
     assert_eq!(s.episodes(), 3);
     s.b.set_stalled(false);

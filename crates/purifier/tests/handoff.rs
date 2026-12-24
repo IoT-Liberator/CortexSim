@@ -1,4 +1,4 @@
-//! sim/renode/tests/handoff.robot: starting from the state the stock
+//! Starting from the state the stock
 //! bootloader leaves behind.
 
 mod common;
@@ -38,10 +38,8 @@ fn a_request_arriving_around_the_hand_off_never_reaches_a_run_time_handler() {
     for l in DMA_LINES {
         s.irq_line(l, true);
     }
-    // Renode: "cpu Step 4" covers the exception entry, the stub's two
-    // instructions and one loader instruction. Here an exception entry is
-    // part of the step that precedes it, so the same point is reached in
-    // three steps: one loader instruction (the entry follows it) and the
+    // An exception entry is part of the step that precedes it, so the loader
+    // is reached in three steps: one loader instruction (the entry follows it) and the
     // stub's two.
     for _ in 0..3 {
         s.step();

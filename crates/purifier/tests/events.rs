@@ -1,4 +1,4 @@
-//! sim/renode/tests/events.robot: the stock door event 9:2, the door level
+//! The stock door event 9:2, the door level
 //! at 15:5, and the motor faults in the service 91 fault mask (91:3, bit 0
 //! stall, bit 1 latched).
 

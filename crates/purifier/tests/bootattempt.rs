@@ -1,10 +1,8 @@
-//! sim/renode/tests/bootattempt.robot: the boot-attempt record in the
+//! The boot-attempt record in the
 //! last SRAM words and the hand-back to the loader after three unhealthy
 //! starts.
 //!
-//! The robot prepares the link machine but answers only inside "Host
-//! Run"; its "Run Ms" steps run with nobody answering. Here the machine
-//! starts without a host, and "Host Comes Up" starts it.
+//! The machine starts without a host on the link; a step brings it up.
 
 mod common;
 use common::*;
