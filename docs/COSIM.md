@@ -182,6 +182,22 @@ An image that fills the slot (208 KiB) adds about 600 ms of programming. The
 other side must not take this for a dead MCU, and a unit can be slower than
 typical: the emulator has no maximum times.
 
+## Filter and outputs
+
+`open` lists the inputs of a board, `get` returns its values. On the boards with a
+tag reader:
+
+| Name | In | Meaning |
+|---|---|---|
+| `filter_tag` | `set` | 1 puts a filter with a tag in, 0 takes it out. It is out at first. The same filter comes back with what is written on it |
+| `filter_used_s` | `set`, `get` | Seconds of use on the tag, page 8. Without a tag `set` is an error and `get` leaves it out |
+
+The firmware looks for a tag at its start and after a door closes, so change the
+filter with the door open, as on a unit. The tag has a made-up UID.
+
+`get` also has the outputs that charge the air, 1 for on: `ionizer` on `mb5` and
+`vb4`, `plasma` and `uv` on `meb1`.
+
 ## Adding a board
 
 Implement `CosimBoard` (`crates/purifier/src/cosim.rs`) for it and add a line

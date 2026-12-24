@@ -96,6 +96,8 @@ pub struct Board {
     pub ee: Rc<RefCell<Ee24>>,
     /// Filter RFID reader (reset PB8) with a tag in its field.
     pub rfid: Rc<RefCell<Clrc663>>,
+    /// The filter's tag while the filter is out (`cosim`).
+    pub filter_taken_out: Option<Ntag>,
     pub touch: Rc<RefCell<Touch>>,
     pub oled: Rc<RefCell<Ssd1327>>,
     pub fan: Rc<RefCell<Fan>>,
@@ -222,6 +224,7 @@ impl Board {
             sht,
             ee,
             rfid,
+            filter_taken_out: None,
             touch,
             oled,
             fan,

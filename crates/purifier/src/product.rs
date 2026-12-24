@@ -530,6 +530,8 @@ pub struct ProductBoard {
     pub gas: Option<Rc<RefCell<Sgp30>>>,
     pub ee: Rc<RefCell<Ee24>>,
     pub rfid: Option<Rc<RefCell<Clrc663>>>,
+    /// The filter's tag while the filter is out (`cosim`).
+    pub filter_taken_out: Option<Ntag>,
     pub touch: Option<Rc<RefCell<TouchKeys>>>,
     pub gestures: Option<Rc<RefCell<UartFeed>>>,
     pub display: Display,
@@ -757,6 +759,7 @@ impl ProductBoard {
             gas,
             ee,
             rfid,
+            filter_taken_out: None,
             touch,
             gestures,
             display,

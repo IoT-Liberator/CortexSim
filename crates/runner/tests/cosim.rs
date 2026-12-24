@@ -109,6 +109,29 @@ fn the_same_requests_get_the_same_replies() {
     assert_eq!(talk(&script).0, first);
 }
 
+/// A filter goes in with its seconds of use, and `get` shows them and the outputs.
+#[test]
+fn a_filter_and_the_outputs() {
+    // A vector table and a core that spins.
+    let open = r#"{"op":"open","board":"vb4","image":[{"hex":"0010002009800008fee7fee7","at":"0x08008000"}],"start":"0x08008000"}"#;
+    let (r, ok) = talk(&[
+        open,
+        r#"{"op":"set","name":"filter_used_s","value":7}"#,
+        r#"{"op":"get"}"#,
+        r#"{"op":"set","name":"filter_tag","value":1}"#,
+        r#"{"op":"set","name":"filter_used_s","value":3600}"#,
+        r#"{"op":"get"}"#,
+        r#"{"op":"set","name":"filter_tag","value":0}"#,
+        r#"{"op":"get"}"#,
+    ]);
+    assert!(ok);
+    assert!(r[0].starts_with(r#"{"ok":true"#) && r[0].contains(r#""filter_tag","filter_used_s""#), "{}", r[0]);
+    assert!(r[1].starts_with(r#"{"ok":false,"error":{"kind":"request""#), "{}", r[1]);
+    assert!(!r[2].contains("filter_used_s") && r[2].contains(r#""ionizer":0"#), "{}", r[2]);
+    assert!(r[5].contains(r#""filter_used_s":3600"#), "{}", r[5]);
+    assert!(!r[7].contains("filter_used_s"), "{}", r[7]);
+}
+
 fn python(test: &str, envs: &[(&str, &Path)]) {
     let mut c = Command::new("python3");
     c.current_dir(root().join("tools")).args(["-B", "-m", "unittest", "-v", test]).env("CORTEXSIM_COSIM", SERVER);
