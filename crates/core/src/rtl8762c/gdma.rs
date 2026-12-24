@@ -252,6 +252,9 @@ impl Peripheral for Gdma {
             0x2C0..0x2E8 => Some(self.raw[kind(0x2C0)]),
             0x2E8..0x310 => Some(self.raw[kind(0x2E8)] & self.mask[kind(0x2E8)]),
             0x310..0x338 => Some(self.mask[kind(0x310)]),
+            // The clear registers are write-only. Drivers read them all the
+            // same, to set a bit; reading 0 clears nothing else (INFERRED).
+            0x338..0x360 => Some(0),
             0x360 => Some((0..5).fold(0, |v, k| v | u32::from(self.raw[k] & self.mask[k] != 0) << k)),
             0x398 => Some(u32::from(self.on)),
             0x3A0 => Some(self.ch.iter().enumerate().fold(0, |v, (n, c)| v | u32::from(c.on) << n)),

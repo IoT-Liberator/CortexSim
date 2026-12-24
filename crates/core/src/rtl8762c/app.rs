@@ -32,6 +32,7 @@ use crate::mcu::{Mcu, Stop};
 /// | `nv N` | size of the stored-data area in bytes, default 1024 |
 /// | `bind NAME F` | serve the ROM function NAME with the stand-in F |
 /// | `call MS A V...` | MS ms after the scheduler starts, call the application's function at A with up to four values, as the ROM would |
+/// | `post MS N B...` | MS ms after the scheduler starts, put an item of these bytes into the application's queue N, counted from 0 in order of creation, as the ROM would |
 /// | `stub NAME V` | answer the ROM function NAME with V and do nothing |
 /// | `returns NAME V` | what a stand-in returns on success |
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -51,6 +52,8 @@ pub struct Profile {
     pub binds: Vec<(String, String)>,
     /// Time in ms, function, arguments; in order of time.
     pub calls: Vec<(u32, u32, [u32; 4])>,
+    /// Time in ms, queue, item; in order of time.
+    pub posts: Vec<(u32, usize, Vec<u8>)>,
 }
 
 impl Default for Profile {
@@ -69,6 +72,7 @@ impl Default for Profile {
             returns: BTreeMap::new(),
             binds: Vec::new(),
             calls: Vec::new(),
+            posts: Vec::new(),
         }
     }
 }
@@ -125,6 +129,11 @@ impl Profile {
                 args[..rest.len()].copy_from_slice(rest);
                 self.calls.push((ms, f, args));
                 self.calls.sort_by_key(|c| c.0);
+            }
+            ("post", &[ms, n, ref item @ ..]) if (1..=64).contains(&item.len()) => {
+                let item = item.iter().map(|b| u8::try_from(*b).ok()).collect::<Option<_>>()?;
+                self.posts.push((ms, n as usize, item));
+                self.posts.sort_by_key(|p| p.0);
             }
             ("tick_ms", &[n]) if (1..=100).contains(&n) => self.tick_ms = n,
             ("seed", &[n]) => self.seed = n,

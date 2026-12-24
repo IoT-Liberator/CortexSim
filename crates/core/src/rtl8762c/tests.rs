@@ -781,7 +781,9 @@ fn memory_to_memory_on_every_channel() {
         assert_eq!(r(&m, GDMA + 0x58 * n + 0x1C), 64 | 1 << 12, "count and DONE");
         assert_eq!(r(&m, GDMA + 0x58 * n), RAM + 0x140);
         assert!(pending(&m, 20 + n as i32));
-        w(&m, GDMA + 0x338, 1 << n);
+        let clear = r(&m, GDMA + 0x338);
+        assert_eq!(clear, 0, "a read-modify-write clears one channel");
+        w(&m, GDMA + 0x338, clear | 1 << n);
         assert!(!pending(&m, 20 + n as i32));
         assert_eq!(errors(&m), []);
     }
@@ -947,7 +949,7 @@ fn uart_ready(m: &Mcu) {
     w(m, UART + 0x20, 0xC0);
     w(m, UART + 0x1C, 0x252 << 16);
     w(m, UART + 0x0C, 1);
-    w(m, UART + 0x08, 0x801);
+    w(m, UART + 0x08, 0x809);
 }
 fn send(m: &Mcu, d: &[u8]) {
     m.sys.p.f4.rtl.uart.borrow_mut().to_chip.extend(d.iter().map(|b| (m.now(), *b)));
