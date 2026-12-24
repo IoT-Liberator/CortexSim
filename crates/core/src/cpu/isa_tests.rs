@@ -2053,3 +2053,77 @@ fn long_branches_reach_everywhere() {
     }
     assert_eq!(forms.len(), 8, "all combinations of S, J1 and J2");
 }
+
+/// `add.w` between `adds` and `adcs`: a 64-bit sum as the compiler schedules
+/// it, run with one step at a time and in one go.
+#[test]
+fn a_carry_chain_after_a_conditional_move() {
+    let _held = crate::test_util::lock();
+    crate::init();
+    let sys = crate::sys();
+    // cmp r2,r3; it hi; movhi r3,r2; adds r0,#100; add.w r12,r6,#1;
+    // adcs r1,r1,#0; adcs r2,r10,#0; b .
+    let code = [0x429Au16, 0xBF88, 0x4613, 0x3064, 0xF106, 0x0C01, 0xF151, 0x0100, 0xF15A, 0x0200, 0xE7FE];
+    for r3 in [24831, 24832, 24833] {
+        for budget in [1, 2, 3, 100] {
+            let mut cpu = Cpu::new(0x20008000, 0x20002001);
+            let mut mem = crate::test_util::flat_memory(0x1000, 0x10000);
+            for (i, w) in code.iter().enumerate() {
+                mem.write16(0x20002000 + i as u32 * 2, *w);
+            }
+            for (r, v) in [(0, 13240), (2, 24832), (3, r3)] {
+                cpu.regs.r[r] = v;
+            }
+            for _ in 0..12 {
+                cpu.run(sys, &mut mem, budget);
+            }
+            assert_eq!((cpu.regs.r[0], cpu.regs.r[1], cpu.regs.r[2]), (13340, 0, 0), "r3 {r3}, budget {budget}");
+        }
+    }
+}
+
+/// A flag-setting instruction right behind an IT block sets its flags,
+/// whichever fused pair the two make: against one instruction at a time.
+#[test]
+fn flags_behind_an_it_block_do_not_depend_on_fusion() {
+    let _held = crate::test_util::lock();
+    crate::init();
+    let sys = crate::sys();
+    // Last in the block: mov r3,r2; mov r3,r8; movs/adds/subs/lsls/lsrs
+    // (which set no flags there); ldr/str/ldrb/strb/ldrh; ldr [sp]; push; pop;
+    // adr; add sp; uxtb; ldr lit; cmp r2,r3; cmp r2,#5; tst; muls.
+    let last = [
+        0x4613u16, 0x4643, 0x2305, 0x3305, 0x3B05, 0x0053, 0x0853, 0x189B, 0x1AD3, 0x680B, 0x600B, 0x780B, 0x700B, 0x880B, 0x9B00, 0x9300, 0xB408,
+        0xBC08, 0xA300, 0xB002, 0xB2D3, 0x4B02, 0x429A, 0x2A05, 0x4213, 0x4353,
+    ];
+    // Behind it: adds, subs, movs, lsls, lsrs, adds reg, cmp, cmp reg, tst, ands.
+    let behind = [0x3064u16, 0x3864, 0x2000, 0x0050, 0x0850, 0x1850, 0x2A00, 0x4290, 0x4210, 0x4010];
+    // it hi, with the condition true, false and false by equality.
+    for (a, b) in [(9, 5), (5, 9), (7, 7)] {
+        for first in last {
+            for second in behind {
+                // cmp r4,r5; it hi; first; second; b .
+                let code = [0x42ACu16, 0xBF88, first, second, 0xE7FE, 0, 0x1234, 0x5678, 0x1234, 0x5678];
+                let run = |fusion_off: bool| {
+                    super::thumb::fusion_off(fusion_off);
+                    let mut cpu = Cpu::new(0x20008000, 0x20002001);
+                    cpu.dsp = false;
+                    let mut mem = crate::test_util::flat_memory(0x1000, 0x10000);
+                    for (i, w) in code.iter().enumerate() {
+                        mem.write16(0x20002000 + i as u32 * 2, *w);
+                    }
+                    for (r, v) in [(0, 1000), (1, 0x2000_3000), (2, 0x8000_0001), (3, 1), (4, a), (5, b), (8, 0x55)] {
+                        cpu.regs.r[r] = v;
+                    }
+                    for _ in 0..12 {
+                        cpu.run(sys, &mut mem, 8);
+                    }
+                    super::thumb::fusion_off(false);
+                    assert!(cpu.fault.is_none(), "{first:04x} {second:04x}: {:?}", cpu.fault);
+                    (cpu.regs.r, cpu.regs.xpsr & 0xF000_0000)
+                };
+                assert_eq!(run(false), run(true), "it hi; {first:04x}; {second:04x} with {a} and {b}");
+            }
+        }
+    }
+}
