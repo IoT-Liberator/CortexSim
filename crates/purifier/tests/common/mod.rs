@@ -396,7 +396,7 @@ pub fn key_events_between(before: [u32; 4], after: [u32; 4]) -> Vec<(u32, bool)>
     v
 }
 
-/// A golden screen of the firmware repository (sim/renode/golden/ui), from
+/// A golden screen of the firmware repository (sim/golden/ui), from
 /// PEMU_GOLDEN_UI; None when unset.
 pub fn golden(name: &str) -> Option<Vec<u8>> {
     let dir = std::env::var("PEMU_GOLDEN_UI").ok()?;
