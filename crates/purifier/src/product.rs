@@ -588,6 +588,15 @@ fn deliver(sys: &System, link: usize, devices: &[Rc<RefCell<dyn Device>>], seria
     }
 }
 
+/// The flag of a reset request: the independent watchdog has another name on
+/// the GD32.
+fn cause_flag(why: &str) -> u32 {
+    match why {
+        "IWDG" | "FWDGT" => CSR_IWDGRSTF,
+        _ => CSR_SFTRSTF,
+    }
+}
+
 impl ProductBoard {
     /// An application ELF, started from its vector table.
     pub fn new(product: &'static Product, elf_bytes: &[u8], opts: ProductOptions) -> Result<Self, String> {
@@ -863,7 +872,7 @@ impl ProductBoard {
             let st = self.mcu.run_until(until, &mut hook);
             if let Stop::ResetRequest(why) = st {
                 // An internal reset also drives NRST low.
-                let cause = if why == "IWDG" { CSR_IWDGRSTF } else { CSR_SFTRSTF };
+                let cause = cause_flag(why);
                 self.reset(cause | CSR_PINRSTF, why);
                 continue;
             }
@@ -901,6 +910,14 @@ mod tests {
             let n = pins.len();
             assert_eq!(pins.into_iter().collect::<HashSet<_>>().len(), n, "{}", p.id);
         }
+    }
+
+    #[test]
+    fn a_watchdog_reset_keeps_its_cause_on_both_families() {
+        for why in ["IWDG", "FWDGT"] {
+            assert_eq!(cause_flag(why), CSR_IWDGRSTF);
+        }
+        assert_eq!(cause_flag("SYSRESETREQ"), CSR_SFTRSTF);
     }
 
     #[test]

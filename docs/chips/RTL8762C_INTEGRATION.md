@@ -80,6 +80,8 @@ returns nv_store 0        # what a stand-in returns on success
 bind unknown_1 timer_create     # serve this function with that stand-in
 call 500 0x810501 1 2     # 500 ms after the scheduler starts, call this
                           #   function of the application with these values
+post 500 0 1 0 0 0        # 500 ms after the scheduler starts, put an item of
+                          #   these bytes into the application's first queue
 stub some_function 0      # answer it with this, do nothing
 ```
 

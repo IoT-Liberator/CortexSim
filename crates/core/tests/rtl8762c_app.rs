@@ -201,6 +201,26 @@ fn the_host_can_stand_in_for_the_stack_and_two_runs_agree() {
 }
 
 #[test]
+fn the_profile_posts_items_at_their_time() {
+    let Some(img) = image() else { return };
+    let start = |line: &str| App::new(img, IMAGE, &table(), &Profile::parse(&format!("{PROFILE}\n{line}")).unwrap(), None).unwrap();
+    let mut a = start("post 20 0 1 0 0 0 2 0 0 0");
+    let mut b = app().unwrap();
+    run(&mut a, 19 * MS);
+    run(&mut b, 19 * MS);
+    let before = get(&b, ITEMS);
+    assert_eq!(get(&a, ITEMS), before);
+    run(&mut a, 25 * MS);
+    run(&mut b, 25 * MS);
+    assert_eq!((get(&a, ITEMS), get(&b, ITEMS)), (before + 1, before));
+    // Another size, or a queue that is not there: the run says so.
+    for line in ["post 20 0 1", "post 20 7 1 0 0 0 2 0 0 0"] {
+        let mut a = start(line);
+        assert_ne!(a.run_until(25 * MS), Stop::Reached, "{line}");
+    }
+}
+
+#[test]
 fn the_service_task_calls_the_application() {
     let Some(mut a) = app() else { return };
     run(&mut a, 200 * MS);
@@ -251,7 +271,7 @@ fn the_report_says_where_it_stopped_and_nothing_of_the_image() {
 fn profiles_with_mistakes_name_the_line() {
     let good = "stack 0x202C00\nheap 0x20C000 0x214000\n";
     assert!(Profile::parse(good).is_ok());
-    for bad in ["stack", "ram8 0x200000 256", "tick_ms 0", "returns queue_receive 1", "returns nobody 1", "returns nv_load 1", "bind x nobody", "call 1", "call 1 2 3 4 5 6 7", "what 1", "hook 12z"] {
+    for bad in ["stack", "ram8 0x200000 256", "tick_ms 0", "returns queue_receive 1", "returns nobody 1", "returns nv_load 1", "bind x nobody", "call 1", "call 1 2 3 4 5 6 7", "post 1 0", "post 1 0 256", "what 1", "hook 12z"] {
         let e = Profile::parse(&format!("{good}{bad}")).unwrap_err();
         assert_eq!(e, "profile line 3: not understood", "{bad}");
     }

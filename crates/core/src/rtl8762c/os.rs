@@ -348,10 +348,13 @@ impl Os {
     /// the Bluetooth stack in ROM would. False: no such queue, another item
     /// size, or no room.
     pub fn post(&mut self, m: &mut Mcu, n: usize, item: &[u8]) -> bool {
+        let sys = m.sys.clone();
+        self.post_item(&sys, &mut m.mem, n, item.to_vec())
+    }
+    fn post_item(&mut self, sys: &System, mem: &mut dyn Memory, n: usize, item: Vec<u8>) -> bool {
         let Some((h, q)) = self.queues.iter().nth(n) else { return false };
         let (h, fits) = (*h, q.item == item.len());
-        let sys = m.sys.clone();
-        fits && self.put(&sys, &mut m.mem, h, item.to_vec())
+        fits && self.put(sys, mem, h, item)
     }
 }
 
@@ -579,6 +582,12 @@ fn tick(o: &mut Os, c: &mut RomCall) -> Result<RomReturn, String> {
     }
     for (f, args) in calls {
         o.call(c.sys, f, args);
+    }
+    while o.p.posts.first().is_some_and(|p| u64::from(p.0) <= ms) {
+        let (_, n, item) = o.p.posts.remove(0);
+        if !o.post_item(c.sys, c.mem, n, item) {
+            return Err(format!("the profile's item for queue {n} at {ms} ms does not fit there"));
+        }
     }
     Ok(RomReturn::Unchanged)
 }

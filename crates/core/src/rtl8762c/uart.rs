@@ -15,6 +15,9 @@
 //! - the line counts as idle [`IDLE_BITS`] bit times after the last frame;
 //! - registers start at 0.
 //!
+//! Bit 3 of the FIFO control selects the DMA mode of the request pins on a
+//! 16550. The requests here follow the levels at 0x28 either way.
+//!
 //! The two flow-control bits of the modem register are stored and do
 //! nothing. New code of this repository.
 
@@ -191,7 +194,7 @@ impl Uart {
             0x04 if dlab => self.s.divisor = self.s.divisor & 0xFF | (v & 0xFF) << 8,
             // Received data (1) and line status (4) interrupts.
             0x04 if v & !5 == 0 => self.s.int_enable = v,
-            0x08 if v & !0x3F07 == 0 => {
+            0x08 if v & !0x3F0F == 0 => {
                 if v & 2 != 0 {
                     self.s.rx.clear();
                     self.s.overrun = false;
