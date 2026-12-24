@@ -133,6 +133,11 @@ For a co-simulation the boards have the same names
   0x20.
 - **The boot loader** is a made-up vector table at the start of the flash. A
   null pointer reads it through the boot alias.
+- **The update loader of the 4 Pro** is not known. `loader4.rs` is a stand-in for
+  tests of a sender, apart from the board: offer, `ready`, `ok`, 128-byte blocks
+  and one copy in flash. What only the real one could tell is a field of `Guess`,
+  with the 3H's behaviour as the default. Its `complaints` list what a strict
+  receiver could refuse.
 - The complementary outputs of TIMER0 and TIMER7 are reported and not
   modelled. PB15 has one and is also the display's data line; the model gives the
   pin to the display.
