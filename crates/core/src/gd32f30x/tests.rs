@@ -408,6 +408,26 @@ fn timer_channels_follow_the_afio_remap() {
     assert_eq!(errors(&m), 0);
 }
 
+/// A PWM output stopped with a period of 0 and started again by writing the
+/// next period alone.
+#[test]
+fn a_period_of_zero_is_left_by_the_next_one() {
+    let mut m = mcu();
+    w(&m, GPIOA, 0x4444_444B);
+    pwm(&m, TIMER1);
+    let wave = |m: &Mcu| m.sys.p.f4.pin_wave(0, 0);
+    run(&mut m, 200_000);
+    w(&m, TIMER1 + 0x2C, 0);
+    w(&m, TIMER1 + 0x34, 0);
+    run(&mut m, 200_000);
+    assert_eq!(wave(&m), Wave::Level(false));
+    w(&m, TIMER1 + 0x2C, 999);
+    w(&m, TIMER1 + 0x34, 250);
+    run(&mut m, 200_000);
+    assert!(matches!(wave(&m), Wave::Periodic { period_ps: 1_000_000_000, high_ps: 250_000_000, .. }), "{:?}", wave(&m));
+    assert_eq!(errors(&m), 0);
+}
+
 #[test]
 fn two_timers_on_one_pin() {
     let m = mcu();

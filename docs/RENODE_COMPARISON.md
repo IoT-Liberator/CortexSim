@@ -30,7 +30,7 @@ evidence in the firmware repository supports, or that there is none.
 | (none) | tests/leds.rs | 2 new | 2 |
 | (none; Renode has no reader) | tests/rfid.rs | 8 new | 8 |
 | nv.robot (extension) | tests/nv.rs | +1 new (tag fitted) | 1 |
-| (none; stock image) | tests/stock_v17.rs | 3 new | 3 |
+| (none; stock image) | tests/stock_v17.rs | 4 new | 4 |
 | (none; Renode erases at once) | tests/flash.rs | 3 new | 3 |
 | smoke.robot | tests/smoke.rs | 4 | 4 (erased loader sectors, see below) |
 | handoff.robot | tests/handoff.rs | 3 | 3 |
@@ -209,10 +209,10 @@ Two observations, no hardware evidence either way:
 - A `set_properties 2 2 true` that arrives during the display start-up
   (first ~3 s) is acknowledged with result 0 and has no effect. The test
   waits 12 s.
-- The stock image never addresses the CLRC663 (no I2C start at 0x28) and
-  logs that enabling the reader's interrupt failed. Whether the stock
-  reader path needs a line this board does not model (an IRQ pin) is
-  open.
+- With a tag fitted the stock image reads it behind its password. Earlier
+  versions of the reader model stopped a StopRx timer only at the end of an
+  answer. The firmware's timer then ran out during the answer, and it took the
+  tag for missing.
 
 ### Flash erase time and interrupted erases (no Renode counterpart)
 

@@ -106,15 +106,29 @@ For a co-simulation the boards have the same names
   meaning of the words after PM10 (an index, a flag) is what this
   project's firmware makes of them. Its control line does nothing by default,
   because that firmware holds it low and still expects frames; `pms_control`
-  makes low mean sleep.
+  makes low mean sleep, from power-on until the line is raised.
+- **The tag reader's CRC units and timers** follow the CLRC663 data sheet:
+  a timer with StopRx stops after the first 4 bits of the answer. CRCs other than
+  the 16-bit ones with a fixed preset are listed in `unmodelled`.
 - **The climate sensor** of the first three answers SHT4x commands. The part
   is not identified.
 - **The gas sensor** answers SGP30 commands. Its run times, 1 ms for the
   feature set among them, are not checked against a part. The raw values are those of the
   firmware's Renode model, not of a sensor in air.
-- **The touch controller** of the Elite has one register here (0x22, a bit per
-  key) and holds its line low while a key is touched.
-- **The gesture sensor** only sends what a test gives it.
+- **The touch controller** of the Elite is not identified. Register 0x22 has a
+  bit per key. The line falls when a key is touched and again when it is
+  released, and stays low until that register is read: a program that samples
+  the line instead takes a held key for a tap. The other registers only read
+  back what was written.
+- **The chime** of the Elite: a pulse on PA1 starts each note, while the tone on
+  PA7 never stops by itself. `chime` lists the notes; how long one is heard is
+  not known. `buzzer` alone says nothing about sound on this board.
+- **The gesture sensor** only sends what a test gives it. It does not answer the
+  set-up commands of its controller: the expected answer is not known.
+- **The country code** goes out behind the word `country_code`, on the `mb4a`
+  alone, as each controller takes it.
+- **The display command 0xCB** is not in the SSD1327's command table. It is
+  accepted and does nothing.
 - **The EEPROM** starts erased; the 4 (both boards) and 4 Pro get the family's marker text at
   0x20.
 - **The boot loader** is a made-up vector table at the start of the flash. A
@@ -133,7 +147,7 @@ cut, and the top Favorite level with and without a filter tag.
 
 `crates/purifier/tests/stock_products.rs` is optional and local. It takes
 private images through environment variables (`PEMU_MEB1_STOCK` and so on) and
-skips without them. They are not part of this repository, and no CI job runs
+skips without them. It checks the start, the filter tag, the contacts and the keys. They are not part of this repository, and no CI job runs
 them.
 
 When an interrupt preempts another handler, the return to a thread on the

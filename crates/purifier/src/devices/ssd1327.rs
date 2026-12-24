@@ -4,7 +4,9 @@
 //! with horizontal or vertical increment (remap bit 2), and the state a
 //! host sets: on/off, contrast, remap, start line, offset, multiplex,
 //! display mode. Commands with parameters are parsed by their parameter
-//! count (datasheet command table); unknown commands are counted.
+//! count (datasheet command table); unknown commands are counted. 0xCB is
+//! not in that table; firmware of these boards sends it once among the
+//! set-up commands, and here it does nothing (INFERRED: no parameter).
 //!
 //! Views: [`Ssd1327::ram_frame`] is the RAM as the host addresses it (what
 //! the firmware repository's goldens hold); [`Ssd1327::panel_frame`] is
@@ -195,7 +197,7 @@ impl Ssd1327 {
             0xAE => self.on = false,
             0xAF => self.on = true,
             0xA4..=0xA7 => self.mode = b,
-            0xB9 | 0xE3 | 0x2E | 0x2F => {}
+            0xB9 | 0xE3 | 0x2E | 0x2F | 0xCB => {}
             _ => self.unknown_commands += 1,
         }
     }
@@ -390,6 +392,14 @@ mod tests {
         // The fifth byte wrapped back to the window's first column and row.
         assert_eq!(s.ram[10 * 64 + 2], 0x9A);
         assert_eq!(s.gray(4, 10), 9);
+        assert_eq!(s.unknown_commands, 0);
+    }
+
+    #[test]
+    fn the_undocumented_command_takes_no_parameter() {
+        let mut s = Ssd1327::new((1, 12), (1, 14), (2, 6));
+        feed(&mut s, &[0xCB, 0xAF], &[]);
+        assert!(s.on);
         assert_eq!(s.unknown_commands, 0);
     }
 

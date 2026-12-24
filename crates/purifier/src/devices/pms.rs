@@ -87,6 +87,12 @@ impl Pms {
         }
     }
 
+    /// Asleep until the SET line rises: for a line that the firmware may
+    /// hold low from the start, which is no change of its level.
+    pub fn start_asleep(&mut self) {
+        self.awake = false;
+    }
+
     fn char_ps(&self) -> u64 {
         10 * 1_000_000_000_000 / self.baud as u64
     }
@@ -296,6 +302,16 @@ mod tests {
         let a: Vec<u8> = p.tx.iter().map(|b| b.1).collect();
         assert_eq!(&a[..3], &[0x16, 0x0B, 0x1F]);
         assert_eq!(a.iter().map(|&b| b as u32).sum::<u32>() % 256, 0);
+    }
+
+    #[test]
+    fn a_sensor_started_asleep_waits_for_its_line() {
+        let m = cortexsim_core::mcu::Mcu::new(&cortexsim_core::chip::STM32F412RE);
+        let mut p = Pms::new(6, 0, (0, 15));
+        p.start_asleep();
+        assert_eq!(p.next_ps(), None);
+        p.pin(&Io::new(&m.sys), &PinEvent { cycle: 0, port: 0, pin: 15, level: true });
+        assert!(p.next_ps().is_some());
     }
 
     #[test]

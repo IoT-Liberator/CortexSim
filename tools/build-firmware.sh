@@ -37,5 +37,5 @@ done
 version=$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"$/\1/p' Cargo.toml)
 test -n "$version"
 printf 'PEMU_PRODUCTS_VERSION="%s"\n' "$version" >> "$out.new"
-printf 'PEMU_GOLDEN_UI="%s"\n' "$root/sim/renode/golden/ui" >> "$out.new"
+printf 'PEMU_GOLDEN_UI="%s"\n' "$root/sim/golden/ui" >> "$out.new"
 mv "$out.new" "$out"

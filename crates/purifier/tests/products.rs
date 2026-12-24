@@ -340,9 +340,7 @@ fn runs_with_every_device_live(id: &str, from: Image) {
     s.property(3, if id == "za1" { 6 } else { 4 }, "35");
     assert_eq!(s.get(91, 3).parse::<u32>().unwrap() & !(1 << 5), 0, "faults");
     let (_, unknown, ignored) = s.b.display.counts();
-    // The SSD1327 start-up ends with 0xCB, which the datasheet does not
-    // list.
-    assert_eq!((unknown, ignored), (u64::from(id != "za1"), 0), "display commands");
+    assert_eq!((unknown, ignored), (0, 0), "display commands");
     assert!(s.b.display.on());
     assert!(s.b.display.frame().iter().any(|&p| p != 0), "a picture");
     assert!(s.b.reset_log.is_empty());
