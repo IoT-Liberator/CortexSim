@@ -554,6 +554,29 @@ mod tests {
         assert_eq!(m.resets, 1);
     }
 
+    /// Reset flags add up until firmware clears them. A power-on reset leaves only
+    /// its own, on every family.
+    #[test]
+    fn a_power_on_leaves_only_its_own_reset_flags() {
+        use crate::chip::{GD32F303RC, STM32F030C8};
+        const WATCHDOG: u32 = 1 << 29;
+        const SOFTWARE: u32 = 1 << 28;
+        for (chip, csr, power) in [
+            (&STM32F412RE, 0x4002_3874, 0x0E00_0000),
+            (&GD32F303RC, 0x4002_1024, 0x0C00_0000),
+            (&STM32F030C8, 0x4002_1024, 0x0C80_0000),
+        ] {
+            let mut m = Mcu::new(chip);
+            let flags = |m: &Mcu| r(m, csr) & 0xFF80_0000;
+            assert_eq!(flags(&m), power, "{}: at first", chip.name);
+            m.system_reset(WATCHDOG, None);
+            m.system_reset(SOFTWARE, None);
+            assert_eq!(flags(&m), power | WATCHDOG | SOFTWARE, "{}: nobody cleared them", chip.name);
+            m.system_reset(power & 0x0F00_0000, None);
+            assert_eq!(flags(&m), power, "{}: power-on", chip.name);
+        }
+    }
+
     /// An interrupt handler that uses the FPU saves the interrupted code's
     /// FPSCR in the lazily stacked frame, and the return restores it
     /// (ARMv7-M PreserveFPState, PopStack).
