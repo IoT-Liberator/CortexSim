@@ -520,6 +520,9 @@ fn fused_bcc_tail(
 /// through to the next boundary.
 #[inline(always)]
 fn fused_interlock_at(cpu: &mut Cpu, sys: &WasmSystem, pc: u32, boundary: u32, retired: u32) -> Option<u32> {
+    // The first instruction may have been the last of an IT block, which keeps
+    // it from setting flags. The one behind the block is not part of it.
+    cpu.it_suppress = false;
     if cpu.fault.is_some() {
         if boundary != pc {
             adv(cpu, pc, boundary.wrapping_sub(pc));
@@ -710,6 +713,9 @@ fn fused_subs_cmp_bcc(
 /// Near-zero cost (two predictable branches, fusion path only).
 #[inline(always)]
 fn fused_interlock(cpu: &mut Cpu, sys: &WasmSystem, pc: u32) -> Option<u32> {
+    // The first instruction may have been the last of an IT block, which keeps
+    // it from setting flags. The one behind the block is not part of it.
+    cpu.it_suppress = false;
     if cpu.fault.is_some() {
         return Some(0);
     }
