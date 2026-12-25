@@ -804,6 +804,87 @@ fn i2c_reports_a_missing_target_with_aerr() {
     assert_eq!(reports(&m, || w(&m, I2C0, 1 | 1 << 1)), 1, "SMBus");
 }
 
+const SCL: (u8, u8) = (1, 6);
+const SDA: (u8, u8) = (1, 7);
+
+/// The bus after a fault: START requested, SBSEND or not after a while.
+fn starts(m: &mut Mcu) -> bool {
+    w(m, I2C0, 1 | 1 << 8);
+    go(m, 2000);
+    r(m, I2C0 + 0x14) & 1 != 0
+}
+
+#[test]
+fn i2c_waits_for_a_held_line_and_a_stuck_controller() {
+    let mut m = mcu();
+    i2c(&m);
+    let sys = m.sys.clone();
+    let hub = &sys.p.f4;
+    hub.i2c_wire(&sys, 1, SCL, SDA);
+    hub.i2c_hold(&sys, 1, 2);
+    assert!(!starts(&mut m) && !hub.level(SDA.0, SDA.1));
+    assert_eq!(r(&m, I2C0 + 0x18), 2, "busy, not by this master");
+    // The peripheral's reset does not move the device. Clocks by hand do.
+    let gpio = 0x4001_0C00;
+    let ctl = r(&m, gpio);
+    w(&m, gpio, ctl & !(0xF << 24) | 6 << 24); // PB6 open drain
+    for left in [true, false] {
+        w(&m, gpio + 0x14, 1 << 6);
+        w(&m, gpio + 0x10, 1 << 6);
+        assert_eq!(!hub.level(SDA.0, SDA.1), left);
+    }
+    // The START that waited.
+    wait(&mut m, 1);
+    let mut m = mcu();
+    i2c(&m);
+    m.sys.p.f4.i2c_stick(1);
+    assert!(!starts(&mut m));
+    w(&m, I2C0, 1 << 15);
+    w(&m, I2C0, 0);
+    w(&m, I2C0 + 4, 8);
+    w(&m, I2C0 + 0x1C, 40);
+    assert!(starts(&mut m), "free after SRESET");
+}
+
+#[test]
+fn i2c_loses_arbitration_and_sees_a_bus_error_once() {
+    use crate::f4::I2cError;
+    for (error, flag, master) in [(I2cError::Arbitration, 1 << 9, false), (I2cError::Misplaced, 1 << 8, true)] {
+        let mut m = mcu();
+        i2c(&m);
+        assert!(starts(&mut m));
+        m.sys.p.f4.i2c_strike(1, error);
+        w(&m, I2C0 + 0x10, 0xA0);
+        go(&mut m, 2000);
+        assert_eq!(r(&m, I2C0 + 0x14) & 0x300, flag);
+        assert_eq!(r(&m, I2C0 + 0x18) & 1 != 0, master);
+        if !master {
+            w(&m, I2C0 + 0x14, 0);
+            assert!(starts(&mut m));
+        }
+    }
+}
+
+/// STOP too late: the target sends one more byte, and with its first bit low
+/// holds SDA.
+#[test]
+fn i2c_stop_behind_an_acknowledged_byte_blocks_the_bus() {
+    for (first, held) in [(0x30u8, 2), (0xB0, 0)] {
+        let mut m = mcu();
+        let d = i2c(&m);
+        d.borrow_mut().mem = std::array::from_fn(|i| first + i as u8);
+        w(&m, I2C0, 1 | 1 << 10);
+        address(&mut m, 0xA1);
+        r(&m, I2C0 + 0x18);
+        wait(&mut m, 0x40);
+        w(&m, I2C0, 1 | 1 << 9 | 1 << 10);
+        r(&m, I2C0 + 0x10);
+        go(&mut m, 4000);
+        assert_eq!(m.sys.p.f4.i2c_faults.get()[1].held, held);
+        assert_eq!(r(&m, I2C0 + 0x18) & 2 != 0, held > 0, "busy");
+    }
+}
+
 #[test]
 fn i2c_dma_read_ends_with_a_nack_on_the_last_byte() {
     let mut m = mcu();

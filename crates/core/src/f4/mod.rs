@@ -209,6 +209,28 @@ pub trait I2cDevice {
     fn stop(&mut self, _sys: &System) {}
 }
 
+/// What goes wrong once on an I2C bus, in the middle of a transfer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum I2cError {
+    /// Another level on SDA than the one sent: arbitration lost.
+    Arbitration,
+    /// A START or STOP where none belongs: bus error.
+    Misplaced,
+}
+
+/// Faults of one I2C bus, set by a test. Without them the bus is as wired.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct I2cFault {
+    /// SCL and SDA. Pulled up outside the chip.
+    pub pins: Option<((u8, u8), (u8, u8))>,
+    /// A device holds SDA low until it has seen this many clocks more.
+    pub held: u32,
+    /// The controller takes the free bus for busy, until its software reset.
+    pub stuck: bool,
+    /// For the next byte of a transfer.
+    pub error: Option<I2cError>,
+}
+
 /// A device on an SPI controller (full duplex, one byte per transfer).
 pub trait SpiDevice {
     fn transfer(&mut self, sys: &System, mosi: u8) -> u8;
@@ -399,6 +421,7 @@ pub struct F4Hub {
     /// RCC_CSR reset flags a system reset in progress adds.
     pub reset_flags: std::cell::Cell<u32>,
     pub i2c_devs: RefCell<[Vec<(u8, I2cRef)>; 4]>,
+    pub i2c_faults: std::cell::Cell<[I2cFault; 4]>,
     pub spi_devs: RefCell<[Option<SpiRef>; 6]>,
     /// AIRCR SYSRESETREQ or IWDG expiry: the board must reset the chip.
     pub reset_request: std::cell::Cell<Option<&'static str>>,
@@ -461,6 +484,7 @@ impl F4Hub {
             dma_requests: std::cell::Cell::new(0),
             tim_mms: std::cell::Cell::new([0; 16]),
             i2c_devs: RefCell::new(Default::default()),
+            i2c_faults: Default::default(),
             spi_devs: RefCell::new(Default::default()),
             reset_request: std::cell::Cell::new(None),
             irq_levels: RefCell::new(Vec::new()),
@@ -557,6 +581,81 @@ impl F4Hub {
         }
     }
 
+    fn i2c_fault(&self, bus: usize, f: impl FnOnce(&mut I2cFault)) -> I2cFault {
+        let mut all = self.i2c_faults.get();
+        f(&mut all[bus]);
+        self.i2c_faults.set(all);
+        all[bus]
+    }
+
+    /// The pins of a bus, high while nobody pulls them.
+    pub fn i2c_wire(&self, sys: &System, bus: usize, scl: (u8, u8), sda: (u8, u8)) {
+        self.i2c_fault(bus, |f| f.pins = Some((scl, sda)));
+        self.drive_pin(sys, scl.0, scl.1, Some(true));
+        self.drive_pin(sys, sda.0, sda.1, Some(true));
+    }
+
+    /// A device holds SDA low from now on, until it has seen `clocks` more
+    /// (`u32::MAX`: for good). 0 lets go.
+    pub fn i2c_hold(&self, sys: &System, bus: usize, clocks: u32) {
+        let f = self.i2c_fault(bus, |f| f.held = clocks);
+        if let Some((_, sda)) = f.pins {
+            self.drive_pin(sys, sda.0, sda.1, Some(clocks == 0));
+        }
+    }
+
+    /// The controller sees a busy bus until its software reset.
+    pub fn i2c_stick(&self, bus: usize) {
+        self.i2c_fault(bus, |f| f.stuck = true);
+    }
+
+    /// One error in the next byte of a transfer.
+    pub fn i2c_strike(&self, bus: usize, error: I2cError) {
+        self.i2c_fault(bus, |f| f.error = Some(error));
+    }
+
+    /// A STOP after a received byte that was acknowledged. The device already
+    /// sends the next one, `byte`. With its first bit low there is no STOP: SDA
+    /// stays low until a bit is high, and the controller keeps the bus busy.
+    pub(crate) fn i2c_overrun(&self, sys: &System, bus: usize, byte: u8) -> bool {
+        let low = byte.leading_zeros();
+        if low > 0 {
+            self.i2c_stick(bus);
+            self.i2c_hold(sys, bus, low);
+        }
+        low > 0
+    }
+
+    /// Whether a master sees the bus taken by others.
+    pub(crate) fn i2c_taken(&self, bus: usize) -> bool {
+        let f = self.i2c_faults.get()[bus];
+        f.stuck || f.held > 0
+    }
+
+    pub(crate) fn i2c_unstick(&self, bus: usize) {
+        self.i2c_fault(bus, |f| f.stuck = false);
+    }
+
+    /// The error that hits the byte ending now. A held SDA loses arbitration.
+    pub(crate) fn i2c_error(&self, bus: usize) -> Option<I2cError> {
+        let mut e = None;
+        let f = self.i2c_fault(bus, |f| e = f.error.take());
+        e.or((f.held > 0).then_some(I2cError::Arbitration))
+    }
+
+    /// A rising edge of SCL that the firmware makes with the pin as an output.
+    fn i2c_clock(&self, sys: &System, port: u8, pin: u8) {
+        for bus in 0..4 {
+            let f = self.i2c_faults.get()[bus];
+            if f.held == 0 || f.held == u32::MAX || f.pins.is_none_or(|p| p.0 != (port, pin)) {
+                continue;
+            }
+            if self.ports.borrow()[port as usize].mode(pin) == 1 {
+                self.i2c_hold(sys, bus, f.held - 1);
+            }
+        }
+    }
+
     /// A GPIO input level seen by EXTI: raise the line on the configured
     /// edge when SYSCFG routes this port to it.
     pub fn pin_changed(&self, sys: &System, port: u8, pin: u8, old: bool, new: bool) {
@@ -565,6 +664,9 @@ impl F4Hub {
         }
         let now = Self::now(sys);
         self.sig.emit(sys, now, signals::HwEvent::Pin { port, pin, level: new });
+        if new {
+            self.i2c_clock(sys, port, pin);
+        }
         if new && matches!((port, pin, self.sig.wkup_pins.get()), (0, 0, 1 | 3 | 5 | 7) | (2, 0, 2 | 3 | 6 | 7) | (2, 1, 4..=7)) {
             self.sig.wkup_edge.set(true);
         }

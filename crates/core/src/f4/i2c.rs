@@ -4,11 +4,12 @@
 //! from CCR and the APB1 clock (9 SCL periods per byte). Targets attach
 //! through [`super::I2cDevice`]. DMA requests (DMAEN) with the automatic
 //! NACK of the last byte (LAST) are modelled. Slave mode, 10-bit addressing,
-//! SMBus, PEC and multi-master arbitration are not: enabling them is
-//! reported.
+//! SMBus and PEC are not: enabling them is reported. A test can hold SDA,
+//! keep the bus busy, or make a byte lose arbitration or end in a bus error
+//! ([`super::I2cFault`]).
 
 use super::dma::Request;
-use super::{Domain, F4Hub};
+use super::{Domain, F4Hub, I2cError};
 use crate::peripherals::Peripheral;
 use crate::system::System;
 
@@ -17,6 +18,8 @@ const ADDR: u32 = 1 << 1;
 const BTF: u32 = 1 << 2;
 const RXNE: u32 = 1 << 6;
 const TXE: u32 = 1 << 7;
+const BERR: u32 = 1 << 8;
+const ARLO: u32 = 1 << 9;
 const AF: u32 = 1 << 10;
 const OVR: u32 = 1 << 11;
 
@@ -69,6 +72,8 @@ pub struct I2c {
     btf_sr1_read: bool,
     /// Receiver: waiting for ADDR to clear before the first byte.
     rx_after_addr: bool,
+    /// The last received byte was acknowledged: the target goes on sending.
+    open: bool,
 }
 
 impl I2c {
@@ -98,6 +103,7 @@ impl I2c {
             sb_sr1_read: false,
             btf_sr1_read: false,
             rx_after_addr: false,
+            open: false,
         }
     }
 
@@ -152,6 +158,10 @@ impl I2c {
         }
         // Pending START has priority once the current byte is done.
         if self.cr1 & (1 << 8) != 0 && self.sr1 & SB == 0 && !(self.msl && self.sr1 & ADDR != 0) {
+            if !self.msl && sys.p.f4.i2c_taken(self.slot()) {
+                // START waits for a free bus.
+                return;
+            }
             self.op = Some((Op::Start, self.after(sys, now, 1)));
             return;
         }
@@ -183,10 +193,25 @@ impl I2c {
                 break;
             }
             self.op = None;
+            if matches!(op, Op::Addr { .. } | Op::Tx { .. } | Op::Rx) {
+                match sys.p.f4.i2c_error(self.slot()) {
+                    // The transfer goes on after a bus error in master mode.
+                    Some(I2cError::Misplaced) => self.sr1 |= BERR,
+                    Some(I2cError::Arbitration) => {
+                        // Back to slave mode, without a STOP on the bus.
+                        self.sr1 = self.sr1 & !(TXE | BTF) | ARLO;
+                        (self.msl, self.busy, self.tra) = (false, false, false);
+                        (self.dr, self.target) = (None, None);
+                        break;
+                    }
+                    None => {}
+                }
+            }
             match op {
                 Op::Start => {
                     self.cr1 &= !(1 << 8);
                     self.sr1 |= SB;
+                    self.open = false;
                     self.sr1 &= !(TXE | BTF);
                     self.msl = true;
                     self.busy = true;
@@ -232,6 +257,7 @@ impl I2c {
                     let no_ack = self.cr1 & (1 << 10) == 0;
                     let nack = last || if self.cr1 & (1 << 11) != 0 { self.pos_nack } else { no_ack };
                     self.pos_nack = no_ack;
+                    self.open = !nack;
                     if self.sr1 & RXNE != 0 {
                         // DR still full: the byte waits in the shift
                         // register and the clock is stretched (BTF).
@@ -249,6 +275,10 @@ impl I2c {
                 }
                 Op::Stop => {
                     self.cr1 &= !(1 << 9);
+                    if std::mem::take(&mut self.open) {
+                        let next = self.dev(sys, |d| d.read(sys) as u32).unwrap_or(0xFF) as u8;
+                        sys.p.f4.i2c_overrun(sys, self.slot(), next);
+                    }
                     self.dev(sys, |d| {
                         d.stop(sys);
                         0
@@ -269,6 +299,10 @@ impl I2c {
     fn sync(&mut self, sys: &System) -> u64 {
         let now = F4Hub::now(sys);
         self.advance(sys, now);
+        if self.cr1 & (1 << 8) != 0 {
+            // The bus may have become free.
+            self.kick(sys, now);
+        }
         now
     }
 }
@@ -325,7 +359,7 @@ impl Peripheral for I2c {
                 self.sr1
             }
             0x18 => {
-                let v = u32::from(self.msl) | u32::from(self.busy) << 1 | u32::from(self.tra) << 2;
+                let v = u32::from(self.msl) | u32::from(self.busy || sys.p.f4.i2c_taken(self.slot())) << 1 | u32::from(self.tra) << 2;
                 if self.addr_sr1_read && self.sr1 & ADDR != 0 {
                     self.sr1 &= !ADDR;
                     self.addr_sr1_read = false;
@@ -358,6 +392,7 @@ impl Peripheral for I2c {
                     // SWRST: the peripheral is held in reset.
                     let keep = (self.index, self.base, self.irq_ev, self.irq_er);
                     *self = I2c::new(keep.0, keep.1, keep.2, keep.3);
+                    sys.p.f4.i2c_unstick(self.slot());
                     self.cr1 = v & (1 << 15);
                     self.update_irq(sys);
                     return;

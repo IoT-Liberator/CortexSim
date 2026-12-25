@@ -188,6 +188,8 @@ impl Board {
             i2c[3].push((0x10, touch.clone()));
             hub.spi_devs.borrow_mut()[2] = Some(oled.clone());
         }
+        hub.i2c_wire(&mcu.sys, 1, (1, 6), (1, 7));
+        hub.i2c_wire(&mcu.sys, 3, (0, 8), (2, 9));
         // Fan: clock on PA1 (TIM5_CH2), FG on PA0, brake on PC2. Door
         // switch on PB4 (open reads 1), rear button on PC12 (pressed 0).
         let fan = Rc::new(RefCell::new(Fan::new(opts.fan, (0, 1), (0, 0), (2, 2))));

@@ -5,12 +5,12 @@
 //! Targets attach through `F4Hub::i2c_devs`.
 //!
 //! Reported when used: 10-bit addresses, slave general call, SMBus, ARP,
-//! PEC, disabled stretching, SMBus alert. No other master exists on the
-//! bus, so LOSTARB and BERR never come up, and SADDR0/SADDR1 are stored
-//! only.
+//! PEC, disabled stretching, SMBus alert. LOSTARB and BERR come up when a
+//! test asks for them (`F4Hub::i2c_strike`, `i2c_hold`). SADDR0/SADDR1 are
+//! stored only.
 
 use super::{dma_line, req};
-use crate::f4::{Domain, F4Hub, I2cDevice};
+use crate::f4::{Domain, F4Hub, I2cDevice, I2cError};
 use crate::peripherals::Peripheral;
 use crate::system::System;
 
@@ -26,6 +26,8 @@ const ADDSEND: u32 = 1 << 1;
 const BTC: u32 = 1 << 2;
 const RBNE: u32 = 1 << 6;
 const TBE: u32 = 1 << 7;
+const BERR: u32 = 1 << 8;
+const LOSTARB: u32 = 1 << 9;
 const AERR: u32 = 1 << 10;
 /// Flags cleared by writing 0.
 const ERRORS: u32 = 0xDF00;
@@ -79,6 +81,8 @@ pub struct I2c {
     stat0_read: bool,
     /// POAP: acknowledge the byte being received, decided one byte ahead.
     next_ack: bool,
+    /// The last received byte was acknowledged: the target goes on sending.
+    open: bool,
 }
 
 impl I2c {
@@ -103,6 +107,7 @@ impl I2c {
             target: None,
             stat0_read: false,
             next_ack: true,
+            open: false,
         }
     }
 
@@ -154,6 +159,9 @@ impl I2c {
             }
         }
         if self.ctl0 & START != 0 {
+            if self.phase == Phase::Idle && sys.p.f4.i2c_taken(self.index as usize) {
+                return; // START waits for a free bus
+            }
             self.begin(sys, Op::Start, at);
         } else if self.ctl0 & STOP != 0 {
             if self.phase == Phase::Idle {
@@ -184,7 +192,8 @@ impl I2c {
             self.data = Some(b);
             self.stat |= RBNE;
         }
-        if !ack || last {
+        self.open = ack && !last;
+        if !self.open {
             self.phase = Phase::Ended;
         }
     }
@@ -195,6 +204,19 @@ impl I2c {
                 break;
             }
             self.op = None;
+            if matches!(op, Op::Address(_) | Op::Send(_) | Op::Receive) {
+                match sys.p.f4.i2c_error(self.index as usize) {
+                    // The transfer goes on after a bus error in master mode.
+                    Some(I2cError::Misplaced) => self.stat |= BERR,
+                    Some(I2cError::Arbitration) => {
+                        // Back to slave mode, without a STOP on the bus.
+                        self.off();
+                        self.stat = LOSTARB;
+                        break;
+                    }
+                    None => {}
+                }
+            }
             match op {
                 Op::Start => {
                     self.ctl0 &= !START;
@@ -205,6 +227,7 @@ impl I2c {
                     }
                     self.tr = false;
                     self.stat0_read = false;
+                    self.open = false;
                 }
                 Op::Address(b) => {
                     let read = b & 1 != 0;
@@ -231,6 +254,10 @@ impl I2c {
                 Op::Receive => self.received(sys),
                 Op::Stop => {
                     self.ctl0 &= !STOP;
+                    if std::mem::take(&mut self.open) {
+                        let next = self.with_target(sys, |d| d.read(sys)).unwrap_or(0xFF);
+                        sys.p.f4.i2c_overrun(sys, self.index as usize, next);
+                    }
                     self.with_target(sys, |d| d.stop(sys));
                     self.target = None;
                     self.phase = Phase::Idle;
@@ -249,6 +276,10 @@ impl I2c {
     fn sync(&mut self, sys: &System) -> u64 {
         let now = F4Hub::now(sys);
         self.advance(sys, now);
+        if self.ctl0 & START != 0 {
+            // The bus may have become free.
+            self.kick(sys, now);
+        }
         now
     }
 
@@ -288,7 +319,8 @@ impl Peripheral for I2c {
             }
             0x18 => {
                 let master = self.phase != Phase::Idle;
-                let v = u32::from(master) | u32::from(master) << 1 | u32::from(self.tr) << 2;
+                let busy = master || sys.p.f4.i2c_taken(self.index as usize);
+                let v = u32::from(master) | u32::from(busy) << 1 | u32::from(self.tr) << 2;
                 if self.stat0_read && self.stat & ADDSEND != 0 {
                     self.stat &= !ADDSEND;
                     if self.tr {
@@ -327,6 +359,7 @@ impl Peripheral for I2c {
                     // Held in reset.
                     *self = I2c::new(self.index, self.base, self.irq_ev, self.irq_er);
                     self.ctl0 = SRESET;
+                    sys.p.f4.i2c_unstick(self.index as usize);
                 } else {
                     self.ctl0 = v & 0x7FFF;
                     if v & I2CEN == 0 {
