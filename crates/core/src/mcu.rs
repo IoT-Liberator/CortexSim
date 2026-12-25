@@ -179,6 +179,13 @@ impl Mcu {
         self.sys.p.f4.clocks.borrow().cycle_at_ps(ns as u128 * 1000)
     }
 
+    /// The core stands still while time goes on, as behind a long interrupt,
+    /// and then goes on where it was.
+    pub fn stand_still(&mut self, on: bool) {
+        self.halted = on;
+        self.cpu.sleeping = on;
+    }
+
     /// Execute one instruction (debugging aid; no event servicing).
     pub fn step(&mut self) -> u32 {
         let sys = self.sys.clone();

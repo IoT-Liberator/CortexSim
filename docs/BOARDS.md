@@ -30,6 +30,13 @@ and TIM2 are USART0, I2C0 and TIMER1 of the GD32.
 | Fan clock, tach | PB5, PB4 | PA1, PA0 | PA1, PA0 | PB8, PB9 | PA1, PA0 |
 | Guard, lid (high: open) | PA5, - | PB4, PD2 | PB4, PD2 | PC4, PA5 | PB4, - |
 
+A test can break an I2C bus of these boards through `sys.p.f4`: `i2c_hold` lets a
+device hold SDA low until it has seen some clocks, `i2c_stick` leaves the
+controller busy until its software reset, and `i2c_strike` makes one byte lose
+arbitration or end in a bus error. A STOP that comes after one acknowledged byte
+too many blocks the bus by itself, if the next bit is low. `Mcu::stand_still`
+stops the core while time goes on, as a long interrupt does.
+
 The smaller ones, with a STM32F030C8 that runs at 48 MHz from its internal
 oscillator and the program at 0x08002000:
 

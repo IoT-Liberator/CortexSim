@@ -416,7 +416,21 @@ fn word(b: &[u8], at: usize) -> u32 {
     u32::from_le_bytes([b[at], b[at + 1], b[at + 2], b[at + 3]])
 }
 
+/// Number of an I2C bus, its SCL and its SDA.
+type BusPins = (usize, Pin, Pin);
+
 impl Product {
+    /// The I2C buses whose pins are known, all pulled up on the board.
+    fn i2c_pins(&self) -> &'static [BusPins] {
+        match self.id {
+            "meb1" => &[(1, (B, 8), (B, 9)), (3, (A, 8), (C, 9))],
+            "mb5" | "mb5a" => &[(1, (B, 6), (B, 7))],
+            "vb4" => &[(2, (B, 10), (B, 11))],
+            "za1" => &[(1, (B, 6), (B, 7)), (2, (B, 10), (B, 11))],
+            _ => &[],
+        }
+    }
+
     pub fn by_id(id: &str) -> Option<&'static Product> {
         PRODUCTS.into_iter().find(|p| p.id == id)
     }
@@ -680,6 +694,9 @@ impl ProductBoard {
             if let Some(d) = &touch {
                 bus.push((touch_keys::ADDRESS, d.clone()));
             }
+        }
+        for &(bus, scl, sda) in p.i2c_pins() {
+            hub.i2c_wire(&sys, bus, scl, sda);
         }
         let display = match p.panel {
             Panel::Ssd1327 { dc, reset } => {
