@@ -18,8 +18,6 @@ const ADDR: u32 = 1 << 1;
 const BTF: u32 = 1 << 2;
 const RXNE: u32 = 1 << 6;
 const TXE: u32 = 1 << 7;
-const BERR: u32 = 1 << 8;
-const ARLO: u32 = 1 << 9;
 const AF: u32 = 1 << 10;
 const OVR: u32 = 1 << 11;
 
@@ -194,17 +192,17 @@ impl I2c {
             }
             self.op = None;
             if matches!(op, Op::Addr { .. } | Op::Tx { .. } | Op::Rx) {
-                match sys.p.f4.i2c_error(self.slot()) {
-                    // The transfer goes on after a bus error in master mode.
-                    Some(I2cError::Misplaced) => self.sr1 |= BERR,
-                    Some(I2cError::Arbitration) => {
-                        // Back to slave mode, without a STOP on the bus.
-                        self.sr1 = self.sr1 & !(TXE | BTF) | ARLO;
-                        (self.msl, self.busy, self.tra) = (false, false, false);
-                        (self.dr, self.target) = (None, None);
-                        break;
-                    }
-                    None => {}
+                let error = sys.p.f4.i2c_error(self.slot());
+                if let Some(error) = error {
+                    error.note(&mut self.sr1);
+                }
+                // The transfer goes on after a bus error in master mode.
+                if error == Some(I2cError::Arbitration) {
+                    // Back to slave mode, without a STOP on the bus.
+                    self.sr1 &= !(TXE | BTF);
+                    (self.msl, self.busy, self.tra) = (false, false, false);
+                    (self.dr, self.target) = (None, None);
+                    break;
                 }
             }
             match op {

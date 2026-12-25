@@ -218,6 +218,17 @@ pub enum I2cError {
     Misplaced,
 }
 
+impl I2cError {
+    /// Set `BERR` or `ARLO` of a status register, `LOSTARB` on the GD32.
+    pub(crate) fn note(self, status: &mut u32) {
+        let bit = match self {
+            Self::Misplaced => 8,
+            Self::Arbitration => 9,
+        };
+        *status |= 1 << bit;
+    }
+}
+
 /// Faults of one I2C bus, set by a test. Without them the bus is as wired.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct I2cFault {

@@ -26,8 +26,6 @@ const ADDSEND: u32 = 1 << 1;
 const BTC: u32 = 1 << 2;
 const RBNE: u32 = 1 << 6;
 const TBE: u32 = 1 << 7;
-const BERR: u32 = 1 << 8;
-const LOSTARB: u32 = 1 << 9;
 const AERR: u32 = 1 << 10;
 /// Flags cleared by writing 0.
 const ERRORS: u32 = 0xDF00;
@@ -205,16 +203,17 @@ impl I2c {
             }
             self.op = None;
             if matches!(op, Op::Address(_) | Op::Send(_) | Op::Receive) {
-                match sys.p.f4.i2c_error(self.index as usize) {
-                    // The transfer goes on after a bus error in master mode.
-                    Some(I2cError::Misplaced) => self.stat |= BERR,
-                    Some(I2cError::Arbitration) => {
-                        // Back to slave mode, without a STOP on the bus.
-                        self.off();
-                        self.stat = LOSTARB;
-                        break;
-                    }
-                    None => {}
+                let error = sys.p.f4.i2c_error(self.index as usize);
+                if error == Some(I2cError::Arbitration) {
+                    // Back to slave mode, without a STOP on the bus.
+                    self.off();
+                }
+                if let Some(error) = error {
+                    error.note(&mut self.stat);
+                }
+                // The transfer goes on after a bus error in master mode.
+                if self.phase == Phase::Idle {
+                    break;
                 }
             }
             match op {
