@@ -492,16 +492,22 @@ impl Peripherals {
 
 
 impl Peripherals {
-    /// STM32F0: whether clearing the clock enable `bits` of register `reg`
-    /// stops a model in the middle of something.
-    pub fn f0_gate_stops(&self, reg: usize, bits: u32) -> bool {
-        let Some(chip) = self.chip else { return false };
-        chip.gates
-            .iter()
-            .filter(|g| usize::from(g.reg) == reg && bits & (1 << g.bit) != 0)
-            .filter_map(|g| self.slot_by_name(g.name))
+    /// Deliver every F0 clock edge, even if a different peripheral in the
+    /// same register cannot model the transition.
+    pub fn f0_clock_gates(&self, sys: &System, reg: usize, old: u32, new: u32) -> bool {
+        let Some(chip) = self.chip else { return true };
+        let mut supported = true;
+        for g in chip.gates {
+            let bit = 1 << g.bit;
+            if usize::from(g.reg) != reg || (old ^ new) & bit == 0 {
+                continue;
+            }
+            let Some(raw) = self.slot_by_name(g.name) else { continue };
             // SAFETY: as in `each_slot`.
-            .any(|raw| unsafe { &*raw }.try_borrow().is_ok_and(|p| p.is_enabled()))
+            supported &= unsafe { &*raw }.try_borrow_mut()
+                .is_ok_and(|mut p| p.clock_gate(sys, new & bit != 0));
+        }
+        supported
     }
 
     /// The system space of an ARMv6-M chip: no bit-band, no byte lanes.

@@ -10,7 +10,7 @@
 //!
 //! Reported as firmware errors: a system clock above 48 MHz, HCLK above
 //! 24 MHz without a flash wait state (RM0360 §3.5.1), PLL settings changed
-//! while the PLL runs, turning a clock gate off under a running model.
+//! while the PLL runs, gating a running model without suspend support.
 
 use super::{now_ps, F4Hub, LSI_HZ};
 use crate::f4::Clocks;
@@ -205,8 +205,7 @@ impl Rcc {
             sys.strict_unmodelled(self.base + offset, true);
         }
         let v = v & ENR_MASK[i];
-        if sys.p.f0_gate_stops(i, self.enr[i] & !v) {
-            // A stopped clock would freeze the peripheral; the models run on.
+        if !sys.p.f0_clock_gates(sys, i, self.enr[i], v) {
             sys.strict_unmodelled(self.base + offset, true);
         }
         self.enr[i] = v;

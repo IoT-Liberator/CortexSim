@@ -34,6 +34,13 @@ const TE: u32 = 1 << 3;
 const PCE: u32 = 1 << 10;
 const RTOEN: u32 = 1 << 23;
 
+/// INFERRED: a clock-gated frame retains the remaining fraction of its
+/// bit time. The board interface transports frames, not line transitions.
+struct ClockStop {
+    at: u128,
+    bit_ps: u128,
+}
+
 pub struct Usart {
     index: u8,
     base: u32,
@@ -53,6 +60,7 @@ pub struct Usart {
     receiving: Option<(u32, u128)>,
     idle_at: Option<u128>,
     rto_at: Option<u128>,
+    stopped: Option<ClockStop>,
 }
 
 impl Usart {
@@ -68,6 +76,7 @@ impl Usart {
             receiving: None,
             idle_at: None,
             rto_at: None,
+            stopped: None,
         }
     }
 
@@ -102,18 +111,19 @@ impl Usart {
     fn update(&self, sys: &System) {
         let f = |f: u32, en: bool| self.isr & f != 0 && en;
         let c = |b: u32| self.cr1 & 1 << b != 0;
-        let level = self.cr1 & UE != 0
+        let running = self.stopped.is_none();
+        let level = running && self.cr1 & UE != 0
             && (f(TXE, c(7)) || f(TC, c(6)) || f(RXNE | ORE, c(5)) || f(IDLE, c(4)) || f(PE, c(8))
                 || f(RTOF, c(26)) || f(CMF, c(14)) || f(ORE, self.cr3 & 1 != 0));
         sys.p.f4.irq_level(sys, self.irq, self.base, level);
         let (tx, rx) = if self.index == 1 { (Req::Usart1Tx, Req::Usart1Rx) } else { (Req::Usart2Tx, Req::Usart2Rx) };
-        sys.p.f4.f0.dma_level(sys, tx, self.on(TE) && self.cr3 & 1 << 7 != 0 && self.isr & TXE != 0);
-        sys.p.f4.f0.dma_level(sys, rx, self.on(RE) && self.cr3 & 1 << 6 != 0 && self.isr & RXNE != 0);
+        sys.p.f4.f0.dma_level(sys, tx, running && self.on(TE) && self.cr3 & 1 << 7 != 0 && self.isr & TXE != 0);
+        sys.p.f4.f0.dma_level(sys, rx, running && self.on(RE) && self.cr3 & 1 << 6 != 0 && self.isr & RXNE != 0);
     }
 
     /// Move the TDR into the shift register from `at` on.
     fn start_tx(&mut self, sys: &System, at: u128) {
-        if self.shifting.is_some() || !self.on(TE) {
+        if self.stopped.is_some() || self.shifting.is_some() || !self.on(TE) {
             return;
         }
         let at = at.max(self.tx_from);
@@ -128,7 +138,7 @@ impl Usart {
     }
 
     fn start_rx(&mut self, sys: &System, at: u128) {
-        if self.receiving.is_some() || !self.on(RE) || self.bit_ps(sys) == 0 {
+        if self.stopped.is_some() || self.receiving.is_some() || !self.on(RE) || self.bit_ps(sys) == 0 {
             return;
         }
         if let Some(b) = sys.p.f4.uart_rx.borrow_mut()[self.index as usize].pop_front() {
@@ -161,7 +171,57 @@ impl Usart {
         }
     }
 
+    fn suspend(&mut self, sys: &System, now: u128) -> bool {
+        if self.stopped.is_some() || self.cr1 & UE == 0 {
+            return true;
+        }
+        // Finish events on the edge. A byte still in TDR and the
+        // initial TE idle interval are also subject to the gate.
+        self.advance(sys, now);
+        if self.is_enabled() {
+            let count = &sys.p.f4.f0.usart_interruptions[self.index as usize - 1];
+            count.set(count.get().saturating_add(1));
+        }
+        let bit_ps = self.bit_ps(sys);
+        self.stopped = Some(ClockStop { at: now, bit_ps });
+        bit_ps != 0 || !self.is_enabled()
+    }
+
+    fn resume(&mut self, sys: &System, now: u128) -> bool {
+        let Some(stop) = &self.stopped else { return true };
+        let bit = self.bit_ps(sys);
+        if stop.bit_ps == 0 && !self.is_enabled() && self.tdr.is_none()
+            && self.idle_at.is_none() && self.rto_at.is_none()
+        {
+            // UE can precede a usable baud rate. No deadline to scale.
+            self.stopped = None;
+            self.advance(sys, now);
+            return true;
+        }
+        if bit == 0 || stop.bit_ps == 0 {
+            // No valid source for a suspended frame. Keep the event off
+            // the scheduler until a valid enable edge or a peripheral reset.
+            return false;
+        }
+        // Only the unspent part scales if PCLK changed while gated.
+        let rebase = |deadline: &mut u128| {
+            let remaining = deadline.saturating_sub(stop.at);
+            *deadline = now + (remaining * bit).div_ceil(stop.bit_ps);
+        };
+        rebase(&mut self.tx_from);
+        if let Some((_, end)) = &mut self.shifting { rebase(end); }
+        if let Some((_, end)) = &mut self.receiving { rebase(end); }
+        if let Some(end) = &mut self.idle_at { rebase(end); }
+        if let Some(end) = &mut self.rto_at { rebase(end); }
+        self.stopped = None;
+        self.advance(sys, now);
+        true
+    }
+
     fn advance(&mut self, sys: &System, now: u128) {
+        if self.stopped.is_some() {
+            return;
+        }
         while let Some((d, end)) = self.shifting.filter(|s| s.1 <= now) {
             sys.p.f4.uart_tx.borrow_mut()[self.index as usize].push(UartByte { cycle: cycle_of(sys, end), byte: d as u8 });
             self.shifting = None;
@@ -267,6 +327,7 @@ impl Peripheral for Usart {
                 self.cr1 = v & 0x1FFF_FFFD;
                 if v & UE == 0 {
                     // Transfers are abandoned, flags return to reset (§23.7.1).
+                    self.stopped = None;
                     self.shifting = None;
                     self.tdr = None;
                     self.receiving = None;
@@ -316,7 +377,17 @@ impl Peripheral for Usart {
         sys.request_resched();
     }
 
+    fn clock_gate(&mut self, sys: &System, enabled: bool) -> bool {
+        let now = now_ps(sys);
+        let supported = if enabled { self.resume(sys, now) } else { self.suspend(sys, now) };
+        self.update(sys);
+        supported
+    }
+
     fn next_event(&self, sys: &System) -> Option<u64> {
+        if self.stopped.is_some() {
+            return None;
+        }
         let mut t = self.shifting.map(|s| s.1);
         if self.shifting.is_none() && self.tdr.is_some() && self.on(TE) {
             t = Some(self.tx_from);
@@ -439,3 +510,6 @@ mod tests {
         assert_eq!(r(&m, U1 + 0xC), 0x10);
     }
 }
+
+#[cfg(test)]
+mod clock_tests;
