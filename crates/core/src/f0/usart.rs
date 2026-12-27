@@ -36,9 +36,19 @@ const RTOEN: u32 = 1 << 23;
 
 /// INFERRED: a clock-gated frame retains the remaining fraction of its
 /// bit time. The board interface transports frames, not line transitions.
-struct ClockStop {
-    at: u128,
-    bit_ps: u128,
+#[derive(Clone, Copy)]
+enum ClockStop {
+    Idle,
+    CyclesPerBit(u128),
+    PicosecondsPerBit(u128),
+}
+
+/// A bit can span a whole number of core cycles even when one cycle
+/// cannot be represented in picoseconds (e.g. HCLK at 48 MHz).
+fn cycles_per_bit(sys: &System, bit_ps: u128) -> Option<u128> {
+    let hz = super::clocks(sys).hclk as u128;
+    let cycles = (bit_ps * hz).div_ceil(PS);
+    (cycles != 0 && cycles * PS / hz == bit_ps).then_some(cycles)
 }
 
 pub struct Usart {
@@ -171,6 +181,16 @@ impl Usart {
         }
     }
 
+    /// Running deadlines are absolute picoseconds. At a stop, replace
+    /// each one by its remaining duration in the units of ClockStop.
+    fn map_deadlines(&mut self, map: impl Fn(u128) -> u128) {
+        self.tx_from = map(self.tx_from);
+        if let Some((_, end)) = &mut self.shifting { *end = map(*end); }
+        if let Some((_, end)) = &mut self.receiving { *end = map(*end); }
+        self.idle_at = self.idle_at.map(&map);
+        self.rto_at = self.rto_at.map(map);
+    }
+
     fn suspend(&mut self, sys: &System, now: u128) -> bool {
         if self.stopped.is_some() || self.cr1 & UE == 0 {
             return true;
@@ -181,38 +201,40 @@ impl Usart {
         if self.is_enabled() {
             let count = &sys.p.f4.f0.usart_interruptions[self.index as usize - 1];
             count.set(count.get().saturating_add(1));
+        } else if self.tdr.is_none() && self.idle_at.is_none() && self.rto_at.is_none()
+            && (!self.on(TE) || self.tx_from <= now)
+        {
+            self.stopped = Some(ClockStop::Idle);
+            return true;
         }
-        let bit_ps = self.bit_ps(sys);
-        self.stopped = Some(ClockStop { at: now, bit_ps });
-        bit_ps != 0 || !self.is_enabled()
+        let bit = self.bit_ps(sys);
+        if let Some(rate) = cycles_per_bit(sys, bit) {
+            let at = F4Hub::now(sys);
+            self.map_deadlines(|end| cycle_of(sys, end).saturating_sub(at) as u128);
+            self.stopped = Some(ClockStop::CyclesPerBit(rate));
+        } else {
+            self.map_deadlines(|end| end.saturating_sub(now));
+            self.stopped = Some(ClockStop::PicosecondsPerBit(bit));
+        }
+        bit != 0
     }
 
     fn resume(&mut self, sys: &System, now: u128) -> bool {
-        let Some(stop) = &self.stopped else { return true };
+        use ClockStop::*;
+        let Some(stop) = self.stopped else { return true };
         let bit = self.bit_ps(sys);
-        if stop.bit_ps == 0 && !self.is_enabled() && self.tdr.is_none()
-            && self.idle_at.is_none() && self.rto_at.is_none()
-        {
-            // UE can precede a usable baud rate. No deadline to scale.
-            self.stopped = None;
-            self.advance(sys, now);
-            return true;
+        match (stop, cycles_per_bit(sys, bit)) {
+            (Idle, _) => {} // No pending timer needs a clock yet.
+            _ if bit == 0 => return false,
+            (PicosecondsPerBit(0), _) => return false,
+            (CyclesPerBit(old), Some(new)) => {
+                let at = F4Hub::now(sys);
+                self.map_deadlines(|left| ps_at(sys, at + (left * new).div_ceil(old) as u64));
+            }
+            (CyclesPerBit(old) | PicosecondsPerBit(old), _) => {
+                self.map_deadlines(|left| now + (left * bit).div_ceil(old));
+            }
         }
-        if bit == 0 || stop.bit_ps == 0 {
-            // No valid source for a suspended frame. Keep the event off
-            // the scheduler until a valid enable edge or a peripheral reset.
-            return false;
-        }
-        // Only the unspent part scales if PCLK changed while gated.
-        let rebase = |deadline: &mut u128| {
-            let remaining = deadline.saturating_sub(stop.at);
-            *deadline = now + (remaining * bit).div_ceil(stop.bit_ps);
-        };
-        rebase(&mut self.tx_from);
-        if let Some((_, end)) = &mut self.shifting { rebase(end); }
-        if let Some((_, end)) = &mut self.receiving { rebase(end); }
-        if let Some(end) = &mut self.idle_at { rebase(end); }
-        if let Some(end) = &mut self.rto_at { rebase(end); }
         self.stopped = None;
         self.advance(sys, now);
         true

@@ -26,8 +26,7 @@ fn feed(m: &Mcu, b: u8) {
     m.sys.p.rx_byte(&m.sys, U1, b);
 }
 
-#[test]
-fn gate_72_cycles_into_a_4170_cycle_frame() {
+fn usart_at_48_mhz() -> Mcu {
     let mut m = clocked();
     w(&m, 0x4002_2000, 0x11); // one flash wait state
     w(&m, RCC + 4, 10 << 18);
@@ -36,6 +35,12 @@ fn gate_72_cycles_into_a_4170_cycle_frame() {
     w(&m, RCC + 4, 10 << 18 | 2); // 48 MHz, PCLK = HCLK
     w(&m, U1 + 12, 417);
     w(&m, U1, UE | TE);
+    m
+}
+
+#[test]
+fn gate_72_cycles_into_a_4170_cycle_frame() {
+    let mut m = usart_at_48_mhz();
     run(&mut m, 4200);
     w(&m, U1 + 0x28, 0x53);
     run(&mut m, 72);
@@ -238,4 +243,81 @@ fn idle_receiver_does_not_consume_a_new_frame_while_stopped() {
     assert_eq!(r(&m, U1 + 0x24), 0x41);
     assert_eq!(m.sys.p.f4.f0.usart_interruptions[0].get(), 0);
     assert_clean(&m);
+}
+
+fn phase_sweep(divider: u64) {
+    // At 48 MHz, one cycle spans 20833 and one third picoseconds.
+    // Vary the phases of all three edges independently.
+    for start in 0..3 {
+        for before in 72..75 {
+            for paused in 48_070..48_073 {
+                let mut m = usart_at_48_mhz();
+                run(&mut m, 4200 + start);
+                w(&m, U1 + 0x28, 0x53);
+                run(&mut m, before);
+                gate(&m, false);
+                if divider == 2 {
+                    w(&m, RCC + 4, 10 << 18 | 2 | 4 << 8);
+                }
+                run(&mut m, paused);
+                gate(&m, true);
+                let remaining = (4170 - before) * divider;
+                let due = m.now() + remaining;
+                run(&mut m, remaining - 1);
+                assert_eq!(r(&m, U1 + 0x1C) & TC, 0);
+                run(&mut m, 1);
+                assert_eq!(r(&m, U1 + 0x1C) & TC, TC, "{start}, {before}, {paused}");
+                assert_eq!(sent(&m, 1), [(due, 0x53)]);
+                assert_clean(&m);
+            }
+        }
+    }
+}
+
+#[test]
+fn gate_phase_does_not_add_a_cycle_at_48_mhz() {
+    phase_sweep(1);
+}
+
+#[test]
+fn changed_prescaler_preserves_fractional_phase() {
+    phase_sweep(2);
+}
+
+#[test]
+fn idle_receiver_can_be_reclocked_after_an_early_enable() {
+    let mut m = clocked();
+    w(&m, U1 + 12, 80);
+    w(&m, U1, UE | RE);
+    gate(&m, false);
+    w(&m, RCC + 0x30, 2);
+    gate(&m, true);
+    w(&m, RCC + 0x30, 0);
+    feed(&m, 0x41);
+    run(&mut m, 801);
+    assert_eq!(r(&m, U1 + 0x1c) & RXNE, RXNE);
+    assert_eq!(r(&m, U1 + 0x24), 0x41);
+    assert_clean(&m);
+}
+
+#[test]
+fn an_independent_kernel_can_take_half_a_core_cycle_per_baud_tick() {
+    for source in [0, 1] {
+        let mut m = clocked();
+        w(&m, RCC + 4, 8 << 4); // HCLK and PCLK at 4 MHz
+        w(&m, RCC + 0x30, 1); // USART1 on SYSCLK at 8 MHz
+        w(&m, U1 + 12, 81); // 40.5 core cycles per bit
+        w(&m, U1, UE | TE);
+        w(&m, U1 + 0x28, 1);
+        run(&mut m, 471);
+        gate(&m, false);
+        run(&mut m, 500);
+        w(&m, RCC + 0x30, source);
+        gate(&m, true);
+        let remaining = if source == 0 { 678 } else { 339 };
+        run(&mut m, remaining);
+        assert_eq!(r(&m, U1 + 0x1c) & TC, TC);
+        assert_eq!(sent(&m, 1), [(971 + remaining, 1)]);
+        assert_clean(&m);
+    }
 }
