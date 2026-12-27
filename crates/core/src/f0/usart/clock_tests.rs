@@ -388,3 +388,34 @@ fn interruption_history_survives_peripheral_reset() {
     assert_eq!(m.sys.p.f4.f0.first_usart_interruption[1].get(), None);
     assert_clean(&m);
 }
+
+#[test]
+fn two_prescaler_changes_preserve_every_partial_kernel_tick() {
+    for div in [2u64, 4, 8, 16] {
+        for before in 65..=80 {
+            let mut m = clocked();
+            let lower = (div.ilog2() + 3) << 8;
+            w(&m, RCC + 4, lower);
+            w(&m, U1 + 12, 80);
+            w(&m, U1, UE | TE);
+            run(&mut m, 800 * div);
+            w(&m, U1 + 0x28, 1);
+            w(&m, U1 + 0x28, 2);
+            run(&mut m, before);
+            gate(&m, false);
+            w(&m, RCC + 4, 0);
+            run(&mut m, 500);
+            gate(&m, true);
+            run(&mut m, 70);
+            gate(&m, false);
+            w(&m, RCC + 4, lower);
+            run(&mut m, 500);
+            gate(&m, true);
+            let due = m.now() + 800 * div - before - 70 * div;
+            run(&mut m, 1600 * div);
+            assert_clean(&m);
+            let actual = sent(&m, 1);
+            assert_eq!(actual, [(due, 1), (due + 800 * div, 2)], "{div} {before}");
+        }
+    }
+}

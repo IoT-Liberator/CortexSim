@@ -209,11 +209,12 @@ impl Usart {
         }
         let kernel = self.kernel_hz(sys);
         let core = u128::from(super::clocks(sys).hclk);
-        // Keep the finest shared tick when the clocks are synchronous.
-        // SYSCLK can shift several ticks per core cycle. Unrelated
-        // clocks retain picosecond precision.
+        // PCLK can be HCLK / 16. Keep that fraction even after switching
+        // back to a faster clock: a second pause can land between kernel
+        // ticks left over from the first. SYSCLK can also exceed HCLK.
+        // Unrelated clocks retain picosecond precision.
         let units_per_second = if kernel != 0 && core.max(kernel).is_multiple_of(core.min(kernel)) {
-            core.max(kernel)
+            core.max(kernel) * 16
         } else {
             PS
         };
