@@ -1167,11 +1167,11 @@ fn dp_fma(fpscr: u32, acc0: u64, a0: u64, b0: u64, sub: bool, neg: bool) -> (u64
     }
 }
 /// int32 -> DP (exact: |x| < 2^53; RMode cannot bite).
-fn dp_from_int(iv: u32, signed: bool) -> u64 {
-    let (sign, mag) = if signed && (iv as i32) < 0 {
-        (1u32, (iv as i32).unsigned_abs() as u128)
+fn dp_from_int(integer: u32, signed: bool) -> u64 {
+    let (sign, mag) = if signed && (integer as i32) < 0 {
+        (1u32, (integer as i32).unsigned_abs() as u128)
     } else {
-        (0u32, iv as u128)
+        (0u32, integer as u128)
     };
     pack_exact(sign, mag, 0, false, 0, &FMT_DP).0
 }
