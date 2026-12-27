@@ -112,6 +112,19 @@ pub struct Rtc {
     backup_epoch: u32,
 }
 
+impl F4Hub {
+    /// Synchronize both sides of a clock edge. A disable/enable pair can
+    /// occur without a single intervening RTC access or scheduled event.
+    pub(crate) fn set_rtc_hz(&self, sys: &System, hz: u32) {
+        if self.rtc_hz.get() != hz {
+            sys.p.f4_service(sys, "RTC");
+            self.rtc_hz.set(hz);
+            sys.p.f4_service(sys, "RTC");
+            sys.request_resched();
+        }
+    }
+}
+
 impl Rtc {
     pub fn new(base: u32, irq_wkup: u16, irq_alarm: u16) -> Self {
         Rtc {

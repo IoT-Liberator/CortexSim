@@ -761,6 +761,27 @@ fn the_wake_up_line_needs_its_interrupt_enable() {
 }
 
 #[test]
+fn rtc_clock_stop_preserves_alarm_b_without_counting_stopped_time() {
+    let mut b = rtc();
+    b.w(RTC + 0x0C, 1 << 7);
+    b.run(2_000);
+    // 32 kHz / 10 gives a 5,000-cycle SSR tick at 16 MHz.
+    b.w(RTC + 0x10, 9 << 16 | 7);
+    b.w(RTC + 0x20, 0x8080_8080);
+    b.w(RTC + 0x48, 15 << 24);
+    b.w(RTC + 8, 1 << 9);
+    b.w(RTC + 0x0C, 0);
+    b.run(10_000);
+    b.w(RCC + 0x70, 2 << 8);
+    b.run(80_000);
+    b.w(RCC + 0x70, 2 << 8 | 1 << 15);
+    b.run(34_999);
+    assert_eq!(b.r(RTC + 0x0C) & (1 << 9), 0);
+    b.run(1);
+    assert_ne!(b.r(RTC + 0x0C) & (1 << 9), 0);
+}
+
+#[test]
 fn the_rtc_unlock_sequence_works_from_any_state() {
     let b = rtc();
     b.w(RTC + 0x24, 0xCA);

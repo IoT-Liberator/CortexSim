@@ -33,6 +33,9 @@ fn target_stretches_at_address_until_software_clears_addr() {
         assert!(sys.p.i2c_inject_start(sys, channel, 0x4d, false));
         assert_eq!(r(&m, base + 0x18), (0x4d << 17) | 0x8009);
         assert!(pending(&m, irq));
+        assert!(!sys.p.i2c_inject_stop(sys, channel));
+        assert!(!sys.p.i2c_inject_start(sys, channel, 0x4d, true));
+        assert_eq!(r(&m, base + 0x18), (0x4d << 17) | 0x8009);
         assert!(!sys.p.i2c_inject_write(sys, channel, 0x81));
         w(&m, base + 0x1c, 1 << 3);
         assert!(sys.p.i2c_inject_write(sys, channel, 0x82));

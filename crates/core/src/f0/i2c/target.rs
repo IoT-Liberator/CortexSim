@@ -126,10 +126,13 @@ impl I2c {
     }
 
     pub(super) fn target_stop(&mut self, sys: &System) -> bool {
-        if !matches!(self.phase, Phase::Target(_)) {
-            return false;
+        // STOP, like repeated START, requires SCL high. The selected
+        // target holds it low until software clears the address flag.
+        match self.phase {
+            Phase::Target(Target::Address) => return false,
+            Phase::Target(_) => self.release_target(),
+            _ => return false,
         }
-        self.release_target();
         self.isr = self.isr & !BUSY | STOPF;
         self.cr2 &= !NACK;
         self.phase = Phase::Idle;

@@ -516,6 +516,21 @@ mod tests {
     }
 
     #[test]
+    fn rtc_clock_stop_without_intervening_reads_restarts_the_alarm_period() {
+        let mut m = alarm_clock(15 << 24);
+        run(&mut m, 30_000);
+        w(&m, 0x4002_1020, 2 << 8);
+        run(&mut m, 160_000);
+        w(&m, 0x4002_1020, 2 << 8 | 1 << 15);
+        assert_eq!(r(&m, RTC + 0xC) & 1 << 8, 0);
+        run(&mut m, 139_999);
+        assert!(!pending(&m, 2));
+        run(&mut m, 1);
+        assert!(pending(&m, 2));
+        assert_clean(&m);
+    }
+
+    #[test]
     fn rtc_partial_compare_repeats_and_rechecks_after_flag_clear() {
         let mut m = alarm_clock(2 << 24 | 1);
         for (i, ssr) in [5, 1, 5, 1].into_iter().enumerate() {
