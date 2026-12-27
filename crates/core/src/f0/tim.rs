@@ -30,7 +30,9 @@ use crate::system::System;
 /// and give no readback guarantee. These experiments provide no register storage.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum TimerBusMode {
-    /// Pass every access to the ordinary timer model and its strict checks.
+    /// Pass accesses to the ordinary timer model and its strict checks.
+    /// Selecting this mode clears earlier overrides. A subsequent call
+    /// to [`TimerBus::set_read_value`] can still override a specific read.
     #[default]
     Strict,
     /// Return zero for the observed word probes.
@@ -62,12 +64,36 @@ const PROBES: [(u32, ProbeAccess); 5] = [
 #[derive(Default)]
 pub struct TimerBus {
     mode: Cell<TimerBusMode>,
+    reads: [Cell<Option<u32>>; PROBES.len()],
+    starts: [Cell<u64>; 18],
     counts: [Cell<(u64, u64)>; PROBES.len()],
 }
 
 impl TimerBus {
+    /// Select a common baseline, clearing all per-word read overrides.
+    /// Access and counter-start counts remain cumulative.
     pub fn set_mode(&self, mode: TimerBusMode) {
         self.mode.set(mode);
+        for value in &self.reads {
+            value.set(None);
+        }
+    }
+
+    /// Override reads at one clocked word, leaving write handling and
+    /// every other address unchanged. Returns false outside the probe set.
+    pub fn set_read_value(&self, address: u32, value: u32) -> bool {
+        let Some(i) = Self::probe(address) else { return false };
+        self.reads[i].set(Some(value));
+        true
+    }
+
+    /// Count CR1 writes that raised CEN on this timer, in every mode.
+    /// Hardware triggers and writes that leave CEN high are excluded.
+    pub fn counter_starts(&self, timer: u8) -> Option<u64> {
+        match timer {
+            1 | 3 | 6 | 14..=17 => Some(self.starts[timer as usize].get()),
+            _ => None,
+        }
     }
 
     fn probe(address: u32) -> Option<usize> {
@@ -81,13 +107,13 @@ impl TimerBus {
     }
 
     pub(super) fn read(&self, address: u32) -> Option<u32> {
-        let value = match self.mode.get() {
-            TimerBusMode::Strict => return None,
-            TimerBusMode::ReadZero => 0,
-            TimerBusMode::ReadBit0 => 1,
-            TimerBusMode::ReadHigh => u32::MAX,
-        };
         let i = Self::probe(address)?;
+        let value = self.reads[i].get().or_else(|| match self.mode.get() {
+            TimerBusMode::Strict => None,
+            TimerBusMode::ReadZero => Some(0),
+            TimerBusMode::ReadBit0 => Some(1),
+            TimerBusMode::ReadHigh => Some(u32::MAX),
+        })?;
         let (reads, writes) = self.counts[i].get();
         self.counts[i].set((reads + 1, writes));
         Some(value)
@@ -889,6 +915,8 @@ impl Tim {
                 self.cr1 = if v & 0x60 != 0 && was & 0x60 != 0 { v & !DIR | was & DIR } else { v };
                 bad(was & CEN != 0 && (was ^ v) & 0x60 != 0 && was & 0x60 == 0);
                 if v & CEN != 0 && was & CEN == 0 {
+                    let starts = &sys.p.f4.f0.timer_bus.starts[self.index as usize];
+                    starts.set(starts.get() + 1);
                     self.trgo(sys, now, 1);
                 }
             }

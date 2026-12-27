@@ -340,6 +340,85 @@ fn timer_probes_account_for_reads_and_neutral_writes() {
 }
 
 #[test]
+fn a_read_override_is_local_to_one_word_and_one_chip() {
+    let a = clocked();
+    let b = clocked();
+    let bus = &a.sys.p.f4.f0.timer_bus;
+    let word = T6 + SMCR;
+    assert!(!bus.set_read_value(word + 1, 6));
+    assert!(!bus.set_read_value(T3 + SMCR, 6));
+    assert!(bus.set_read_value(word, 6));
+    assert_eq!(r(&a, word), 6);
+    r(&a, T14 + SMCR);
+    w(&a, word, 0);
+    r(&b, word);
+    assert_eq!(errors(&a), [T14 + SMCR, word]);
+    assert_eq!(errors(&b), [word]);
+    assert_eq!(bus.counts(word), Some((1, 0)));
+}
+
+#[test]
+fn probe_values_do_not_authorize_writes_or_survive_mode_selection() {
+    let m = clocked();
+    let bus = &m.sys.p.f4.f0.timer_bus;
+    bus.set_mode(TimerBusMode::ReadBit0);
+    let words = [T6 + SMCR, T14 + CR2, T14 + SMCR, T16 + SMCR, T17 + SMCR];
+    for (i, &word) in words.iter().enumerate() {
+        assert!(bus.set_read_value(word, 0x8000_0000 | i as u32));
+    }
+    for (i, &word) in words.iter().enumerate() {
+        assert_eq!(r(&m, word), 0x8000_0000 | i as u32);
+        w(&m, word, 1 << 31);
+    }
+    assert_eq!(errors(&m), words);
+    bus.set_mode(TimerBusMode::ReadBit0);
+    for word in words {
+        assert_eq!(r(&m, word), 1);
+        assert_eq!(bus.counts(word), Some((2, 0)));
+    }
+    assert!(bus.set_read_value(T16 + SMCR, 0));
+    bus.set_mode(TimerBusMode::Strict);
+    r(&m, T16 + SMCR);
+    w(&m, T16 + SMCR, 0);
+    assert_eq!(errors(&m)[5..], [T16 + SMCR; 2]);
+}
+
+#[test]
+fn hardware_trigger_does_not_count_as_a_software_start() {
+    let mut m = clocked();
+    w(&m, A, 0x2800_2000);
+    w(&m, A + 0x20, 1 << 24); // PA6 AF1, TIM3_CH1
+    w(&m, T3 + CCMR1, 1);
+    w(&m, T3 + CCER, 1);
+    w(&m, T3 + SMCR, 5 << 4 | 6); // TI1FP1, trigger mode
+    run(&mut m, 5);
+    m.sys.p.f4.drive_pin(&m.sys, 0, 6, Some(true));
+    assert_eq!(r(&m, T3 + CR1) & 1, 1);
+    let bus = &m.sys.p.f4.f0.timer_bus;
+    assert_eq!(bus.counter_starts(3), Some(0));
+    w(&m, T3 + CR1, 0);
+    w(&m, T3 + CR1, 1);
+    bus.set_mode(TimerBusMode::ReadZero);
+    assert_eq!(bus.counter_starts(3), Some(1));
+    assert_clean(&m);
+}
+
+#[test]
+fn timer_start_counts_distinguish_equal_final_states() {
+    let m = clocked();
+    let bus = &m.sys.p.f4.f0.timer_bus;
+    for value in [1, 1, 0, 1, 0] {
+        w(&m, T6 + CR1, value);
+    }
+    assert_eq!(r(&m, T6 + CR1), r(&m, T14 + CR1));
+    assert_eq!(bus.counter_starts(6), Some(2));
+    assert_eq!(bus.counter_starts(14), Some(0));
+    assert_eq!(bus.counter_starts(2), None);
+    assert_eq!(bus.counter_starts(255), None);
+    assert_clean(&m);
+}
+
+#[test]
 fn timer_probes_never_mask_other_offsets_or_writes() {
     let m = clocked();
     let bus = &m.sys.p.f4.f0.timer_bus;
