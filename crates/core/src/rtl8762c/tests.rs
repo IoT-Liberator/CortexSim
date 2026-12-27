@@ -792,12 +792,13 @@ fn memory_to_memory_on_every_channel() {
 #[test]
 fn a_long_copy_splits_words_and_fills_from_a_fixed_address() {
     let mut m = chip();
+    let pattern = |i: u32| i.wrapping_mul(0x0101_0101);
     for i in 0..4095 {
-        m.mem.write32(RAM + 0x1000 + 4 * i, i * 0x0101_0101);
+        m.mem.write32(RAM + 0x1000 + 4 * i, pattern(i));
     }
     dma(&m, 0, RAM + 0x1000, RAM + 0x8000, widths(W32, W8), 4095, (0, 0));
     go(&mut m, 60); // 1024 bytes per slice
-    assert!((0..4095).all(|i| m.mem.read32(RAM + 0x8000 + 4 * i) == i * 0x0101_0101));
+    assert!((0..4095).all(|i| m.mem.read32(RAM + 0x8000 + 4 * i) == pattern(i)));
     assert_eq!(m.mem.read32(RAM + 0x8000 + 4 * 4095), 0);
     // Fixed source, falling destination.
     dma(&m, 1, RAM + 0x1004, RAM + 0x20C, 2 << 9 | 1 << 7 | widths(W32, W32), 3, (0, 0));

@@ -368,7 +368,6 @@ impl Peripheral for Rtc {
     fn write(&mut self, sys: &System, offset: u32, v: u32) {
         let extra = match offset {
             0x08 => 0x7 | 1 << 9 | 1 << 10 | 1 << 13 | 1 << 14 | 1 << 15,
-            0x44 => !0,
             _ => 0,
         };
         if !Self::modelled(offset) || v & extra != 0 {
@@ -474,6 +473,95 @@ mod tests {
         assert_clean(&m);
         w(&m, CRC + 0x14, 1);
         assert_eq!(errors(&m), [CRC + 0x14], "no programmable polynomial");
+    }
+
+    const RTC: u32 = 0x4000_2800;
+
+    fn alarm_clock(compare: u32) -> crate::mcu::Mcu {
+        let mut m = clocked();
+        w(&m, 0x4000_7000, 1 << 8);
+        w(&m, 0x4002_1024, 1);
+        run(&mut m, 700);
+        w(&m, 0x4002_1020, 2 << 8 | 1 << 15);
+        w(&m, RTC + 0x24, 0xCA);
+        w(&m, RTC + 0x24, 0x53);
+        w(&m, RTC + 0xC, 1 << 7);
+        run(&mut m, 500);
+        // 8 MHz core, 40 kHz LSI. SSR runs 7..0 in steps of 20,000 core cycles.
+        w(&m, RTC + 0x10, 99 << 16 | 7);
+        w(&m, RTC + 0x1C, 0x8080_8080);
+        w(&m, RTC + 0x44, compare);
+        w(&m, RTC + 8, 1 << 8 | 1 << 12);
+        w(&m, RTC + 0xC, 0);
+        w(&m, 0x4001_0400, 1 << 17);
+        w(&m, 0x4001_0408, 1 << 17);
+        m
+    }
+
+    #[test]
+    fn rtc_full_compare_interrupts_on_zero_before_the_calendar_rolls() {
+        let mut m = alarm_clock(15 << 24);
+        run(&mut m, 139_999);
+        assert!(!pending(&m, 2));
+        run(&mut m, 1);
+        assert!(pending(&m, 2));
+        assert_eq!(r(&m, RTC + 0x28), 0);
+        assert_eq!(r(&m, RTC), 0);
+        r(&m, RTC + 4);
+        w(&m, RTC + 0xC, 0);
+        run(&mut m, 20_000);
+        assert_eq!(r(&m, RTC), 1);
+        assert_eq!(r(&m, RTC + 0xC) & 1 << 8, 0);
+        assert_clean(&m);
+    }
+
+    #[test]
+    fn rtc_clock_stop_without_intervening_reads_restarts_the_alarm_period() {
+        let mut m = alarm_clock(15 << 24);
+        run(&mut m, 30_000);
+        w(&m, 0x4002_1020, 2 << 8);
+        run(&mut m, 160_000);
+        w(&m, 0x4002_1020, 2 << 8 | 1 << 15);
+        assert_eq!(r(&m, RTC + 0xC) & 1 << 8, 0);
+        run(&mut m, 139_999);
+        assert!(!pending(&m, 2));
+        run(&mut m, 1);
+        assert!(pending(&m, 2));
+        assert_clean(&m);
+    }
+
+    #[test]
+    fn rtc_partial_compare_repeats_and_rechecks_after_flag_clear() {
+        let mut m = alarm_clock(2 << 24 | 1);
+        for (i, ssr) in [5, 1, 5, 1].into_iter().enumerate() {
+            run(&mut m, if i == 0 { 39_999 } else { 79_999 });
+            assert_eq!(r(&m, RTC + 0xC) & 1 << 8, 0);
+            run(&mut m, 1);
+            assert_ne!(r(&m, RTC + 0xC) & 1 << 8, 0);
+            assert_eq!(r(&m, RTC + 0x28), ssr);
+            r(&m, RTC + 4);
+            w(&m, RTC + 0xC, 0);
+        }
+        assert_clean(&m);
+    }
+
+    #[test]
+    fn rtc_alarm_compare_obeys_protection_and_rejects_reserved_bits() {
+        let mut m = alarm_clock(15 << 24 | 8);
+        w(&m, RTC + 0x44, 0);
+        run(&mut m, 320_000);
+        assert!(!pending(&m, 2));
+        assert_eq!(r(&m, RTC + 0x44), 15 << 24 | 8);
+        w(&m, RTC + 8, 0);
+        w(&m, RTC + 0x24, 0xFF);
+        w(&m, RTC + 0x44, 0);
+        assert_eq!(r(&m, RTC + 0x44), 15 << 24 | 8);
+        assert_clean(&m);
+        w(&m, RTC + 0x24, 0xCA);
+        w(&m, RTC + 0x24, 0x53);
+        w(&m, RTC + 0x44, 1 << 15);
+        w(&m, RTC + 0x48, 0);
+        assert_eq!(errors(&m), [RTC + 0x44, RTC + 0x48]);
     }
 
     #[test]

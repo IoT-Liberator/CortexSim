@@ -415,11 +415,7 @@ impl Rcc {
                 _ => 0,
             }
         };
-        if hub.rtc_hz.get() != hz {
-            // The calendar takes over what the old clock counted.
-            sys.p.f4_service(sys, "RTC");
-            hub.rtc_hz.set(hz);
-        }
+        hub.set_rtc_hz(sys, hz);
     }
 
     fn mask_index(offset: u32) -> usize {

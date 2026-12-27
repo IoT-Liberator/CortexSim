@@ -1,5 +1,6 @@
 //! Timer tests at the reset clock (8 MHz, one timer clock per cycle).
 
+use super::TimerBusMode;
 use crate::cpu::Memory;
 use crate::f0::testkit::*;
 use crate::f4::Wave;
@@ -11,6 +12,7 @@ const T6: u32 = 0x4000_1000;
 const T14: u32 = 0x4000_2000;
 const T15: u32 = 0x4001_4000;
 const T16: u32 = 0x4001_4400;
+const T17: u32 = 0x4001_4800;
 const A: u32 = 0x4800_0000;
 
 const CR1: u32 = 0;
@@ -302,4 +304,114 @@ fn the_break_lock_freezes_its_bits() {
     w(&m, T16 + BDTR, 1 << 15 | 0x3F);
     assert_eq!(r(&m, T16 + BDTR), 1 << 15 | 1 << 8 | 0x20);
     assert_clean(&m);
+}
+
+const READ_ONLY: [u32; 2] = [T6 + SMCR, T14 + SMCR];
+const ZERO_WRITES: [u32; 3] = [T14 + CR2, T16 + SMCR, T17 + SMCR];
+
+#[test]
+fn timer_probes_are_strict_by_default() {
+    for address in READ_ONLY.into_iter().chain(ZERO_WRITES) {
+        let m = clocked();
+        r(&m, address);
+        w(&m, address, 0);
+        assert_eq!(errors(&m), [address, address]);
+    }
+}
+
+#[test]
+fn timer_probes_account_for_reads_and_neutral_writes() {
+    let m = clocked();
+    let bus = &m.sys.p.f4.f0.timer_bus;
+    bus.set_mode(TimerBusMode::ReadZero);
+    for address in ZERO_WRITES {
+        for _ in 0..2 {
+            assert_eq!(r(&m, address), 0);
+            w(&m, address, 0);
+        }
+        assert_eq!(bus.counts(address), Some((2, 2)));
+    }
+    for address in READ_ONLY {
+        assert_eq!(r(&m, address), 0);
+        assert_eq!(bus.counts(address), Some((1, 0)));
+    }
+    assert_eq!(bus.counts(T6 + CR2), None);
+    assert_clean(&m);
+}
+
+#[test]
+fn timer_probes_never_mask_other_offsets_or_writes() {
+    let m = clocked();
+    let bus = &m.sys.p.f4.f0.timer_bus;
+    bus.set_mode(TimerBusMode::ReadZero);
+    for address in READ_ONLY {
+        w(&m, address, 0);
+        assert_eq!(bus.counts(address), Some((0, 0)));
+    }
+    for address in ZERO_WRITES {
+        w(&m, address, 1);
+        w(&m, address, 1 << 31); // Test the full word before the timer masks it to 16 bits.
+        assert_eq!(bus.counts(address), Some((0, 0)));
+    }
+    r(&m, T6 + CR2);
+    w(&m, T14 + BDTR, 0);
+    let mut expected = READ_ONLY.to_vec();
+    expected.extend(ZERO_WRITES.into_iter().flat_map(|address| [address; 2]));
+    expected.extend([T6 + CR2, T14 + BDTR]);
+    assert_eq!(errors(&m), expected);
+}
+
+#[test]
+fn timer_probes_require_a_clocked_aligned_word() {
+    let address = T14 + CR2;
+    let m = chip();
+    let bus = &m.sys.p.f4.f0.timer_bus;
+    bus.set_mode(TimerBusMode::ReadHigh);
+    assert_eq!(r(&m, address), 0);
+    w(&m, address, 0);
+    w(&m, RCC_APB1ENR, 1 << 8); // TIM14EN
+    for size in [1, 2] {
+        assert_eq!(m.sys.p.read(&m.sys, address, size), 0);
+        m.sys.p.write(&m.sys, address, size, 0);
+    }
+    assert_eq!(errors(&m), [address; 6]);
+    assert_eq!(r(&m, address + 1), 0);
+    w(&m, address + 1, 0);
+    assert_eq!(m.sys.strict_errors(), 8);
+    assert_eq!(bus.counts(address), Some((0, 0)));
+    assert_eq!(r(&m, address), u32::MAX);
+}
+
+#[test]
+fn timer_probes_sensitivity_modes_never_model_storage() {
+    let m = clocked();
+    let bus = &m.sys.p.f4.f0.timer_bus;
+    bus.set_mode(TimerBusMode::ReadHigh);
+    w(&m, T16 + CR2, 1 << 8);
+    let address = T16 + SMCR;
+    w(&m, address, 0);
+    assert_eq!(r(&m, address), u32::MAX);
+    assert_eq!(r(&m, T16 + CR2), 1 << 8);
+    assert_clean(&m);
+    w(&m, address, u32::MAX);
+    bus.set_mode(TimerBusMode::ReadBit0);
+    assert_eq!(r(&m, address), 1);
+    w(&m, address, 1);
+    bus.set_mode(TimerBusMode::Strict);
+    r(&m, address);
+    w(&m, address, 0);
+    assert_eq!(errors(&m), [address; 4]);
+    assert_eq!(bus.counts(address), Some((2, 1)));
+}
+
+#[test]
+fn timer_probes_do_not_accept_indirect_dma_bursts() {
+    let m = clocked();
+    let bus = &m.sys.p.f4.f0.timer_bus;
+    bus.set_mode(TimerBusMode::ReadHigh);
+    w(&m, T16 + 0x48, SMCR / 4); // DCR selects a single reserved word.
+    assert_eq!(r(&m, T16 + 0x4C), 0);
+    w(&m, T16 + 0x4C, 0);
+    assert_eq!(errors(&m), [T16 + SMCR; 2]);
+    assert_eq!(bus.counts(T16 + SMCR), Some((0, 0)));
 }

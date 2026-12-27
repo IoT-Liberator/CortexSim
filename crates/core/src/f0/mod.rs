@@ -153,6 +153,8 @@ pub const BKIN: u8 = 7;
 pub struct F0Hub {
     /// The chip is of this family.
     pub on: bool,
+    /// Per-machine assumptions about reserved timer word probes.
+    pub timer_bus: tim::TimerBus,
     /// SYSCFG_CFGR1.MEM_MODE: what address 0 shows.
     pub mem_mode: Cell<u8>,
     /// Cycle until which the flash stalls accesses.
@@ -195,6 +197,7 @@ impl F0Hub {
         let on = chip.is_some_and(|c| c.family == crate::chip::Family::Stm32F0);
         F0Hub {
             on,
+            timer_bus: tim::TimerBus::default(),
             mem_mode: Cell::new(0),
             flash_busy_until: Cell::new(0),
             latency: Cell::new(0),
@@ -320,7 +323,7 @@ pub fn build(k: Kind, d: &PeriphDesc, chip: &ChipDesc) -> Box<dyn Peripheral> {
         Kind::Dbgmcu => Box::new(misc::Dbgmcu::new(b, chip.idcode)),
     };
     let gate = chip.gate_of(d.name).map(|g| (g.reg as usize, 1u32 << g.bit));
-    Box::new(Gated { inner, base: b, gate, access: k.access() })
+    Box::new(Gated { inner, base: b, gate, access: k.access(), timer: matches!(k, Kind::Tim { .. }) })
 }
 
 /// A peripheral behind its clock gate and bus bridge.
@@ -329,11 +332,15 @@ struct Gated {
     base: u32,
     gate: Option<(usize, u32)>,
     access: Access,
+    timer: bool,
 }
 
 impl Gated {
+    fn enabled(&self, sys: &System) -> bool {
+        self.gate.map_or(true, |(r, bit)| sys.p.f4.f0.enr.get()[r] & bit != 0)
+    }
     fn clocked(&self, sys: &System, offset: u32, write: bool) -> bool {
-        let on = self.gate.map_or(true, |(r, bit)| sys.p.f4.f0.enr.get()[r] & bit != 0);
+        let on = self.enabled(sys);
         if !on {
             sys.strict_unmodelled(self.base + offset, write);
         }
@@ -346,12 +353,26 @@ impl Peripheral for Gated {
         self.inner.peek(offset)
     }
     fn read(&mut self, sys: &System, offset: u32) -> u32 {
-        if self.clocked(sys, offset, false) { self.inner.read(sys, offset) } else { 0 }
+        if !self.clocked(sys, offset, false) {
+            return 0;
+        }
+        // Only aligned word transactions reach this path. Never extend an
+        // assumption about a reserved word to byte or halfword accesses.
+        if self.timer {
+            if let Some(value) = sys.p.f4.f0.timer_bus.read(self.base + offset) {
+                return value;
+            }
+        }
+        self.inner.read(sys, offset)
     }
     fn write(&mut self, sys: &System, offset: u32, v: u32) {
-        if self.clocked(sys, offset, true) {
-            self.inner.write(sys, offset, v)
+        if !self.clocked(sys, offset, true) {
+            return;
         }
+        if self.timer && sys.p.f4.f0.timer_bus.write(self.base + offset, v) {
+            return;
+        }
+        self.inner.write(sys, offset, v)
     }
     fn read_sized(&mut self, sys: &System, offset: u32, size: u8) -> u32 {
         if !self.clocked(sys, offset, false) {
@@ -384,6 +405,20 @@ impl Peripheral for Gated {
                 self.inner.write(sys, word, old & !lane | v << shift & lane)
             }
         }
+    }
+    // An external master addressing a stopped peripheral gets no ACK.
+    // This is bus traffic, not a CPU access to a clock-gated register.
+    fn i2c_slave_start(&mut self, sys: &System, addr: u16, read: bool) -> bool {
+        self.enabled(sys) && self.inner.i2c_slave_start(sys, addr, read)
+    }
+    fn i2c_slave_write(&mut self, sys: &System, byte: u8) -> bool {
+        self.enabled(sys) && self.inner.i2c_slave_write(sys, byte)
+    }
+    fn i2c_slave_read(&mut self, sys: &System) -> Option<u8> {
+        if self.enabled(sys) { self.inner.i2c_slave_read(sys) } else { None }
+    }
+    fn i2c_slave_stop(&mut self, sys: &System) -> bool {
+        self.enabled(sys) && self.inner.i2c_slave_stop(sys)
     }
     fn rx_byte(&mut self, sys: &System, byte: u8) {
         self.inner.rx_byte(sys, byte)

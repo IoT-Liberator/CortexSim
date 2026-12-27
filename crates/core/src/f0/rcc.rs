@@ -192,7 +192,7 @@ impl Rcc {
         f0.hsi14.set(on(HSI14));
         f0.hsi14_auto.set(self.cr2 & 4 == 0);
         f0.enr.set(self.enr);
-        hub.rtc_hz.set(match (self.bdcr >> 15 & 1, self.bdcr >> 8 & 3) {
+        hub.set_rtc_hz(sys, match (self.bdcr >> 15 & 1, self.bdcr >> 8 & 3) {
             (1, 1) if on(LSE) => hub.lse_hz.get(),
             (1, 2) if on(LSI) => LSI_HZ,
             (1, 3) if on(HSE) => Self::hse_hz(sys) / 32,
