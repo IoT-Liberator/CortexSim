@@ -2483,7 +2483,7 @@ pub fn exec16(
             for i in 0..8 {
                 if (list >> i) & 1 == 1 {
                     cpu.regs.r[i as usize] = mem.read32(a);
-                    a += 4;
+                    a = a.wrapping_add(4);
                 }
             }
             if (list >> rn) & 1 == 0 {
@@ -2532,7 +2532,7 @@ pub fn exec16(
             for i in 0..8 {
                 if (list >> i) & 1 == 1 {
                     mem.write32(a, cpu.regs.r[i as usize]);
-                    a += 4;
+                    a = a.wrapping_add(4);
                 }
             }
             // T1 STM always writes back (Rn==PC excluded by construction)
@@ -2738,7 +2738,7 @@ fn ldm_stm_body(
                     }
                 }
                 o += 4;
-                a += 4;
+                a = a.wrapping_add(4);
             }
         }
     } else {
@@ -2757,7 +2757,7 @@ fn ldm_stm_body(
                     let v = if i == 15 { (pc + 4) & !3 } else { cpu.regs.r[i as usize] };
                     mem.write32(a, v);
                 }
-                a += 4;
+                a = a.wrapping_add(4);
             }
         }
     }
