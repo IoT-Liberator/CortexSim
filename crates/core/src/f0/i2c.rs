@@ -1,13 +1,17 @@
-//! STM32F0 I2C (RM0360 §22), controller mode with 7-bit addressing:
+//! STM32F0 I2C (RM0360 §22), seven-bit controller and target transfers:
 //! NBYTES, RELOAD, AUTOEND, the software end with TC and restart, NACK
 //! with the automatic STOP, clock stretching while software is late,
 //! interrupts and DMA. SCL runs from TIMINGR and the kernel clock (I2C1:
 //! HSI or SYSCLK, I2C2: PCLK), plus the synchronisation delay.
 //!
 //! Targets are the board's devices (`F4Hub::i2c_devs`, 7-bit addresses);
-//! an address nobody answers is a NACK. Reported: target mode (OAR1/OAR2
-//! enable), 10-bit addresses, SMBus (time-outs, PEC, alert). BERR and ARLO
-//! cannot occur: this is the only controller on an ideal bus.
+//! an address nobody answers is a NACK. An independent peer can address this
+//! peripheral through I2C injection, using OA1 or masked OA2 and stretching.
+//! Reported: 10-bit addresses, no-stretch and byte-control modes, general
+//! call and SMBus. The ideal bus has no contention or line errors.
+
+mod target;
+use target::{Target, ADDR, NACK};
 
 use super::{cycle_of, now_ps, ps_at, Req, PS};
 use crate::f4::I2cRef;
@@ -32,6 +36,7 @@ const AUTOEND: u32 = 1 << 25;
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Phase {
     Idle,
+    Target(Target),
     /// START and the address byte are on the bus.
     Address,
     /// A data byte is on the bus (written byte, or a read).
@@ -39,6 +44,13 @@ enum Phase {
     /// SCL held low: waiting for TXDR, RXDR, CR2 or a STOP request.
     Stretch,
     Stop,
+}
+
+impl Phase {
+    // Stretch is released by firmware. The peer clocks target operations.
+    fn controller_clocked(self) -> bool {
+        matches!(self, Self::Address | Self::Data(_) | Self::Stop)
+    }
 }
 
 pub struct I2c {
@@ -86,7 +98,7 @@ impl I2c {
 
     fn update(&self, sys: &System) {
         let e = |f: u32, b: u32| self.isr & f != 0 && self.cr1 & 1 << b != 0;
-        let l = e(TXIS, 1) || e(RXNE, 2) || e(NACKF, 4) || e(STOPF, 5) || e(TC | TCR, 6);
+        let l = e(TXIS, 1) || e(RXNE, 2) || e(ADDR, 3) || e(NACKF, 4) || e(STOPF, 5) || e(TC | TCR, 6);
         sys.p.f4.irq_level(sys, self.irq, self.base, l);
         let (tx, rx) = if self.index == 1 { (Req::I2c1Tx, Req::I2c1Rx) } else { (Req::I2c2Tx, Req::I2c2Rx) };
         sys.p.f4.f0.dma_level(sys, tx, e(TXIS, 14));
@@ -142,7 +154,7 @@ impl I2c {
     }
 
     fn advance(&mut self, sys: &System, now: u128) {
-        while !matches!(self.phase, Phase::Idle | Phase::Stretch) && self.ends <= now {
+        while self.phase.controller_clocked() && self.ends <= now {
             let at = self.ends;
             match self.phase {
                 Phase::Address => {
@@ -180,6 +192,7 @@ impl I2c {
                     if let Some(d) = self.dev.take() {
                         d.borrow_mut().stop(sys);
                     }
+                    self.cr2 &= !NACK;
                     self.isr = self.isr & !BUSY | STOPF;
                     self.phase = Phase::Idle;
                 }
@@ -233,15 +246,14 @@ impl Peripheral for I2c {
         let on = self.cr1 & 1 != 0;
         match offset {
             0x00 => {
-                // SMBus, general call, byte control, wake-up; ADDRIE only
-                // matters to a target.
-                bad(v & 0x00FD_0000 != 0);
+                // SMBus, general call, no stretching, byte control.
+                bad(v & 0x00FF_0000 != 0);
                 bad(on && v & 1 != 0 && (v ^ self.cr1) & 0x1F00 != 0);
                 self.cr1 = v & 0x00FF_DFFF;
                 if v & 1 == 0 {
                     // Software reset (§22.4.6): lines released, flags reset.
                     self.isr = TXE;
-                    self.cr2 &= !(START | STOP | 1 << 15);
+                    self.cr2 &= !(START | STOP | NACK);
                     self.phase = Phase::Idle;
                     self.txdr = None;
                     self.held = None;
@@ -252,10 +264,15 @@ impl Peripheral for I2c {
                 bad(v & (1 << 11 | 1 << 26) != 0);
                 bad(self.cr2 & START != 0 && (v ^ self.cr2) & 0x00FF_07FF != 0);
                 bad(!on && v & (START | STOP) != 0);
+                // The peer interface does not model competing controllers.
+                if matches!(self.phase, Phase::Target(_)) && v & (START | STOP) != 0 {
+                    bad(true);
+                    return;
+                }
                 let old = self.cr2;
-                self.cr2 = v & 0x03FF_7FFF | old & (START | STOP);
+                self.cr2 = v & 0x03FF_FFFF | old & (START | STOP | NACK);
                 if !on {
-                    self.cr2 &= !(START | STOP);
+                    self.cr2 &= !(START | STOP | NACK);
                     return;
                 }
                 let nbytes = v >> 16 & 0xFF;
@@ -283,10 +300,7 @@ impl Peripheral for I2c {
                     self.proceed(sys, now);
                 }
             }
-            0x08 | 0x0C => {
-                bad(v & 1 << 15 != 0);
-                self.oar[(offset as usize - 8) / 4] = v & 0xFFFF;
-            }
+            0x08 | 0x0C => self.write_own_address(sys, offset, v),
             0x10 => {
                 bad(on);
                 if !on {
@@ -299,9 +313,18 @@ impl Peripheral for I2c {
                 if v & TXE != 0 {
                     self.txdr = None;
                     self.isr |= TXE;
+                    if matches!(self.phase, Phase::Target(Target::Transmit | Target::Sent)) {
+                        self.isr |= TXIS;
+                    }
                 }
             }
-            0x1C => self.isr &= !(v & (NACKF | STOPF)),
+            0x1C => {
+                if v & ADDR != 0 {
+                    self.cr2 &= !START;
+                    self.clear_address();
+                }
+                self.isr &= !(v & (NACKF | STOPF));
+            }
             0x28 => {
                 bad(self.isr & TXE == 0);
                 self.txdr = Some(v as u8);
@@ -316,8 +339,21 @@ impl Peripheral for I2c {
         sys.request_resched();
     }
 
+    fn i2c_slave_start(&mut self, sys: &System, addr: u16, read: bool) -> bool {
+        self.target_start(sys, addr, read)
+    }
+    fn i2c_slave_write(&mut self, sys: &System, byte: u8) -> bool {
+        self.target_write(sys, byte)
+    }
+    fn i2c_slave_read(&mut self, sys: &System) -> Option<u8> {
+        self.target_read(sys)
+    }
+    fn i2c_slave_stop(&mut self, sys: &System) -> bool {
+        self.target_stop(sys)
+    }
+
     fn next_event(&self, sys: &System) -> Option<u64> {
-        (!matches!(self.phase, Phase::Idle | Phase::Stretch)).then(|| cycle_of(sys, self.ends))
+        self.phase.controller_clocked().then(|| cycle_of(sys, self.ends))
     }
     fn service(&mut self, sys: &System, now: u64) {
         self.advance(sys, ps_at(sys, now));
@@ -438,9 +474,12 @@ mod tests {
         assert_eq!(r(&m, I + 0x18), 0x21);
         assert_eq!(d.borrow().log, ["SW", "01", "02", "P"]);
         assert_clean(&m);
-        w(&m, I + 8, 1 << 15);
+        w(&m, I + 8, 1 << 15 | 1 << 10); // 10-bit target addressing
         w(&m, I + 0x10, 0);
         w(&m, 0x4000_5814, 1); // I2C2 has no SMBus
         assert_eq!(errors(&m), [I + 8, I + 0x10, 0x4000_5814]);
     }
 }
+
+#[cfg(test)]
+mod target_tests;

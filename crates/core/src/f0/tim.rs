@@ -18,10 +18,94 @@
 //! input, OCREF clear, preloaded control bits (CCPC), the TI1 XOR, the
 //! TIM14 input remap.
 
+use std::cell::Cell;
+
 use super::{min_event, Req, BKIN};
 use crate::f4::{Clocks, Domain, F4Hub, Wave};
 use crate::peripherals::Peripheral;
 use crate::system::System;
+
+/// Bus hypotheses for sensitivity tests on a few unimplemented timer offsets.
+/// RM0360 Rev 5 tables 51, 53 and 58 specify no register at these offsets
+/// and give no readback guarantee. These experiments provide no register storage.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TimerBusMode {
+    /// Pass every access to the ordinary timer model and its strict checks.
+    #[default]
+    Strict,
+    /// Return zero for the observed word probes.
+    ReadZero,
+    /// Set only bit 0 to test for a dependency on that bit.
+    ReadBit0,
+    /// Return all ones to expose dependencies on the read value.
+    ReadHigh,
+}
+
+enum ProbeAccess {
+    ReadOnly,
+    ReadAndWriteZero,
+}
+
+// Observed aligned word probes. The comments name the registers other
+// timer instances have at the same offsets.
+const PROBES: [(u32, ProbeAccess); 5] = [
+    (0x4000_1008, ProbeAccess::ReadOnly),         // TIM6  + SMCR
+    (0x4000_2004, ProbeAccess::ReadAndWriteZero), // TIM14 + CR2
+    (0x4000_2008, ProbeAccess::ReadOnly),         // TIM14 + SMCR
+    (0x4001_4408, ProbeAccess::ReadAndWriteZero), // TIM16 + SMCR
+    (0x4001_4808, ProbeAccess::ReadAndWriteZero), // TIM17 + SMCR
+];
+
+/// Optional per-chip bus experiment for clocked, aligned 32-bit accesses.
+/// Zero writes at the three observed write offsets have no timer effects.
+/// All other writes still take the normal strict path, even in ReadHigh mode.
+#[derive(Default)]
+pub struct TimerBus {
+    mode: Cell<TimerBusMode>,
+    counts: [Cell<(u64, u64)>; PROBES.len()],
+}
+
+impl TimerBus {
+    pub fn set_mode(&self, mode: TimerBusMode) {
+        self.mode.set(mode);
+    }
+
+    fn probe(address: u32) -> Option<usize> {
+        PROBES.iter().position(|&(a, _)| a == address)
+    }
+
+    /// Cumulative (reads, zero writes) accepted by the experiment across
+    /// mode changes, or None for addresses outside its scope.
+    pub fn counts(&self, address: u32) -> Option<(u64, u64)> {
+        Some(self.counts[Self::probe(address)?].get())
+    }
+
+    pub(super) fn read(&self, address: u32) -> Option<u32> {
+        let value = match self.mode.get() {
+            TimerBusMode::Strict => return None,
+            TimerBusMode::ReadZero => 0,
+            TimerBusMode::ReadBit0 => 1,
+            TimerBusMode::ReadHigh => u32::MAX,
+        };
+        let i = Self::probe(address)?;
+        let (reads, writes) = self.counts[i].get();
+        self.counts[i].set((reads + 1, writes));
+        Some(value)
+    }
+
+    pub(super) fn write(&self, address: u32, value: u32) -> bool {
+        if self.mode.get() == TimerBusMode::Strict || value != 0 {
+            return false;
+        }
+        let Some(i) = Self::probe(address) else { return false };
+        if matches!(PROBES[i].1, ProbeAccess::ReadOnly) {
+            return false;
+        }
+        let (reads, writes) = self.counts[i].get();
+        self.counts[i].set((reads, writes + 1));
+        true
+    }
+}
 
 const CEN: u32 = 1;
 const UDIS: u32 = 1 << 1;

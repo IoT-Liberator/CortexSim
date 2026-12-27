@@ -1,7 +1,7 @@
 //! STM32F4 real-time clock (RM0402 §22) in the backup domain: calendar
 //! (TR/DR/SSR with their shadow registers), prescalers, initialisation
-//! mode, write protection, wake-up timer, alarms A and B, and the twenty
-//! backup registers.
+//! mode, write protection, wake-up timer, alarms A and B with sub-second
+//! comparisons, and the twenty backup registers.
 //!
 //! Time runs from RTCCLK as RCC selects it (`F4Hub::rtc_hz`). The
 //! calendar is a count of ck_spre seconds since the last exit from
@@ -15,7 +15,7 @@
 //!
 //! Not modelled (reported when used): smooth and coarse calibration,
 //! shift, time stamp, tamper, the reference clock input, the calibration
-//! output, daylight-saving bits, alarm sub-second matching (MASKSS).
+//! output, daylight-saving bits.
 
 use super::F4Hub;
 use crate::peripherals::Peripheral;
@@ -98,9 +98,8 @@ pub struct Rtc {
     epoch_ps: u128,
     running: bool,
     init_at_ps: Option<u128>,
-    /// Next wake-up timer expiry and next alarm checks.
+    /// Next wake-up timer expiry.
     wut_next_ps: Option<u128>,
-    last_second: u64,
     /// RTCCLK the calendar has been counting with, and up to when.
     hz_seen: u32,
     synced_ps: u128,
@@ -136,7 +135,6 @@ impl Rtc {
             running: true,
             init_at_ps: None,
             wut_next_ps: None,
-            last_second: 0,
             hz_seen: 0,
             synced_ps: 0,
             held: (None, None),
@@ -227,6 +225,7 @@ impl Rtc {
                 self.init_at_ps = Some(now + 2 * Self::rtcclk_ps(sys));
             }
         }
+        let previous = self.synced_ps;
         self.synced_ps = now;
         if let Some(t) = self.init_at_ps.filter(|_| hz != 0) {
             if now >= t {
@@ -244,11 +243,9 @@ impl Rtc {
             let (tr, dr) = self.calendar_from(s);
             self.tr = tr;
             self.dr = dr;
-            if s != self.last_second {
-                for sec in (self.last_second + 1)..=s.min(self.last_second + 86_400) {
-                    self.check_alarms(sys, sec);
-                }
-                self.last_second = s;
+            if self.cr & (CR_ALRAE | CR_ALRBE) != 0 {
+                let sp = self.second_ps(sys);
+                self.check_alarms(self.ticks(previous, sp), self.ticks(now, sp));
             }
         }
         while let Some(t) = self.wut_next_ps {
@@ -278,15 +275,60 @@ impl Rtc {
         sec && min && hr && day
     }
 
-    fn check_alarms(&mut self, sys: &System, sec: u64) {
-        let (tr, dr) = self.calendar_from(sec);
-        if self.cr & CR_ALRAE != 0 && Self::alarm_matches(self.alrmar, tr, dr) {
-            self.isr |= ISR_ALRAF;
+    fn ticks_per_second(&self) -> u128 {
+        (self.prer & 0x7FFF) as u128 + 1
+    }
+
+    /// The same fractional second as SSR, measured in elapsed down-counter ticks.
+    fn ticks(&self, now: u128, second_ps: u128) -> u128 {
+        now.saturating_sub(self.epoch_ps) * self.ticks_per_second() / second_ps
+    }
+
+    /// First sub-second match strictly after the last sample. MASKSS=0
+    /// compares only on a second boundary. Otherwise the low MASKSS bits
+    /// of the down-counter must equal SS (RM0402 §22.6.18, RM0360 §21.7.16).
+    fn next_compare(&self, k: usize, after: u128) -> Option<u128> {
+        if self.cr & (CR_ALRAE << k) == 0 || self.isr & (ISR_ALRAF << k) != 0 {
+            return None;
         }
-        if self.cr & CR_ALRBE != 0 && Self::alarm_matches(self.alrmbr, tr, dr) {
-            self.isr |= ISR_ALRBF;
+        let n = self.ticks_per_second();
+        let mask_bits = self.alrssr[k] >> 24;
+        if mask_bits == 0 {
+            return Some((after / n + 1) * n);
         }
-        self.update_irq(sys);
+        let step = 1u128 << mask_bits;
+        let ss = (self.alrssr[k] & 0x7FFF) as u128;
+        let first = (n - 1).wrapping_sub(ss) % step;
+        if first >= n {
+            return None; // No reachable SSR value matches.
+        }
+        let start = after + 1;
+        let within = start % n;
+        let pos = first + within.saturating_sub(first).div_ceil(step) * step;
+        Some(start - within + if pos < n { pos } else { n + first })
+    }
+
+    fn check_alarms(&mut self, from: u128, through: u128) {
+        if from == through {
+            return;
+        }
+        let n = self.ticks_per_second();
+        for (k, alrm) in [self.alrmar, self.alrmbr].into_iter().enumerate() {
+            let mut cursor = from;
+            while let Some(tick) = self.next_compare(k, cursor) {
+                if tick > through {
+                    break;
+                }
+                let sec = tick / n;
+                let (tr, dr) = self.calendar_from(self.epoch_s + sec as u64);
+                if Self::alarm_matches(alrm, tr, dr) {
+                    self.isr |= ISR_ALRAF << k;
+                    break;
+                }
+                // Further comparisons in this second have the same calendar.
+                cursor = (sec + 1) * n - 1;
+            }
+        }
     }
 
     fn wut_period_ps(&self, sys: &System) -> u128 {
@@ -346,7 +388,6 @@ impl Rtc {
     fn start(&mut self, now: u128) {
         self.epoch_s = Self::seconds_from(self.tr, self.dr);
         self.epoch_ps = now;
-        self.last_second = self.epoch_s;
         self.running = true;
     }
 }
@@ -435,6 +476,7 @@ impl Peripheral for Rtc {
                 }
             }
             self.update_irq(sys);
+            sys.request_resched();
             return;
         }
         if !self.unlocked() {
@@ -476,8 +518,7 @@ impl Peripheral for Rtc {
                 let k = (offset as usize - 0x44) / 4;
                 if self.cr & (CR_ALRAE << k) == 0 {
                     self.alrssr[k] = v & 0x0F00_7FFF;
-                    if v >> 24 != 0 {
-                        // Sub-second comparison.
+                    if v & !0x0F00_7FFF != 0 {
                         sys.strict_unmodelled(self.base + offset, true);
                     }
                 }
@@ -495,8 +536,13 @@ impl Peripheral for Rtc {
         if self.cr & (CR_ALRAE | CR_ALRBE) != 0 && self.running {
             let sp = self.second_ps(sys);
             if sp != 0 {
-                let next = self.epoch_ps + (self.last_second - self.epoch_s + 1) as u128 * sp;
-                t = Some(t.map_or(next, |x| x.min(next)));
+                let after = self.ticks(self.synced_ps, sp);
+                for k in 0..2 {
+                    if let Some(tick) = self.next_compare(k, after) {
+                        let next = self.epoch_ps + (tick * sp).div_ceil(self.ticks_per_second());
+                        t = Some(t.map_or(next, |x| x.min(next)));
+                    }
+                }
             }
         }
         t.map(|ps| c.cycle_at_ps(ps))
@@ -525,6 +571,51 @@ impl Peripheral for Rtc {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sub_second_deadlines_match_a_down_counter_for_every_mask() {
+        let mut r = Rtc::new(0, 3, 41);
+        r.cr = CR_ALRAE;
+        for reload in [0u32, 1, 6, 9, 255, 399, 0x7fff] {
+            r.prer = reload;
+            let n = u128::from(reload) + 1;
+            for bits in 0..=15 {
+                for ss in [0, 1, reload / 2, reload, 0x7fff] {
+                    r.alrssr[0] = bits << 24 | ss;
+                    for after in [0, 1, n / 2, n - 1, n, 2 * n + 3] {
+                        let expected = (after + 1..=after + n).find(|tick| {
+                            let ssr = reload - (tick % n) as u32;
+                            if bits == 0 { ssr == reload } else { (ssr ^ ss) & ((1 << bits) - 1) == 0 }
+                        });
+                        assert_eq!(r.next_compare(0, after), expected);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn sub_second_alarms_check_both_calendars_across_rollover() {
+        let mut r = Rtc::new(0, 3, 41);
+        r.epoch_s = 86_399;
+        r.prer = 7;
+        r.cr = CR_ALRAE | CR_ALRBE;
+        r.alrmar = 0x8000_0000; // midnight
+        r.alrmbr = 0x8023_5959;
+        r.alrssr = [15 << 24 | 7, 15 << 24]; // reload and zero
+        let flags = ISR_ALRAF | ISR_ALRBF;
+        r.check_alarms(0, 6);
+        assert_eq!(r.isr & flags, 0);
+        r.check_alarms(6, 7);
+        assert_eq!(r.isr & flags, ISR_ALRBF);
+        r.check_alarms(7, 8);
+        assert_eq!(r.isr & flags, flags);
+        r.isr &= !flags;
+        r.check_alarms(8, 24);
+        assert_eq!(r.isr & flags, 0);
+        r.check_alarms(24, 8 * 86_401);
+        assert_eq!(r.isr & flags, flags);
+    }
 
     #[test]
     fn civil_dates_round_trip() {
