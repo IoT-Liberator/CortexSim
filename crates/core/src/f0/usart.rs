@@ -39,16 +39,7 @@ const RTOEN: u32 = 1 << 23;
 #[derive(Clone, Copy)]
 enum ClockStop {
     Idle,
-    CyclesPerBit(u128),
-    PicosecondsPerBit(u128),
-}
-
-/// A bit can span a whole number of core cycles even when one cycle
-/// cannot be represented in picoseconds (e.g. HCLK at 48 MHz).
-fn cycles_per_bit(sys: &System, bit_ps: u128) -> Option<u128> {
-    let hz = super::clocks(sys).hclk as u128;
-    let cycles = (bit_ps * hz).div_ceil(PS);
-    (cycles != 0 && cycles * PS / hz == bit_ps).then_some(cycles)
+    Timed { kernel: u128, units_per_second: u128 },
 }
 
 pub struct Usart {
@@ -100,9 +91,13 @@ impl Usart {
             _ => 7,
         }
     }
+    fn kernel_hz(&self, sys: &System) -> u128 {
+        let hz = if self.index == 1 { sys.p.f4.f0.usart1_hz.get() } else { super::clocks(sys).pclk1 };
+        u128::from(hz)
+    }
     /// One bit time in ps, 0 without a clock or a valid divider.
     fn bit_ps(&self, sys: &System) -> u128 {
-        let hz = if self.index == 1 { sys.p.f4.f0.usart1_hz.get() } else { super::clocks(sys).pclk1 } as u128;
+        let hz = self.kernel_hz(sys);
         let (div, over) = if self.cr1 & 1 << 15 != 0 {
             ((self.brr & 0xFFF0 | (self.brr & 7) << 1) as u128, 2)
         } else {
@@ -199,7 +194,12 @@ impl Usart {
         // initial TE idle interval are also subject to the gate.
         self.advance(sys, now);
         if self.is_enabled() {
-            let count = &sys.p.f4.f0.usart_interruptions[self.index as usize - 1];
+            let port = self.index as usize - 1;
+            let hub = &sys.p.f4.f0;
+            let count = &hub.usart_interruptions[port];
+            if count.get() == 0 {
+                hub.first_usart_interruption[port].set(Some(F4Hub::now(sys)));
+            }
             count.set(count.get().saturating_add(1));
         } else if self.tdr.is_none() && self.idle_at.is_none() && self.rto_at.is_none()
             && (!self.on(TE) || self.tx_from <= now)
@@ -207,33 +207,40 @@ impl Usart {
             self.stopped = Some(ClockStop::Idle);
             return true;
         }
-        let bit = self.bit_ps(sys);
-        if let Some(rate) = cycles_per_bit(sys, bit) {
-            let at = F4Hub::now(sys);
-            self.map_deadlines(|end| cycle_of(sys, end).saturating_sub(at) as u128);
-            self.stopped = Some(ClockStop::CyclesPerBit(rate));
+        let kernel = self.kernel_hz(sys);
+        let core = u128::from(super::clocks(sys).hclk);
+        // Keep the finest shared tick when the clocks are synchronous.
+        // SYSCLK can shift several ticks per core cycle. Unrelated
+        // clocks retain picosecond precision.
+        let units_per_second = if kernel != 0 && core.max(kernel).is_multiple_of(core.min(kernel)) {
+            core.max(kernel)
         } else {
-            self.map_deadlines(|end| end.saturating_sub(now));
-            self.stopped = Some(ClockStop::PicosecondsPerBit(bit));
-        }
-        bit != 0
+            PS
+        };
+        self.map_deadlines(|end| (end.saturating_sub(now) * units_per_second + PS / 2) / PS);
+        self.stopped = Some(ClockStop::Timed { kernel, units_per_second });
+        kernel != 0
     }
 
     fn resume(&mut self, sys: &System, now: u128) -> bool {
-        use ClockStop::*;
         let Some(stop) = self.stopped else { return true };
-        let bit = self.bit_ps(sys);
-        match (stop, cycles_per_bit(sys, bit)) {
-            (Idle, _) => {} // No pending timer needs a clock yet.
-            _ if bit == 0 => return false,
-            (PicosecondsPerBit(0), _) => return false,
-            (CyclesPerBit(old), Some(new)) => {
-                let at = F4Hub::now(sys);
-                self.map_deadlines(|left| ps_at(sys, at + (left * new).div_ceil(old) as u64));
+        if let ClockStop::Timed { kernel, units_per_second } = stop {
+            let new_kernel = self.kernel_hz(sys);
+            if kernel == 0 || new_kernel == 0 {
+                return false;
             }
-            (CyclesPerBit(old) | PicosecondsPerBit(old), _) => {
-                self.map_deadlines(|left| now + (left * bit).div_ceil(old));
-            }
+            // BRR cannot change while enabled. Convert remaining kernel
+            // ticks to core cycles, carrying the fraction into the next
+            // buffered frame instead of rounding twice.
+            let core = u128::from(super::clocks(sys).hclk);
+            let at = F4Hub::now(sys);
+            let denominator = units_per_second * new_kernel;
+            self.map_deadlines(|left| {
+                let numerator = left * kernel * core;
+                let whole = numerator / denominator;
+                let fraction_ps = (numerator % denominator) * PS / (denominator * core);
+                ps_at(sys, at + whole as u64) + fraction_ps
+            });
         }
         self.stopped = None;
         self.advance(sys, now);

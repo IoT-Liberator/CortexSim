@@ -78,6 +78,7 @@ fn usart2_idle_preamble_and_frame_consume_only_clocked_cycles() {
     run(&mut m, 601);
     assert_eq!(sent(&m, 2), [(5600, 0x41)]);
     assert_eq!(m.sys.p.f4.f0.usart_interruptions[1].get(), 1);
+    assert_eq!(m.sys.p.f4.f0.first_usart_interruption[1].get(), Some(3000));
     assert_clean(&m);
 }
 
@@ -320,4 +321,70 @@ fn an_independent_kernel_can_take_half_a_core_cycle_per_baud_tick() {
         assert_eq!(sent(&m, 1), [(971 + remaining, 1)]);
         assert_clean(&m);
     }
+}
+
+fn check_clock_switch(div: u64, source: u32, next: u32, brr: u32, before: u64, pause: u64) {
+    let hpre = if div == 1 { 0 } else { div.ilog2() + 7 };
+    let mut m = usart_at_48_mhz();
+    w(&m, U1, 0);
+    w(&m, RCC + 4, 10 << 18 | 2 | hpre << 4);
+    w(&m, RCC + 0x30, source);
+    w(&m, U1 + 12, brr);
+    w(&m, U1, UE | TE);
+    run(&mut m, 4200);
+    w(&m, U1 + 0x28, 1);
+    w(&m, U1 + 0x28, 2);
+    run(&mut m, before);
+    gate(&m, false);
+    run(&mut m, pause);
+    w(&m, RCC + 0x30, next);
+    gate(&m, true);
+    // Count both frames in kernel ticks before rounding to core cycles.
+    let ticks = |src| if src == 1 { div } else { 1 };
+    let due = |n: u64| {
+        let left = n * 10 * u64::from(brr) - before * ticks(source);
+        m.now() + left.div_ceil(ticks(next))
+    };
+    let expected = [(due(1), 1), (due(2), 2)];
+    run(&mut m, 8400);
+    assert_eq!(
+        sent(&m, 1),
+        expected,
+        "{div} {source} {next} {brr} {before} {pause}"
+    );
+    assert_clean(&m);
+}
+
+#[test]
+fn buffered_frames_follow_kernel_ticks_across_clock_source_changes() {
+    for div in [1, 2, 4, 8] {
+        for (source, next) in [(0, 0), (0, 1), (1, 0), (1, 1)] {
+            for brr in 416..=418 {
+                for before in 72..75 {
+                    for pause in 70..73 {
+                        check_clock_switch(div, source, next, brr, before, pause);
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn interruption_history_survives_peripheral_reset() {
+    let mut m = clocked();
+    for _ in 0..2 {
+        gate(&m, true);
+        w(&m, U1 + 12, 80);
+        w(&m, U1, UE | TE);
+        w(&m, U1 + 0x28, 1);
+        run(&mut m, 900);
+        gate(&m, false);
+        w(&m, RCC + 12, USART1EN);
+        w(&m, RCC + 12, 0);
+    }
+    assert_eq!(m.sys.p.f4.f0.usart_interruptions[0].get(), 2);
+    assert_eq!(m.sys.p.f4.f0.first_usart_interruption[0].get(), Some(900));
+    assert_eq!(m.sys.p.f4.f0.first_usart_interruption[1].get(), None);
+    assert_clean(&m);
 }
