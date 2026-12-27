@@ -34,6 +34,14 @@ const TE: u32 = 1 << 3;
 const PCE: u32 = 1 << 10;
 const RTOEN: u32 = 1 << 23;
 
+/// INFERRED: a clock-gated frame retains the remaining fraction of its
+/// bit time. The board interface transports frames, not line transitions.
+#[derive(Clone, Copy)]
+enum ClockStop {
+    Idle,
+    Timed { kernel: u128, units_per_second: u128 },
+}
+
 pub struct Usart {
     index: u8,
     base: u32,
@@ -53,6 +61,7 @@ pub struct Usart {
     receiving: Option<(u32, u128)>,
     idle_at: Option<u128>,
     rto_at: Option<u128>,
+    stopped: Option<ClockStop>,
 }
 
 impl Usart {
@@ -68,6 +77,7 @@ impl Usart {
             receiving: None,
             idle_at: None,
             rto_at: None,
+            stopped: None,
         }
     }
 
@@ -81,9 +91,13 @@ impl Usart {
             _ => 7,
         }
     }
+    fn kernel_hz(&self, sys: &System) -> u128 {
+        let hz = if self.index == 1 { sys.p.f4.f0.usart1_hz.get() } else { super::clocks(sys).pclk1 };
+        u128::from(hz)
+    }
     /// One bit time in ps, 0 without a clock or a valid divider.
     fn bit_ps(&self, sys: &System) -> u128 {
-        let hz = if self.index == 1 { sys.p.f4.f0.usart1_hz.get() } else { super::clocks(sys).pclk1 } as u128;
+        let hz = self.kernel_hz(sys);
         let (div, over) = if self.cr1 & 1 << 15 != 0 {
             ((self.brr & 0xFFF0 | (self.brr & 7) << 1) as u128, 2)
         } else {
@@ -102,18 +116,19 @@ impl Usart {
     fn update(&self, sys: &System) {
         let f = |f: u32, en: bool| self.isr & f != 0 && en;
         let c = |b: u32| self.cr1 & 1 << b != 0;
-        let level = self.cr1 & UE != 0
+        let running = self.stopped.is_none();
+        let level = running && self.cr1 & UE != 0
             && (f(TXE, c(7)) || f(TC, c(6)) || f(RXNE | ORE, c(5)) || f(IDLE, c(4)) || f(PE, c(8))
                 || f(RTOF, c(26)) || f(CMF, c(14)) || f(ORE, self.cr3 & 1 != 0));
         sys.p.f4.irq_level(sys, self.irq, self.base, level);
         let (tx, rx) = if self.index == 1 { (Req::Usart1Tx, Req::Usart1Rx) } else { (Req::Usart2Tx, Req::Usart2Rx) };
-        sys.p.f4.f0.dma_level(sys, tx, self.on(TE) && self.cr3 & 1 << 7 != 0 && self.isr & TXE != 0);
-        sys.p.f4.f0.dma_level(sys, rx, self.on(RE) && self.cr3 & 1 << 6 != 0 && self.isr & RXNE != 0);
+        sys.p.f4.f0.dma_level(sys, tx, running && self.on(TE) && self.cr3 & 1 << 7 != 0 && self.isr & TXE != 0);
+        sys.p.f4.f0.dma_level(sys, rx, running && self.on(RE) && self.cr3 & 1 << 6 != 0 && self.isr & RXNE != 0);
     }
 
     /// Move the TDR into the shift register from `at` on.
     fn start_tx(&mut self, sys: &System, at: u128) {
-        if self.shifting.is_some() || !self.on(TE) {
+        if self.stopped.is_some() || self.shifting.is_some() || !self.on(TE) {
             return;
         }
         let at = at.max(self.tx_from);
@@ -128,7 +143,7 @@ impl Usart {
     }
 
     fn start_rx(&mut self, sys: &System, at: u128) {
-        if self.receiving.is_some() || !self.on(RE) || self.bit_ps(sys) == 0 {
+        if self.stopped.is_some() || self.receiving.is_some() || !self.on(RE) || self.bit_ps(sys) == 0 {
             return;
         }
         if let Some(b) = sys.p.f4.uart_rx.borrow_mut()[self.index as usize].pop_front() {
@@ -161,7 +176,82 @@ impl Usart {
         }
     }
 
+    /// Running deadlines are absolute picoseconds. At a stop, replace
+    /// each one by its remaining duration in the units of ClockStop.
+    fn map_deadlines(&mut self, map: impl Fn(u128) -> u128) {
+        self.tx_from = map(self.tx_from);
+        if let Some((_, end)) = &mut self.shifting { *end = map(*end); }
+        if let Some((_, end)) = &mut self.receiving { *end = map(*end); }
+        self.idle_at = self.idle_at.map(&map);
+        self.rto_at = self.rto_at.map(map);
+    }
+
+    fn suspend(&mut self, sys: &System, now: u128) -> bool {
+        if self.stopped.is_some() || self.cr1 & UE == 0 {
+            return true;
+        }
+        // Finish events on the edge. A byte still in TDR and the
+        // initial TE idle interval are also subject to the gate.
+        self.advance(sys, now);
+        if self.is_enabled() {
+            let port = self.index as usize - 1;
+            let hub = &sys.p.f4.f0;
+            let count = &hub.usart_interruptions[port];
+            if count.get() == 0 {
+                hub.first_usart_interruption[port].set(Some(F4Hub::now(sys)));
+            }
+            count.set(count.get().saturating_add(1));
+        } else if self.tdr.is_none() && self.idle_at.is_none() && self.rto_at.is_none()
+            && (!self.on(TE) || self.tx_from <= now)
+        {
+            self.stopped = Some(ClockStop::Idle);
+            return true;
+        }
+        let kernel = self.kernel_hz(sys);
+        let core = u128::from(super::clocks(sys).hclk);
+        // PCLK can be HCLK / 16. Keep that fraction even after switching
+        // back to a faster clock: a second pause can land between kernel
+        // ticks left over from the first. SYSCLK can also exceed HCLK.
+        // Unrelated clocks retain picosecond precision.
+        let units_per_second = if kernel != 0 && core.max(kernel).is_multiple_of(core.min(kernel)) {
+            core.max(kernel) * 16
+        } else {
+            PS
+        };
+        self.map_deadlines(|end| (end.saturating_sub(now) * units_per_second + PS / 2) / PS);
+        self.stopped = Some(ClockStop::Timed { kernel, units_per_second });
+        kernel != 0
+    }
+
+    fn resume(&mut self, sys: &System, now: u128) -> bool {
+        let Some(stop) = self.stopped else { return true };
+        if let ClockStop::Timed { kernel, units_per_second } = stop {
+            let new_kernel = self.kernel_hz(sys);
+            if kernel == 0 || new_kernel == 0 {
+                return false;
+            }
+            // BRR cannot change while enabled. Convert remaining kernel
+            // ticks to core cycles, carrying the fraction into the next
+            // buffered frame instead of rounding twice.
+            let core = u128::from(super::clocks(sys).hclk);
+            let at = F4Hub::now(sys);
+            let denominator = units_per_second * new_kernel;
+            self.map_deadlines(|left| {
+                let numerator = left * kernel * core;
+                let whole = numerator / denominator;
+                let fraction_ps = (numerator % denominator) * PS / (denominator * core);
+                ps_at(sys, at + whole as u64) + fraction_ps
+            });
+        }
+        self.stopped = None;
+        self.advance(sys, now);
+        true
+    }
+
     fn advance(&mut self, sys: &System, now: u128) {
+        if self.stopped.is_some() {
+            return;
+        }
         while let Some((d, end)) = self.shifting.filter(|s| s.1 <= now) {
             sys.p.f4.uart_tx.borrow_mut()[self.index as usize].push(UartByte { cycle: cycle_of(sys, end), byte: d as u8 });
             self.shifting = None;
@@ -267,6 +357,7 @@ impl Peripheral for Usart {
                 self.cr1 = v & 0x1FFF_FFFD;
                 if v & UE == 0 {
                     // Transfers are abandoned, flags return to reset (§23.7.1).
+                    self.stopped = None;
                     self.shifting = None;
                     self.tdr = None;
                     self.receiving = None;
@@ -316,7 +407,17 @@ impl Peripheral for Usart {
         sys.request_resched();
     }
 
+    fn clock_gate(&mut self, sys: &System, enabled: bool) -> bool {
+        let now = now_ps(sys);
+        let supported = if enabled { self.resume(sys, now) } else { self.suspend(sys, now) };
+        self.update(sys);
+        supported
+    }
+
     fn next_event(&self, sys: &System) -> Option<u64> {
+        if self.stopped.is_some() {
+            return None;
+        }
         let mut t = self.shifting.map(|s| s.1);
         if self.shifting.is_none() && self.tdr.is_some() && self.on(TE) {
             t = Some(self.tx_from);
@@ -439,3 +540,6 @@ mod tests {
         assert_eq!(r(&m, U1 + 0xC), 0x10);
     }
 }
+
+#[cfg(test)]
+mod clock_tests;

@@ -200,6 +200,11 @@ pub trait Peripheral {
     /// but for count jumps rather than sleep. Default no-op (peripherals
     /// without a delta clock need nothing).
     fn rebase_clock(&mut self, _sys: &System, _now: u64) {}
+    /// Notify a model of an RCC enable edge. Return false if the model
+    /// cannot account for this transition (e.g. stopping a busy timer).
+    fn clock_gate(&mut self, _sys: &System, enabled: bool) -> bool {
+        enabled || !self.is_enabled()
+    }
     /// Whether the peripheral is currently enabled/running (e.g. TIM CEN bit).
     fn is_enabled(&self) -> bool { false }
     /// Raise a fault (kind: 0=fetch, 1=read, 2=write, 3=undef instruction), setting

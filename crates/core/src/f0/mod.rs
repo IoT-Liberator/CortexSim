@@ -183,6 +183,13 @@ pub struct F0Hub {
     pub adc_trig: RefCell<Vec<(u64, u8)>>,
     /// EXTSEL + 1 while the ADC waits for that trigger.
     pub adc_ext: Cell<u8>,
+    /// Falling RCC edges during an active TX or RX frame, counted once
+    /// per edge for USART1 and USART2 respectively. Board diagnostics
+    /// survive peripheral reset, like the host UART transcript.
+    pub usart_interruptions: [Cell<u64>; 2],
+    /// Cycle of the first mid-frame stop for each USART. A board can
+    /// distinguish a complete earlier reply in the same service interval.
+    pub first_usart_interruption: [Cell<Option<u64>>; 2],
     /// Kernel clocks picked in RCC_CFGR3 (0: not running).
     pub usart1_hz: Cell<u32>,
     pub i2c1_hz: Cell<u32>,
@@ -212,6 +219,8 @@ impl F0Hub {
             adc_in: RefCell::new([0; 18]),
             adc_trig: RefCell::default(),
             adc_ext: Cell::new(0),
+            usart_interruptions: Default::default(),
+            first_usart_interruption: Default::default(),
             usart1_hz: Cell::new(rcc::HSI_HZ),
             i2c1_hz: Cell::new(rcc::HSI_HZ),
             hsi14: Cell::new(false),
@@ -422,6 +431,9 @@ impl Peripheral for Gated {
     }
     fn rx_byte(&mut self, sys: &System, byte: u8) {
         self.inner.rx_byte(sys, byte)
+    }
+    fn clock_gate(&mut self, sys: &System, enabled: bool) -> bool {
+        self.inner.clock_gate(sys, enabled)
     }
     fn is_enabled(&self) -> bool {
         self.inner.is_enabled()
