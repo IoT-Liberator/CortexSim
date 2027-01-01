@@ -1,6 +1,6 @@
 //! A small decoder for the defmt log stream a firmware writes on a UART
-//! (rzCOBS framing, defmt 1.x wire format), enough for the formats the
-//! purifier firmware logs: integers with display hints, bool, str, byte
+//! (rzCOBS framing, defmt 1.x wire format). It does not cover the whole
+//! format, only: integers with display hints, bool, str, byte
 //! slices, nested `{}` arguments, `Option`, and the timestamp. Format
 //! strings come from the `.defmt` symbols of the firmware's ELF.
 //!

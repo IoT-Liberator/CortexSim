@@ -5,7 +5,7 @@
 //! [--ms N] [--ask MS LINE] [--pms-control] [--no-stop-on-strict] [--log UART FILE] [--frame FILE.png]
 
 use cortexsim_purifier::board::AfterReset;
-use cortexsim_purifier::devices::ssd1327::png_gray8;
+use cortexsim_host::png::png_gray8;
 use cortexsim_purifier::product::{Display, Product, ProductBoard, ProductOptions};
 
 pub fn run(args: &[String]) {

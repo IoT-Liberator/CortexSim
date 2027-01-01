@@ -9,6 +9,7 @@ use crate::devices::switch::Switch;
 use crate::devices::{Clrc663, filter_tag, particle_sensor, Device, Ee24, Io, Ntag, Password, Pms, PwmOut, Ssd1327, Sht3x, Touch};
 use crate::elf::Elf;
 use crate::miio::MiioHost;
+pub use cortexsim_host::reset::AfterReset;
 use cortexsim_core::chip::STM32F412RE;
 use cortexsim_core::f4::UartByte;
 use cortexsim_core::mcu::{Mcu, Stop};
@@ -36,7 +37,10 @@ pub struct Options {
     /// at its nominal 115200 baud a log line holds off the USART1 interrupt
     /// for about a millisecond and MIIO replies overrun.
     pub instant_log_uart: bool,
-    /// What runs after a system reset (SYSRESETREQ, the watchdog).
+    /// What runs after a system reset (SYSRESETREQ, the watchdog). The
+    /// image holds the application only, not the stock loader;
+    /// [`AfterReset::Halt`] is how Renode 1.16.1 leaves the core, and the
+    /// fan's clock is then off and the pins are inputs.
     pub after_reset: AfterReset,
     /// A filter tag in the reader's field at power-on: a new filter (use
     /// 0), synthetic UID, password learned from the firmware. Off by
@@ -47,18 +51,6 @@ pub struct Options {
 
 /// UID of the default tag: NXP maker code, the rest synthetic.
 pub const SYNTHETIC_TAG_UID: [u8; 7] = [0x04, 0x5E, 0x11, 0x7A, 0x22, 0x80, 0x01];
-
-/// The image holds the application only; the stock loader is not in it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum AfterReset {
-    /// The core stays halted with every peripheral at its reset value: how
-    /// Renode 1.16.1 leaves it, and how the stock loader looks from
-    /// outside while it waits for an update (fan clock off, pins inputs).
-    Halt,
-    /// The application starts again from its vector table, as the stock
-    /// loader does when there is no update to take.
-    Boot,
-}
 
 impl Default for Options {
     fn default() -> Self {

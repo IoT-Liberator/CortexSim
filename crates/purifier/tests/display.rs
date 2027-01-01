@@ -13,7 +13,7 @@ fn frame(s: &Sim) -> Vec<u8> {
 
 fn save(s: &Sim, name: &str) -> Vec<u8> {
     let f = frame(s);
-    let png = cortexsim_purifier::devices::ssd1327::png_gray8(128, 96, &f);
+    let png = cortexsim_host::png::png_gray8(128, 96, &f);
     let path = frame_dir().join(format!("display-{name}.png"));
     std::fs::write(&path, png).unwrap();
     eprintln!("frame {name}: {}", path.display());
@@ -92,7 +92,7 @@ fn panel_starts_like_stock_and_shows_the_boot_screen() {
     // stock settings (remap 0x42, offset 0x60), so that the rows show as the
     // firmware addresses them.
     let panel = s.b.oled.borrow().panel_frame();
-    std::fs::write(frame_dir().join("display-main-panel.png"), cortexsim_purifier::devices::ssd1327::png_gray8(128, panel.len() / 128, &panel)).unwrap();
+    std::fs::write(frame_dir().join("display-main-panel.png"), cortexsim_host::png::png_gray8(128, panel.len() / 128, &panel)).unwrap();
 }
 
 #[test]

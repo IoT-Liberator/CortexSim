@@ -31,7 +31,7 @@ jobs:
       # Upstream's code has many style warnings; the lints that point at
       # mistakes are errors.
       - run: cargo clippy --locked --workspace --all-targets -- -A clippy::all -D clippy::correctness -D clippy::suspicious
-      - run: cargo test --locked --release --no-fail-fast -p cortexsim-core -p cortexsim-devices -p cortexsim-run
+      - run: cargo test --locked --release --no-fail-fast -p cortexsim-core -p cortexsim-devices -p cortexsim-host -p cortexsim-run
 
   # The scenarios of all purifiers on the public firmware at a fixed
   # revision. The update test with the ESP32's side and the stock images are

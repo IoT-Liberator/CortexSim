@@ -9,3 +9,4 @@ description = "Headless runner: boot a purifier board, drive the MIIO host, time
 [dependencies]
 cortexsim-core = { path = "../core" }
 cortexsim-purifier = { path = "../purifier" }
+cortexsim-host = { path = "../host" }

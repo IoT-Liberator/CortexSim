@@ -399,7 +399,7 @@ pub fn key_events_between(before: [u32; 4], after: [u32; 4]) -> Vec<(u32, bool)>
 pub fn golden(name: &str) -> Option<Vec<u8>> {
     let dir = std::env::var("PEMU_GOLDEN_UI").ok()?;
     let data = std::fs::read(format!("{dir}/{name}.png")).unwrap_or_else(|e| panic!("golden {name}: {e}"));
-    let (w, h, px) = cortexsim_purifier::devices::ssd1327::read_png_gray8(&data).expect("golden: unexpected PNG encoding");
+    let (w, h, px) = cortexsim_host::png::read_png_gray8(&data).expect("golden: unexpected PNG encoding");
     assert_eq!((w, h), (128, 96), "golden {name}: size");
     Some(px)
 }

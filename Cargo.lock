@@ -33,11 +33,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "cortexsim-host"
+version = "0.2.0"
+
+[[package]]
 name = "cortexsim-purifier"
 version = "0.2.0"
 dependencies = [
  "cortexsim-core",
  "cortexsim-devices",
+ "cortexsim-host",
 ]
 
 [[package]]
@@ -45,6 +50,7 @@ name = "cortexsim-run"
 version = "0.2.0"
 dependencies = [
  "cortexsim-core",
+ "cortexsim-host",
  "cortexsim-purifier",
 ]
 

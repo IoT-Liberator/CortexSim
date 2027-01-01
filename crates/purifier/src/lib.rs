@@ -3,9 +3,9 @@
 
 pub mod board;
 pub mod cosim;
-pub mod defmt;
 pub mod devices;
-pub mod elf;
 pub mod loader4;
 pub mod miio;
 pub mod product;
+
+pub use cortexsim_host::{defmt, elf};
