@@ -4,5 +4,6 @@
 //! New code of this repository.
 
 pub mod pin;
+pub mod time;
 
 pub use pin::{PinEvent, Wave, WaveEvent};
