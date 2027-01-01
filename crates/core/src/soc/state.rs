@@ -82,16 +82,19 @@ impl Soc {
         self.i2c_fault(bus, |f| f.error = Some(error));
     }
 
+    #[cfg(any(feature = "stm32f4", feature = "gd32f30x"))]
     /// Whether a master sees the bus taken by others.
     pub(crate) fn i2c_taken(&self, bus: usize) -> bool {
         let f = self.i2c_faults.get()[bus];
         f.stuck || f.held > 0
     }
 
+    #[cfg(any(feature = "stm32f4", feature = "gd32f30x"))]
     pub(crate) fn i2c_unstick(&self, bus: usize) {
         self.i2c_fault(bus, |f| f.stuck = false);
     }
 
+    #[cfg(any(feature = "stm32f4", feature = "gd32f30x"))]
     /// The error that hits the byte ending now. A held SDA loses arbitration.
     pub(crate) fn i2c_error(&self, bus: usize) -> Option<I2cError> {
         let mut e = None;

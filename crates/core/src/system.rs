@@ -176,6 +176,7 @@ impl MpuState {
         (self.rnr.get() & 7) as usize
     }
 
+    #[cfg(feature = "stm32f1")]
     /// Test-only region programmer (bypasses RBAR/RASR ordering).
     #[cfg(test)]
     fn set_region(&self, idx: usize, rbar: u32, rasr: u32) {
@@ -582,6 +583,7 @@ impl WasmSystem {
         }
     }
 
+    #[cfg(feature = "stm32f1")]
     pub(crate) fn set_instruction_count(&self, n: u64) {
         self.count.set(n);
     }
@@ -650,10 +652,12 @@ impl WasmSystem {
         self.swd.halt.get()
     }
 
+    #[cfg(feature = "stm32f1")]
     pub(crate) fn set_debug_halt(&self, h: bool) {
         self.swd.halt.set(h);
     }
 
+    #[cfg(feature = "stm32f1")]
     /// Sync halt from DHCSR C bits: halted = C_DEBUGEN && C_HALT.
     pub(crate) fn sync_debug_halt_from_dhcsr(&self, dhcsr: u32) {
         self.swd.halt.set(dhcsr & 3 == 3);
@@ -710,6 +714,7 @@ impl WasmSystem {
 
     // ---- Guest memory for the bootloader responder ----------------------
 
+    #[cfg(feature = "stm32f1")]
     /// Run `f` with the guest memory reachable from peripheral code. Only the
     /// system-memory bootloader needs it, when a host call feeds it a byte.
     pub(crate) fn with_guest_memory<R>(
@@ -896,6 +901,7 @@ impl WasmSystem {
         self.absorb_buf.borrow_mut().clear();
     }
 
+    #[cfg(feature = "stm32f1")]
     /// Pump ADC and UART RX snapshots directly into SRAM. A mixed batch,
     /// MMIO target or unsupported width still uses the general two-stage
     /// plan so that all device reads precede any writes. The direct path

@@ -114,6 +114,7 @@ pub struct Rtc {
 }
 
 impl StHub {
+    #[cfg(any(feature = "stm32f4", feature = "stm32f0"))]
     /// Synchronize both sides of a clock edge. A disable/enable pair can
     /// occur without a single intervening RTC access or scheduled event.
     pub(crate) fn set_rtc_hz(&self, sys: &System, hz: u32) {

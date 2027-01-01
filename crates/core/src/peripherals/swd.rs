@@ -217,6 +217,7 @@ impl SwdState {
         }
     }
 
+    #[cfg(feature = "stm32f1")]
     /// Raw DHCSR C-bits (for halt-mirror re-sync after a single step).
     pub(crate) fn dhcsr_raw(&self) -> u32 {
         self.dhcsr.get()

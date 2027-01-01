@@ -2,6 +2,7 @@
 //!
 //! New code of this repository.
 
+use crate::board::PORT_PINS;
 use crate::chip::{ChipDesc, Family, PeriphDesc};
 use crate::family::{Descriptor, Policies};
 use crate::peripherals::{Peripheral, Peripherals};
@@ -9,12 +10,12 @@ use crate::peripherals::{Peripheral, Peripherals};
 pub(crate) struct Gd32F30x;
 
 impl Descriptor for Gd32F30x {
-    fn identity(&self) -> Family {
-        Family::Gd32F30x
+    fn identity(&self) -> &'static Family {
+        &Family::Gd32F30x
     }
 
     fn policies(&self) -> Policies {
-        Policies { sysmem_stores_go_to_flash_controller: true, timers_run_with_zero_reload: true, board_uarts: true, ..Policies::PLAIN }
+        Policies { sysmem_stores_go_to_flash_controller: true, timers_run_with_zero_reload: true, board_uarts: true, pins: &PORT_PINS, ..Policies::PLAIN }
     }
 
     fn dma_names(&self) -> [&'static str; 2] {

@@ -5,7 +5,7 @@
 //!
 //! New code of this repository.
 
-use crate::board::{Pins, PORT_PINS};
+use crate::board::Pins;
 use crate::chip::{ChipDesc, Family, Model, PeriphDesc, Region};
 use crate::peripherals::{Peripheral, Peripherals};
 #[cfg(feature = "st")]
@@ -54,8 +54,8 @@ pub struct Policies {
     /// (base, size) of a mask ROM without content: a fetch from it enters the
     /// host. None (default). Set: RTL8762CMF.
     pub host_rom: Option<(u32, u32)>,
-    /// How a board reaches the pins. The ST ports (default); RTL8762CMF has
-    /// its own GPIO block.
+    /// How a board reaches the pins. None, inert (default). The ST ports:
+    /// STM32F412, STM32F030, GD32F30x. RTL8762CMF: its own GPIO block.
     pub pins: &'static Pins,
     /// The chip has the ST-lineage USARTs, which a board reaches. Off
     /// (default): the F103 without a description and RTL8762CMF. On:
@@ -76,14 +76,14 @@ impl Policies {
         timers_run_with_zero_reload: false,
         core_refusal: None,
         host_rom: None,
-        pins: &PORT_PINS,
+        pins: &Pins::INERT,
         board_uarts: false,
     };
 }
 
 /// A chip family. It holds no state: that belongs to the instance.
 pub(crate) trait Descriptor: Sync {
-    fn identity(&self) -> Family;
+    fn identity(&self) -> &'static Family;
 
     fn policies(&self) -> Policies;
 
@@ -128,8 +128,8 @@ pub(crate) trait Descriptor: Sync {
 }
 
 /// The registry of the families.
-pub(crate) fn of(family: Family) -> &'static dyn Descriptor {
-    match family {
+pub(crate) fn of(family: &Family) -> &'static dyn Descriptor {
+    match *family {
         #[cfg(feature = "stm32f4")]
         Family::Stm32F4 => &crate::f4::Stm32F4,
         #[cfg(feature = "stm32f0")]
@@ -138,6 +138,10 @@ pub(crate) fn of(family: Family) -> &'static dyn Descriptor {
         Family::Gd32F30x => &crate::gd32f30x::Gd32F30x,
         #[cfg(feature = "rtl8762c")]
         Family::Rtl8762c => &crate::rtl8762c::Rtl8762c,
+        #[cfg(test)]
+        Family::Bare => &crate::chip::bare::Bare,
+        #[cfg(test)]
+        Family::BareM0 => &crate::chip::bare::BareM0,
     }
 }
 
@@ -166,6 +170,8 @@ impl Model {
 
     /// The model of the window `d` of `chip`, for the bus `ps`.
     pub(crate) fn build(self, d: &PeriphDesc, chip: &'static ChipDesc, ps: &Peripherals) -> Box<dyn Peripheral> {
+        // Which of them a model takes depends on the families built in.
+        let _ = (d, chip, ps);
         match self {
             #[cfg(feature = "st")]
             Model::St(b) => b.build(d, chip.idcode, ps.policies.timers_run_with_zero_reload),

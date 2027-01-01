@@ -2,7 +2,8 @@
 //! its bus as the core would.
 
 use crate::chip::STM32F030C8;
-use crate::mcu::{Mcu, Stop};
+use crate::mcu::Mcu;
+pub use crate::test_util::machine::{errors, r, run, w};
 
 pub const RCC_AHBENR: u32 = 0x4002_1014;
 pub const RCC_APB2ENR: u32 = 0x4002_1018;
@@ -32,19 +33,6 @@ pub fn clocked() -> Mcu {
     m
 }
 
-pub fn r(m: &Mcu, a: u32) -> u32 {
-    m.sys.p.read(&m.sys, a, 4)
-}
-pub fn w(m: &Mcu, a: u32, v: u32) {
-    m.sys.p.write(&m.sys, a, 4, v)
-}
-pub fn run(m: &mut Mcu, cycles: u64) {
-    let until = m.now() + cycles;
-    assert_eq!(m.run_until(until, &mut |_, _| Ok(None)), Stop::Reached);
-}
-pub fn errors(m: &Mcu) -> Vec<u32> {
-    m.sys.strict.errors.borrow().iter().map(|e| e.addr).collect()
-}
 #[track_caller]
 pub fn assert_clean(m: &Mcu) {
     assert!(errors(m).is_empty(), "strict errors at {:x?}", errors(m));

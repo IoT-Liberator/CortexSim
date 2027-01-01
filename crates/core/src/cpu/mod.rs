@@ -19,15 +19,15 @@ mod still;
 mod smoke;
 #[cfg(all(test, feature = "stm32f1"))]
 mod board_tests;
-#[cfg(all(test, feature = "stm32f1"))]
+#[cfg(test)]
 mod core_tests;
-#[cfg(all(test, feature = "stm32f1"))]
+#[cfg(test)]
 mod isa_tests;
-#[cfg(all(test, feature = "stm32f1"))]
+#[cfg(test)]
 mod census;
-#[cfg(all(test, feature = "stm32f1"))]
+#[cfg(test)]
 mod diffuzz;
-#[cfg(all(test, feature = "stm32f1"))]
+#[cfg(test)]
 mod still_tests;
 
 pub use regs::Regs;
@@ -545,6 +545,7 @@ impl Cpu {
         sys.p.nvic.borrow().has_pending_masked(0, self.regs.basepri)
     }
 
+    #[cfg(feature = "rtl8762c")]
     /// Take a pending exception now, as [`Cpu::run`] does after each
     /// instruction: for a runner that did the work of one itself.
     pub(crate) fn deliver_pending(&mut self, sys: &WasmSystem, mem: &mut FlatMemory) {

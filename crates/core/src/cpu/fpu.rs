@@ -973,7 +973,7 @@ fn dp_addsub(fpscr: u32, a0: u64, b0: u64, sub: bool) -> (u64, u32) {
     let (gsb, eb, mb) = dp_norm(beff);
     let _ = (gsa, gsb);
     // Dominant operand first (same-sign sums are order-free).
-    let (big_e, big_m, big_s, small_e, small_m, small_s) = if ea > eb || (ea == eb && ma >= mb) {
+    let (big_e, big_m, big_s, small_e, small_m, _) = if ea > eb || (ea == eb && ma >= mb) {
         (ea, ma, sa, eb, mb, sb_eff)
     } else {
         (eb, mb, sb_eff, ea, ma, sa)
@@ -1226,7 +1226,7 @@ fn dp_to_int_r(w0: u64, fpscr: u32, signed: bool, extra: i32, rmode: u32) -> (u3
         return (sat_pos, FPSCR_IOC);
     }
     let bits = if s == 1 {
-        ((-(mag as i128)) as u32)
+        (-(mag as i128)) as u32
     } else {
         mag as u32
     };
@@ -1345,15 +1345,15 @@ fn fp_lazy_complete(cpu: &mut Cpu, sys: &WasmSystem, mem: &mut FlatMemory, pc: u
 }
 
 
-/// Execute one instruction of the coprocessor space (hw1 0xEC00-0xEFFF or
-/// 0xFE00-0xFEFF). Returns false when the core faulted (cpu.fault set) or
-/// took a synchronous exception that failed.
 thread_local! {
     /// Set by fpu_flush/dp flush when FZ flushed a denormal input; exec_fp
     /// turns it into FPSCR.IDC after the instruction.
     static FPU_IDC: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
+/// Execute one instruction of the coprocessor space (hw1 0xEC00-0xEFFF or
+/// 0xFE00-0xFEFF). Returns false when the core faulted (cpu.fault set) or
+/// took a synchronous exception that failed.
 pub(crate) fn exec_fp(cpu: &mut Cpu, sys: &WasmSystem, mem: &mut FlatMemory, op1: u16, op2: u16, pc: u32) -> bool {
     FPU_IDC.with(|c| c.set(false));
     let ok = exec_fp_inner(cpu, sys, mem, op1, op2, pc);

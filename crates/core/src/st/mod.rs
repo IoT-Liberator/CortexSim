@@ -24,6 +24,7 @@ use crate::soc::device::I2cError;
 
 /// Where the ST controllers, and the GD32's, note a bus error.
 impl I2cError {
+    #[cfg(any(feature = "stm32f4", feature = "gd32f30x"))]
     /// Set `BERR` or `ARLO` of a status register, `LOSTARB` on the GD32.
     pub(crate) fn note(self, status: &mut u32) {
         let bit = match self {

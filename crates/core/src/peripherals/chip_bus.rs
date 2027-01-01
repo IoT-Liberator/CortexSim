@@ -18,8 +18,8 @@ impl Peripherals {
     /// M4F) plus one model per table entry. Every other address is
     /// unmapped and reported in strict mode.
     pub fn from_chip(chip: &'static ChipDesc, gpio: super::gpio::GpioPorts, ext: &ExtDevices) -> Self {
-        let family = crate::family::of(chip.family);
-        debug_assert_eq!(family.identity(), chip.family);
+        let family = crate::family::of(&chip.family);
+        debug_assert_eq!(*family.identity(), chip.family);
         let policies = family.policies();
         let mut ps = Peripherals::blank(gpio, crate::soc::Soc::new(chip.reset_clocks));
         ps.nvic.get_mut().strict_order = true;

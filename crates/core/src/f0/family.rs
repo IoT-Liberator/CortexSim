@@ -2,6 +2,7 @@
 //!
 //! New code of this repository.
 
+use crate::board::PORT_PINS;
 use crate::chip::Family;
 use crate::family::{Descriptor, Policies};
 use crate::peripherals::Peripherals;
@@ -10,13 +11,13 @@ use crate::st::{Hooks, PortState};
 pub(crate) struct Stm32F0;
 
 impl Descriptor for Stm32F0 {
-    fn identity(&self) -> Family {
-        Family::Stm32F0
+    fn identity(&self) -> &'static Family {
+        &Family::Stm32F0
     }
 
     fn policies(&self) -> Policies {
         // The models' bridge knows what a narrow write does.
-        Policies { narrow_stores_reach_model: true, has_sram_bitband: false, board_uarts: true, ..Policies::PLAIN }
+        Policies { narrow_stores_reach_model: true, has_sram_bitband: false, board_uarts: true, pins: &PORT_PINS, ..Policies::PLAIN }
     }
 
     fn st_hooks(&self) -> Hooks {

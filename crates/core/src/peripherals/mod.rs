@@ -1472,6 +1472,7 @@ impl Peripherals {
         false
     }
 
+    #[cfg(feature = "stm32f1")]
     pub(crate) fn rcc_reset_flags(&self, flags: u32) {
         if let Some(slot) = self.bus.borrow().get(0x4002_1000) {
             slot.peripheral.borrow_mut().rcc_reset_flags(flags);
