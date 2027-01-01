@@ -3,7 +3,9 @@
 
 use super::session::Session;
 use super::BoardEntry;
+use std::ffi::OsString;
 use std::io::{BufRead, BufReader, Write};
+use std::path::Path;
 use std::process::ExitCode;
 
 /// Answer the requests of `input` on `output` for the boards of `boards`,
@@ -27,12 +29,21 @@ pub fn serve(boards: &[BoardEntry], input: impl BufRead, mut output: impl Write)
     Ok(false)
 }
 
-/// The whole of a `cortexsim-cosim` program, on the boards it is given:
+/// The file name the program was started as, for its messages.
+fn program(argv0: Option<OsString>) -> String {
+    argv0
+        .as_deref()
+        .and_then(|a| Path::new(a).file_name())
+        .map_or_else(|| "cosim".into(), |n| n.to_string_lossy().into_owned())
+}
+
+/// The whole of a co-simulation program, on the boards it is given:
 ///
-/// cortexsim-cosim            requests on stdin, replies on stdout
-/// cortexsim-cosim --tcp PORT the same on one connection to 127.0.0.1:PORT
-///                            (0: any free port; the port is printed first)
+/// PROGRAM              requests on stdin, replies on stdout
+/// PROGRAM --tcp PORT   the same on one connection to 127.0.0.1:PORT
+///                      (0: any free port; the port is printed first)
 pub fn serve_command_line(boards: &[BoardEntry]) -> ExitCode {
+    let name = program(std::env::args_os().next());
     let args: Vec<String> = std::env::args().skip(1).collect();
     let done = match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
         [] => serve(boards, std::io::stdin().lock(), std::io::stdout().lock()),
@@ -48,7 +59,7 @@ pub fn serve_command_line(boards: &[BoardEntry]) -> ExitCode {
                 serve(boards, BufReader::new(c.try_clone()?), c)
             }),
         _ => {
-            eprintln!("usage: cortexsim-cosim [--tcp PORT]");
+            eprintln!("usage: {name} [--tcp PORT]");
             return ExitCode::from(2);
         }
     };
@@ -56,8 +67,20 @@ pub fn serve_command_line(boards: &[BoardEntry]) -> ExitCode {
         Ok(false) => ExitCode::SUCCESS,
         Ok(true) => ExitCode::FAILURE,
         Err(e) => {
-            eprintln!("cortexsim-cosim: {e}");
+            eprintln!("{name}: {e}");
             ExitCode::FAILURE
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn messages_name_the_program_by_its_file_name() {
+        assert_eq!(program(Some("/some/where/board-cosim".into())), "board-cosim");
+        assert_eq!(program(Some("board-cosim".into())), "board-cosim");
+        assert_eq!(program(None), "cosim");
     }
 }
