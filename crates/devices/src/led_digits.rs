@@ -2,8 +2,8 @@
 //! that the TM1628 family shares: 0x03 and the like choose the display
 //! mode, 0x40 writes with a counting address, 0x44 to a fixed one, 0xC0+n
 //! sets the address and data bytes follow, 0x88+level switches the display
-//! on. 14 bytes of segment data. The parts on the boards are not
-//! identified; only what the firmware sends to them is known.
+//! on. 14 bytes of segment data. Only this common command set is modelled,
+//! not one vendor's part.
 //!
 //! Two framings:
 //! - [`Wires::Two`]: clock and data. Data falling while the clock is high

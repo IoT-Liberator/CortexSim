@@ -5,9 +5,9 @@
 //! the address phase. Frames are T and RH, each big-endian with a CRC-8
 //! (poly 0x31, init 0xFF); T = -45 + 175 x/65535, RH = -6 + 125 x/65535.
 //!
-//! The parts on the boards are not identified ("SHT4x-compatible" in the
-//! firmware repository); the measurement times are the maxima of the
-//! Sensirion datasheet. The heater commands are not modelled.
+//! The measurement times are the maxima of the Sensirion datasheet. The
+//! heater commands are not modelled; the serial number is synthetic. The
+//! consumer gives the bus address when it attaches the sensor.
 //!
 //! Scriptable: temperature, humidity, `corrupt_crc`, `silent` (absent).
 

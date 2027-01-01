@@ -1,6 +1,5 @@
-//! An output that only observes a pin: the buzzer (TIM8_CH3 on PC8) and
-//! the LEDs (TIM13_CH1 PA6, TIM14_CH1 PA7, TIM3_CH3 PB0). It keeps what the
-//! pin carried over time, as the timer drives it (a waveform) or as a plain
+//! An output that only observes a pin (an instrument): it keeps what the
+//! pin carried over time, as a timer drives it (a waveform) or as a plain
 //! GPIO output (a level).
 
 use super::{Device, Io};

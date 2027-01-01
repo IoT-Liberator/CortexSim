@@ -1,6 +1,5 @@
-//! A mechanical contact on an input pin: the filter-door switch and the
-//! rear push button. `active_high`: the level while actuated (door open
-//! reads 1 on PB4; the button pulls PC12 low).
+//! A mechanical contact on an input pin: a push button or a position
+//! switch. `active_high`: the pin reads 1 while the contact is actuated.
 //!
 //! Scripted actuations are queued with their times so a press of a given
 //! length lands exactly, and contact bounce can be injected.

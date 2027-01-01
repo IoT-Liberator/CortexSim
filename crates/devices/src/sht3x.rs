@@ -13,7 +13,8 @@
 //! Scriptable: temperature (0.1 degC) and humidity (0.1 %RH), and faults:
 //! `corrupt_crc` (both CRCs inverted), `silent` (the device NACKs
 //! everything, as if absent), `lose_mode` (periodic mode lost, as after a
-//! supply glitch).
+//! supply glitch). The consumer gives the bus address when it attaches
+//! the sensor.
 
 use cortexsim_core::f4::{F4Hub, I2cDevice};
 use cortexsim_core::system::System;
