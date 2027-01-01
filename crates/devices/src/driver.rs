@@ -55,7 +55,7 @@ impl Devices {
                 d.borrow_mut().uart(&io, port, byte.byte, byte.cycle);
             }
         }
-        // Taken now: a device may have driven a pin while it got a byte.
+        // Taken after the bytes, so what appeared meanwhile is in this call.
         let pins: Vec<_> = hub.pin_events.borrow_mut().drain(..).collect();
         let waves: Vec<_> = hub.wave_events.borrow_mut().drain(..).collect();
         for e in &pins {
