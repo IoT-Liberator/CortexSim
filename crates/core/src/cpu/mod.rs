@@ -10,6 +10,7 @@ pub(crate) mod thumb;
 mod v6m;
 pub(crate) mod fpu;
 pub(crate) mod dsp;
+mod still;
 // NOTE: the vendored F407 `tests` module is deleted (it needed F407 SVD,
 // firmware images and harness shims that don't exist in this tree). Its
 // portable core — the SVC roundtrip + ISA snippet probes — lives in
@@ -31,6 +32,7 @@ mod still_tests;
 
 pub use regs::Regs;
 pub use mem::{FlatMemory, Memory};
+pub use still::StillRounds;
 use crate::system::WasmSystem;
 
 /// EXC_RETURN values we support (thread mode). F1 (return to handler) is
@@ -111,6 +113,12 @@ pub struct Cpu {
     /// Debug: when Some, every exception entry (irq, return pc, sp) and
     /// return (-1000 - irq, pc, sp) is appended (bounded by the caller).
     pub exc_log: Option<Vec<(i32, u32, u32)>>,
+    /// Rounds of a loop that change nothing: see [`StillRounds`].
+    pub still: StillRounds,
+    /// Rounds `Skip` left out, or `Check` verified, and their instructions.
+    /// Diagnostic only.
+    pub still_rounds: u64,
+    pub still_instructions: u64,
 }
 
 /// Effective privilege for MPU checks: handlers always run privileged;
@@ -148,6 +156,9 @@ impl Cpu {
             event: false,
             wfe_sleep: false,
             exc_log: None,
+            still: StillRounds::Off,
+            still_rounds: 0,
+            still_instructions: 0,
         }
     }
     pub fn reset(&mut self, sys: &WasmSystem, sp: u32, pc: u32) {
@@ -532,6 +543,8 @@ impl Cpu {
             return self.run_v6m(sys, mem, budget);
         }
         let mut done = 0;
+        let still = self.still != StillRounds::Off;
+        let mut rounds = still::Rounds::default();
         while done < budget {
             if self.fault.is_some() {
                 break;
@@ -672,7 +685,12 @@ impl Cpu {
                     sys.nvic_drop_hint();
                 }
             }
+            // A jump always ends a dispatch, so this sees every backward one.
+            if still && ((self.regs.r[15] & !1) <= pc || rounds.verifying()) {
+                rounds.visit(self, sys, mem, &mut done, budget);
+            }
         }
+        rounds.finish(self);
         // Final sub-batch progress for however this slice ended (budget,
         // sleep, fault) — process_batch zeroes it as it folds `done` into
         // the instruction count.

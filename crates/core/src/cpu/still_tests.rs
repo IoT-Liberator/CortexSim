@@ -1,6 +1,6 @@
 //! Rounds that change nothing: Off, Check and Skip must end in the same state.
 
-use super::{mem::Memory, Cpu, FlatMemory};
+use super::{mem::Memory, Cpu, FlatMemory, StillRounds};
 use crate::system::WasmSystem;
 use crate::{init, sys};
 
@@ -16,7 +16,7 @@ struct Machine {
 }
 
 /// A fresh system with `code` at `at` and r1 pointing at a zero RAM word.
-fn machine(code: &[u16], at: u32) -> Machine {
+fn machine(code: &[u16], at: u32, mode: StillRounds) -> Machine {
     crate::test_util::lock();
     init();
     let sys = sys();
@@ -25,6 +25,7 @@ fn machine(code: &[u16], at: u32) -> Machine {
     mem.load(&bytes, at);
     let mut cpu = Cpu::new(STACK, at | 1);
     cpu.dsp = false;
+    cpu.still = mode;
     cpu.regs.r[1] = WORD;
     sys.set_intr_masks(0, 0);
     Machine { cpu, mem, sys }
@@ -71,6 +72,91 @@ fn state(m: &Machine, done: Vec<u32>) -> State {
     }
 }
 
+/// Run `code` once per mode through the same slices; `before(m, k)` acts
+/// between slices. Returns the rounds skipped.
+fn same_with(code: &[u16], at: u32, budgets: &[u32], setup: &dyn Fn(&mut Machine), before: &dyn Fn(&mut Machine, usize)) -> u64 {
+    let run = |mode| {
+        let mut m = machine(code, at, mode);
+        setup(&mut m);
+        let done = budgets
+            .iter()
+            .enumerate()
+            .map(|(k, &b)| {
+                before(&mut m, k);
+                slice(&mut m, b)
+            })
+            .collect();
+        assert!(m.cpu.fault.is_none(), "{mode:?}: {:?}", m.cpu.fault);
+        (state(&m, done), m.cpu.still_rounds)
+    };
+    let (off, none) = run(StillRounds::Off);
+    let (check, checked) = run(StillRounds::Check);
+    assert_eq!(none, 0);
+    assert_eq!(off, check, "Check {budgets:?}");
+    checked
+}
+
+fn same(code: &[u16], budgets: &[u32], setup: &dyn Fn(&mut Machine)) -> u64 {
+    same_with(code, CODE, budgets, setup, &|_, _| {})
+}
+
+/// Every budget around a few rounds, then repeated batches.
+fn sweep(code: &[u16], setup: &dyn Fn(&mut Machine)) -> u64 {
+    let mut skipped = 0;
+    for budget in 1..=60 {
+        skipped += same(code, &[budget, budget, 2, 1, 5], setup);
+    }
+    skipped + same(code, &[128, 128, 128, 1000], setup)
+}
+
+fn none(_: &mut Machine) {}
+
+#[test]
+fn branch_to_itself() {
+    assert!(sweep(&[0xE7FE], &none) > 0);
+}
+
+#[test]
+fn still_loops_are_skipped() {
+    // ldr r0,[r1]; cmp r0,#0; beq
+    let poll: &[u16] = &[0x6808, 0x2800, 0xD0FC];
+    assert!(sweep(poll, &none) > 0, "RAM");
+    let flash = |m: &mut Machine| {
+        m.mem.load(&[0; 4], CODE + 0x100);
+        m.cpu.regs.r[1] = CODE + 0x100;
+    };
+    assert!(sweep(poll, &flash) > 0, "flash");
+    // cmp r0,#0; it eq; moveq r2,#0; b
+    assert!(sweep(&[0x2800, 0xBF08, 0x2200, 0xE7FB], &none) > 0, "IT");
+    // ldm.w r1,{r2,r3}; b
+    assert!(sweep(&[0xE891, 0x000C, 0xE7FC], &none) > 0, "LDM");
+    // ldr r0,[r1]; ldr r2,[r1,#4]; cmp r0,r2; bne.n +0; cmp r0,#0; beq
+    assert!(sweep(&[0x6808, 0x684A, 0x4290, 0xD1FF, 0x2800, 0xD0F9], &none) > 0, "fused");
+}
+
+#[test]
+fn calls_inside_the_round() {
+    // bl leaf; b; leaf: ldr r0,[r1]; bx lr
+    assert!(sweep(&[0xF000, 0xF801, 0xE7FC, 0x6808, 0x4770], &none) > 0);
+    // leaf: ldr r0,[r1]; bx lr; entry: bl leaf; b entry
+    let below: &[u16] = &[0x6808, 0x4770, 0xF7FF, 0xFFFC, 0xE7FC];
+    assert!(sweep(below, &|m| m.cpu.regs.r[15] = (CODE + 4) | 1) > 0);
+}
+
+#[test]
+fn a_loop_in_a_loop() {
+    // movs r2,#3; subs r2,#1; bne; ldr r0,[r1]; b
+    sweep(&[0x2203, 0x3A01, 0xD1FD, 0x6808, 0xE7FA], &none);
+}
+
+#[test]
+fn counting_and_changing_flags_are_not_still() {
+    // adds r0,#1; b
+    assert_eq!(sweep(&[0x3001, 0xE7FD], &none), 0);
+    // bcs L; cmp r0,r0; b top; L: cmp r0,#1; b top
+    assert_eq!(sweep(&[0xD201, 0x4280, 0xE7FC, 0x2801, 0xE7FA], &none), 0);
+}
+
 /// Rounds that leave registers and flags alone but do something else.
 fn disqualified() -> Vec<(&'static str, Vec<u16>, fn(&mut Machine))> {
     fn at_word(_: &mut Machine) {}
@@ -107,8 +193,8 @@ fn disqualified() -> Vec<(&'static str, Vec<u16>, fn(&mut Machine))> {
         ("push mov", vec![0xB401, 0x4602, 0xB001, 0xE7FB], at_word),
         // push {r0}; ldr r2,[r1]; add sp,#4
         ("push ldr", vec![0xB401, 0x680A, 0xB001, 0xE7FB], at_word),
-        // push {r0}; ldr r2,[pc]; cbz r0,next; add sp,#4
-        ("push cbz", vec![0xB401, 0x4A01, 0xB100, 0xB001, 0xE7FA], at_word),
+        // push {r0}; ldr r2,[pc]; cbz r0,past the nop; nop; add sp,#4
+        ("push cbz", vec![0xB401, 0x4A01, 0xB100, 0xBF00, 0xB001, 0xE7F9], at_word),
         ("stm", vec![0xE881, 0x0005, 0xE7FC], at_word),
         ("peripheral", vec![0x6808, 0xE7FD], timer),
         ("peripheral byte", vec![0x7808, 0xE7FD], timer),
@@ -140,16 +226,99 @@ fn disqualified() -> Vec<(&'static str, Vec<u16>, fn(&mut Machine))> {
 #[test]
 fn disqualifying_instructions_mark_the_round() {
     for (name, code, setup) in disqualified() {
-        let mut m = machine(&code, CODE);
+        let mut m = machine(&code, CODE, StillRounds::Off);
         setup(&mut m);
         m.mem.touched.set(false);
         slice(&mut m, 8);
         assert!(m.cpu.fault.is_none(), "{name}: {:?}", m.cpu.fault);
         assert!(m.mem.touched.get(), "{name}");
     }
-    let mut m = machine(&[0x6808, 0xE7FD], CODE);
+    let mut m = machine(&[0x6808, 0xE7FD], CODE, StillRounds::Off);
     m.mem.touched.set(false);
     slice(&mut m, 8);
     assert!(!m.mem.touched.get(), "a RAM load");
 }
 
+#[test]
+fn disqualified_rounds_are_not_skipped() {
+    for (name, code, setup) in disqualified() {
+        for budget in [31, 128] {
+            assert_eq!(same(&code, &[budget; 3], &setup), 0, "{name}");
+        }
+    }
+}
+
+/// Vector table entry for IRQ6 and a handler: str r2,[r1]; bx lr.
+fn handler(m: &mut Machine) {
+    m.mem.load(&(CODE + 0x81).to_le_bytes(), CODE + 22 * 4);
+    m.mem.load(&[0x0A, 0x60, 0x70, 0x47], CODE + 0x80);
+    m.cpu.deliver_irqs = true;
+    m.cpu.regs.r[2] = 1;
+    m.sys.p.nvic.borrow_mut().enable_irq(6);
+}
+
+fn pend(m: &mut Machine, k: usize) {
+    if k == 2 {
+        m.sys.p.nvic.borrow_mut().set_intr_pending(6);
+    }
+}
+
+#[test]
+fn an_interrupt_between_slices_ends_the_wait() {
+    // At 0x100, clear of the vectors. ldr; cmp; beq; movs r4,#1; b .
+    let code: &[u16] = &[0x6808, 0x2800, 0xD0FC, 0x2401, 0xE7FE];
+    for budget in [40, 100, 127, 128] {
+        let n = same_with(code, CODE + 0x100, &[budget; 5], &handler, &pend);
+        assert!(n > 0);
+        // Held off by PRIMASK and by BASEPRI: the wait goes on, still skipped.
+        let masked = |m: &mut Machine| {
+            handler(m);
+            m.cpu.regs.primask = 1;
+        };
+        assert!(same_with(code, CODE + 0x100, &[budget; 5], &masked, &pend) > 0);
+        let raised = |m: &mut Machine| {
+            handler(m);
+            m.sys.p.write(m.sys, 0xE000_E406, 1, 0x80);
+            m.cpu.regs.basepri = 0x40;
+        };
+        assert!(same_with(code, CODE + 0x100, &[budget; 5], &raised, &pend) > 0);
+    }
+}
+
+#[test]
+fn a_pending_flash_operation_stops_the_rule() {
+    // A RAM routine waits on a RAM word while the flash is busy.
+    let code: &[u16] = &[0x6808, 0x2800, 0xD0FC];
+    let busy = |m: &mut Machine| {
+        m.sys.p.flash_ready.set(u64::MAX);
+    };
+    assert_eq!(same_with(code, RAM + 0x80, &[128; 3], &busy, &|_, _| {}), 0);
+    // A halfword is programmed while it waits; skipping starts after it.
+    let programming = |m: &mut Machine| {
+        for (reg, v) in [(0x04, 0x4567_0123), (0x04, 0xCDEF_89AB), (0x10, 1)] {
+            m.sys.p.write(m.sys, 0x4002_2000 + reg, 4, v);
+        }
+        m.mem.write16(CODE + 0x200, 0);
+        assert!(m.sys.p.flash_ready.get() > 0);
+    };
+    assert!(same_with(code, RAM + 0x80, &[128; 60], &programming, &|_, _| {}) > 0);
+}
+
+#[test]
+fn watchpoints_and_the_mpu_stop_the_rule() {
+    let code: &[u16] = &[0x6808, 0x2800, 0xD0FC];
+    let watched = |m: &mut Machine| {
+        m.sys.swd.add_watch(1, WORD, 4);
+    };
+    assert_eq!(same(code, &[128; 3], &watched), 0);
+    let guarded = |m: &mut Machine| {
+        m.sys.p.write(m.sys, 0xE000_ED94, 4, 5);
+    };
+    assert_eq!(same(code, &[128; 3], &guarded), 0);
+}
+
+#[test]
+fn v6m_is_left_out() {
+    let m0 = |m: &mut Machine| m.cpu.v6m = true;
+    assert_eq!(same(&[0xE7FE], &[128; 3], &m0), 0);
+}
