@@ -264,7 +264,7 @@ fn updates_feed_a_dma_burst() {
 fn trgo_starts_the_adc() {
     let mut m = clocked();
     let adc = 0x4001_2400;
-    m.sys.p.f4.f0.adc_in.borrow_mut()[0] = 0x123;
+    m.sys.p.f0.adc_in.borrow_mut()[0] = 0x123;
     w(&m, adc + 8, 1);
     run(&mut m, 10);
     w(&m, adc + 0x28, 1);
@@ -322,7 +322,7 @@ fn timer_probes_are_strict_by_default() {
 #[test]
 fn timer_probes_account_for_reads_and_neutral_writes() {
     let m = clocked();
-    let bus = &m.sys.p.f4.f0.timer_bus;
+    let bus = &m.sys.p.f0.timer_bus;
     bus.set_mode(TimerBusMode::ReadZero);
     for address in ZERO_WRITES {
         for _ in 0..2 {
@@ -343,7 +343,7 @@ fn timer_probes_account_for_reads_and_neutral_writes() {
 fn a_read_override_is_local_to_one_word_and_one_chip() {
     let a = clocked();
     let b = clocked();
-    let bus = &a.sys.p.f4.f0.timer_bus;
+    let bus = &a.sys.p.f0.timer_bus;
     let word = T6 + SMCR;
     assert!(!bus.set_read_value(word + 1, 6));
     assert!(!bus.set_read_value(T3 + SMCR, 6));
@@ -360,7 +360,7 @@ fn a_read_override_is_local_to_one_word_and_one_chip() {
 #[test]
 fn probe_values_do_not_authorize_writes_or_survive_mode_selection() {
     let m = clocked();
-    let bus = &m.sys.p.f4.f0.timer_bus;
+    let bus = &m.sys.p.f0.timer_bus;
     bus.set_mode(TimerBusMode::ReadBit0);
     let words = [T6 + SMCR, T14 + CR2, T14 + SMCR, T16 + SMCR, T17 + SMCR];
     for (i, &word) in words.iter().enumerate() {
@@ -394,7 +394,7 @@ fn hardware_trigger_does_not_count_as_a_software_start() {
     run(&mut m, 5);
     m.sys.p.f4.drive_pin(&m.sys, 0, 6, Some(true));
     assert_eq!(r(&m, T3 + CR1) & 1, 1);
-    let bus = &m.sys.p.f4.f0.timer_bus;
+    let bus = &m.sys.p.f0.timer_bus;
     assert_eq!(bus.counter_starts(3), Some(0));
     w(&m, T3 + CR1, 0);
     w(&m, T3 + CR1, 1);
@@ -406,7 +406,7 @@ fn hardware_trigger_does_not_count_as_a_software_start() {
 #[test]
 fn timer_start_counts_distinguish_equal_final_states() {
     let m = clocked();
-    let bus = &m.sys.p.f4.f0.timer_bus;
+    let bus = &m.sys.p.f0.timer_bus;
     for value in [1, 1, 0, 1, 0] {
         w(&m, T6 + CR1, value);
     }
@@ -421,7 +421,7 @@ fn timer_start_counts_distinguish_equal_final_states() {
 #[test]
 fn timer_probes_never_mask_other_offsets_or_writes() {
     let m = clocked();
-    let bus = &m.sys.p.f4.f0.timer_bus;
+    let bus = &m.sys.p.f0.timer_bus;
     bus.set_mode(TimerBusMode::ReadZero);
     for address in READ_ONLY {
         w(&m, address, 0);
@@ -444,7 +444,7 @@ fn timer_probes_never_mask_other_offsets_or_writes() {
 fn timer_probes_require_a_clocked_aligned_word() {
     let address = T14 + CR2;
     let m = chip();
-    let bus = &m.sys.p.f4.f0.timer_bus;
+    let bus = &m.sys.p.f0.timer_bus;
     bus.set_mode(TimerBusMode::ReadHigh);
     assert_eq!(r(&m, address), 0);
     w(&m, address, 0);
@@ -464,7 +464,7 @@ fn timer_probes_require_a_clocked_aligned_word() {
 #[test]
 fn timer_probes_sensitivity_modes_never_model_storage() {
     let m = clocked();
-    let bus = &m.sys.p.f4.f0.timer_bus;
+    let bus = &m.sys.p.f0.timer_bus;
     bus.set_mode(TimerBusMode::ReadHigh);
     w(&m, T16 + CR2, 1 << 8);
     let address = T16 + SMCR;
@@ -486,7 +486,7 @@ fn timer_probes_sensitivity_modes_never_model_storage() {
 #[test]
 fn timer_probes_do_not_accept_indirect_dma_bursts() {
     let m = clocked();
-    let bus = &m.sys.p.f4.f0.timer_bus;
+    let bus = &m.sys.p.f0.timer_bus;
     bus.set_mode(TimerBusMode::ReadHigh);
     w(&m, T16 + 0x48, SMCR / 4); // DCR selects a single reserved word.
     assert_eq!(r(&m, T16 + 0x4C), 0);

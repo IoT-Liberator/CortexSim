@@ -85,7 +85,7 @@ impl I2c {
     }
 
     fn scl_ps(&self, sys: &System) -> u128 {
-        let hz = if self.index == 1 { sys.p.f4.f0.i2c1_hz.get() } else { super::clocks(sys).pclk1 }.max(1) as u128;
+        let hz = if self.index == 1 { sys.p.f0.i2c1_hz.get() } else { super::clocks(sys).pclk1 }.max(1) as u128;
         let t = self.timingr;
         let presc = (t >> 28) as u128 + 1;
         let counts = (t & 0xFF) as u128 + 1 + (t >> 8 & 0xFF) as u128 + 1;
@@ -101,8 +101,8 @@ impl I2c {
         let l = e(TXIS, 1) || e(RXNE, 2) || e(ADDR, 3) || e(NACKF, 4) || e(STOPF, 5) || e(TC | TCR, 6);
         sys.p.f4.irq_level(sys, self.irq, self.base, l);
         let (tx, rx) = if self.index == 1 { (Req::I2c1Tx, Req::I2c1Rx) } else { (Req::I2c2Tx, Req::I2c2Rx) };
-        sys.p.f4.f0.dma_level(sys, tx, e(TXIS, 14));
-        sys.p.f4.f0.dma_level(sys, rx, e(RXNE, 15));
+        sys.p.f0.dma_level(sys, tx, e(TXIS, 14));
+        sys.p.f0.dma_level(sys, rx, e(RXNE, 15));
     }
 
     fn go(&mut self, sys: &System, p: Phase, at: u128, bits: u32) {

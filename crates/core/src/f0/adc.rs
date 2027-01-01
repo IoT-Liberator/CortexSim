@@ -62,7 +62,7 @@ impl Adc {
     fn hz(&self, sys: &System) -> u128 {
         let pclk = super::clocks(sys).pclk1 as u128;
         match self.cfgr2 >> 30 {
-            0 if sys.p.f4.f0.hsi14.get() || sys.p.f4.f0.hsi14_auto.get() => 14_000_000,
+            0 if sys.p.f0.hsi14.get() || sys.p.f0.hsi14_auto.get() => 14_000_000,
             0 => 0,
             1 => pclk / 2,
             _ => pclk / 4,
@@ -75,8 +75,8 @@ impl Adc {
     fn update(&self, sys: &System) {
         sys.p.f4.irq_level(sys, self.irq, self.base, self.isr & self.ier != 0);
         let ext = self.started && self.cfgr1 >> 10 & 3 != 0;
-        sys.p.f4.f0.adc_ext.set(if ext { (self.cfgr1 >> 6 & 7) as u8 + 1 } else { 0 });
-        sys.p.f4.f0.dma_level(sys, Req::Adc, self.has(0) && self.isr & EOC != 0);
+        sys.p.f0.adc_ext.set(if ext { (self.cfgr1 >> 6 & 7) as u8 + 1 } else { 0 });
+        sys.p.f0.dma_level(sys, Req::Adc, self.has(0) && self.isr & EOC != 0);
     }
 
     fn next_channel(&self) -> u8 {
@@ -111,7 +111,7 @@ impl Adc {
     }
 
     fn finish(&mut self, sys: &System, ch: u8, at: u128) {
-        let code = sys.p.f4.f0.adc_in.borrow()[(ch as usize).min(17)] as u32 & 0xFFF;
+        let code = sys.p.f0.adc_in.borrow()[(ch as usize).min(17)] as u32 & 0xFFF;
         let on = match ch { 16 => self.ccr & 1 << 23 != 0, 17 => self.ccr & 1 << 22 != 0, _ => true };
         if !on {
             // Temperature sensor or reference not enabled.
@@ -183,7 +183,7 @@ impl Adc {
                 }
                 None => {
                     let trig = {
-                        let mut q = sys.p.f4.f0.adc_trig.borrow_mut();
+                        let mut q = sys.p.f0.adc_trig.borrow_mut();
                         if q.is_empty() { None } else { Some(q.remove(0)) }
                     };
                     let Some((cycle, src)) = trig else { break };
@@ -278,7 +278,7 @@ impl Peripheral for Adc {
                     if ready || self.has(15) {
                         self.started = true;
                         self.todo = self.chselr;
-                        sys.p.f4.f0.adc_trig.borrow_mut().clear();
+                        sys.p.f0.adc_trig.borrow_mut().clear();
                         if self.cfgr1 >> 10 & 3 == 0 {
                             self.trigger(sys, now);
                         } else {
@@ -320,7 +320,7 @@ impl Peripheral for Adc {
         let r = if self.hz(sys) != 0 { self.ready_at } else { None };
         let t = [c, r, self.cal_ends].into_iter().flatten().min().map(|t| cycle_of(sys, t));
         if self.armed && self.conv.is_none() {
-            let q = sys.p.f4.f0.adc_trig.borrow().first().map(|q| q.0);
+            let q = sys.p.f0.adc_trig.borrow().first().map(|q| q.0);
             return super::min_event(t, q);
         }
         t
@@ -356,7 +356,7 @@ mod tests {
         run(&mut m, 9);
         assert_eq!(r(&m, A) & 1, 1);
         for i in 0..18 {
-            m.sys.p.f4.f0.adc_in.borrow_mut()[i] = 0x100 + i as u16;
+            m.sys.p.f0.adc_in.borrow_mut()[i] = 0x100 + i as u16;
         }
         m
     }

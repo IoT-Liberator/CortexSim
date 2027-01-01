@@ -259,7 +259,7 @@ fn a_level_interrupt_pends_again_after_the_return() {
 #[test]
 fn a_busy_flash_stalls_fetches_but_not_ram_code() {
     let mut m = prog(&[0x2001], &[]);
-    m.sys.p.f4.f0.flash_busy_until.set(100);
+    m.sys.p.f0.flash_busy_until.set(100);
     run(&mut m, 100);
     assert_eq!(m.cpu.regs.r[15], CODE | 1);
     run(&mut m, 1);
@@ -267,7 +267,7 @@ fn a_busy_flash_stalls_fetches_but_not_ram_code() {
     m.mem.write16(0x2000_0000, 0x2002);
     m.mem.write16(0x2000_0002, SPIN);
     m.cpu.regs.r[15] = 0x2000_0001;
-    m.sys.p.f4.f0.flash_busy_until.set(10_000);
+    m.sys.p.f0.flash_busy_until.set(10_000);
     run(&mut m, 1);
     assert_eq!(m.cpu.regs.r[0], 2);
 }

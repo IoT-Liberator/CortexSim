@@ -92,7 +92,7 @@ impl Usart {
         }
     }
     fn kernel_hz(&self, sys: &System) -> u128 {
-        let hz = if self.index == 1 { sys.p.f4.f0.usart1_hz.get() } else { super::clocks(sys).pclk1 };
+        let hz = if self.index == 1 { sys.p.f0.usart1_hz.get() } else { super::clocks(sys).pclk1 };
         u128::from(hz)
     }
     /// One bit time in ps, 0 without a clock or a valid divider.
@@ -122,8 +122,8 @@ impl Usart {
                 || f(RTOF, c(26)) || f(CMF, c(14)) || f(ORE, self.cr3 & 1 != 0));
         sys.p.f4.irq_level(sys, self.irq, self.base, level);
         let (tx, rx) = if self.index == 1 { (Req::Usart1Tx, Req::Usart1Rx) } else { (Req::Usart2Tx, Req::Usart2Rx) };
-        sys.p.f4.f0.dma_level(sys, tx, running && self.on(TE) && self.cr3 & 1 << 7 != 0 && self.isr & TXE != 0);
-        sys.p.f4.f0.dma_level(sys, rx, running && self.on(RE) && self.cr3 & 1 << 6 != 0 && self.isr & RXNE != 0);
+        sys.p.f0.dma_level(sys, tx, running && self.on(TE) && self.cr3 & 1 << 7 != 0 && self.isr & TXE != 0);
+        sys.p.f0.dma_level(sys, rx, running && self.on(RE) && self.cr3 & 1 << 6 != 0 && self.isr & RXNE != 0);
     }
 
     /// Move the TDR into the shift register from `at` on.
@@ -195,7 +195,7 @@ impl Usart {
         self.advance(sys, now);
         if self.is_enabled() {
             let port = self.index as usize - 1;
-            let hub = &sys.p.f4.f0;
+            let hub = &sys.p.f0;
             let count = &hub.usart_interruptions[port];
             if count.get() == 0 {
                 hub.first_usart_interruption[port].set(Some(F4Hub::now(sys)));

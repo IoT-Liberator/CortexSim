@@ -475,7 +475,7 @@ impl Tim {
     fn dma(&self, sys: &System, ev: Ev) {
         if self.dier & ev.dier() != 0 {
             if let Some(r) = request(self.index, ev) {
-                sys.p.f4.f0.dma_event(sys, r, (self.dcr >> 8 & 31) + 1);
+                sys.p.f0.dma_event(sys, r, (self.dcr >> 8 & 31) + 1);
             }
         }
     }
@@ -485,7 +485,7 @@ impl Tim {
         match self.index { 1 => Some(0), 3 => Some(3), 15 => Some(4), _ => None }
     }
     fn adc_wants(&self, sys: &System, sel: Option<u8>) -> bool {
-        sel.is_some_and(|s| sys.p.f4.f0.adc_ext.get() == s + 1)
+        sel.is_some_and(|s| sys.p.f0.adc_ext.get() == s + 1)
     }
     fn trgo(&self, sys: &System, cycle: u64, mms: u32) {
         if self.cr2 >> 4 & 7 == mms {
@@ -494,7 +494,7 @@ impl Tim {
     }
     fn adc_event(&self, sys: &System, cycle: u64, sel: Option<u8>) {
         if self.adc_wants(sys, sel) {
-            sys.p.f4.f0.adc_trig.borrow_mut().push((cycle, sel.unwrap()));
+            sys.p.f0.adc_trig.borrow_mut().push((cycle, sel.unwrap()));
             sys.request_resched();
         }
     }
@@ -723,7 +723,7 @@ impl Tim {
     fn advance(&mut self, sys: &System, now: u64) {
         loop {
             let edge = {
-                let mut q = sys.p.f4.f0.edges.borrow_mut();
+                let mut q = sys.p.f0.edges.borrow_mut();
                 q.iter().position(|e| e.timer == self.index).map(|i| q.remove(i))
             };
             let Some(e) = edge else { break };
@@ -916,7 +916,7 @@ impl Tim {
                 self.cr1 = if v & 0x60 != 0 && was & 0x60 != 0 { v & !DIR | was & DIR } else { v };
                 bad(was & CEN != 0 && (was ^ v) & 0x60 != 0 && was & 0x60 == 0);
                 if v & CEN != 0 && was & CEN == 0 {
-                    let starts = &sys.p.f4.f0.timer_bus.starts[self.index as usize];
+                    let starts = &sys.p.f0.timer_bus.starts[self.index as usize];
                     starts.set(starts.get() + 1);
                     self.trgo(sys, now, 1);
                 }
@@ -1064,7 +1064,7 @@ impl Peripheral for Tim {
     }
 
     fn next_event(&self, sys: &System) -> Option<u64> {
-        let q = sys.p.f4.f0.edges.borrow().iter().find(|e| e.timer == self.index).map(|e| e.cycle);
+        let q = sys.p.f0.edges.borrow().iter().find(|e| e.timer == self.index).map(|e| e.cycle);
         let f = self.input.iter().filter_map(|i| i.pending.map(|p| p.0)).min();
         let mut t = min_event(q, f);
         if self.counting() && self.arr_act != 0 {

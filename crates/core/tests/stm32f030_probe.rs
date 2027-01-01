@@ -97,7 +97,7 @@ fn the_probe_measures_what_the_manual_says() {
     let hub = &m.sys.clone().p.f4;
     hub.i2c_devs.borrow_mut()[1].push((0x50, Rc::new(RefCell::new(Regs(0)))));
     hub.spi_devs.borrow_mut()[1] = Some(Rc::new(RefCell::new(Complement)));
-    hub.f0.adc_in.borrow_mut()[..2].copy_from_slice(&[0x123, 0x456]);
+    m.sys.p.f0.adc_in.borrow_mut()[..2].copy_from_slice(&[0x123, 0x456]);
 
     let mut sent = 0;
     let mut waves = [Wave::Level(false); 3];

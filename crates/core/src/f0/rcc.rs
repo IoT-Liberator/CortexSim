@@ -175,11 +175,11 @@ impl Rcc {
         if new != old {
             hub.clocks.borrow_mut().set(F4Hub::now(sys), new);
             sys.request_resched();
-            if sysclk > 48_000_000 || (hclk > 24_000_000 && hub.f0.latency.get() == 0) {
+            if sysclk > 48_000_000 || (hclk > 24_000_000 && sys.p.f0.latency.get() == 0) {
                 sys.strict_unmodelled(self.base + 4, true);
             }
         }
-        let f0 = &hub.f0;
+        let f0 = &sys.p.f0;
         let on = |i| self.ready(sys, i, now);
         let hsi = if on(HSI) { HSI_HZ } else { 0 };
         f0.usart1_hz.set(match self.cfgr3 & 3 {

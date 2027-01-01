@@ -77,8 +77,8 @@ impl Spi {
         // The last item of an odd packed transfer (LDMA_RX) raises the
         // request below the 16-bit threshold.
         let rx_due = self.rxne() || self.cr2 & 1 << 13 != 0 && !self.rx.is_empty() && self.shifting.is_none() && self.tx.is_empty();
-        sys.p.f4.f0.dma_level(sys, tx, self.cr1 & SPE != 0 && c(1) && self.txe());
-        sys.p.f4.f0.dma_level(sys, rx, c(0) && rx_due);
+        sys.p.f0.dma_level(sys, tx, self.cr1 & SPE != 0 && c(1) && self.txe());
+        sys.p.f0.dma_level(sys, rx, c(0) && rx_due);
     }
 
     fn start(&mut self, sys: &System, at: u128) {

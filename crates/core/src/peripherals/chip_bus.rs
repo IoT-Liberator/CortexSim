@@ -31,6 +31,7 @@ impl Peripherals {
             board_hz: core::cell::Cell::new(None),
             actrl: core::cell::Cell::new(0),
             f4: f4::F4Hub::new(Some(chip)),
+            f0: crate::f0::F0Hub::new(Some(chip)),
             gd: Default::default(),
             rtl: crate::rtl8762c::Shared::new(Some(chip)),
             chip: Some(chip),
@@ -40,10 +41,10 @@ impl Peripherals {
         {
             let mut ports = ps.f4.ports.borrow_mut();
             for (i, port) in ports.iter_mut().enumerate() {
-                *port = if ps.f4.f0.on { crate::f0::gpio::reset_state(i as u8) } else { f4::gpio::reset_state(i as u8) };
+                *port = if ps.f0.on { crate::f0::gpio::reset_state(i as u8) } else { f4::gpio::reset_state(i as u8) };
             }
         }
-        if ps.f4.f0.on {
+        if ps.f0.on {
             ps.f4.exti.borrow_mut().imr = crate::f0::exti::IMR_RESET;
         }
         if chip.family == crate::chip::Family::Gd32F30x {

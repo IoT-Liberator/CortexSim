@@ -153,7 +153,7 @@ impl Peripheral for Dma {
 
     fn write(&mut self, sys: &System, offset: u32, v: u32) {
         if self.req.is_none() {
-            self.req = Some((sys.p.f4.f0.req.clone(), sys.p.f4.f0.cfgr1.clone()));
+            self.req = Some((sys.p.f0.req.clone(), sys.p.f0.cfgr1.clone()));
         }
         match offset {
             0x04 => {
@@ -262,7 +262,7 @@ impl Peripheral for Dma {
             }
         }
         if c.ccr & 1 << 14 == 0 {
-            sys.p.f4.f0.dma_served(sys, self.serving[i]);
+            sys.p.f0.dma_served(sys, self.serving[i]);
         }
         self.update(sys);
     }

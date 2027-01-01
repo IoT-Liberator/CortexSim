@@ -59,7 +59,7 @@ impl Cpu {
     /// Address 0 onwards shows flash, system memory or SRAM (the chip's
     /// boot/remap selection).
     fn v6m_remap(&self, sys: &WasmSystem, mem: &FlatMemory, a: u32) -> u32 {
-        match sys.p.f4.f0.mem_mode.get() {
+        match sys.p.f0.mem_mode.get() {
             3 if a < mem.ram.len() as u32 => mem.ram_base + a,
             0 | 2 if a < mem.flash.len() as u32 => mem.flash_base + a,
             1 => crate::f0::flash::SYSMEM_BASE + a,
@@ -68,7 +68,7 @@ impl Cpu {
     }
 
     fn v6m_flash_ready(sys: &WasmSystem) -> Res<()> {
-        let until = sys.p.f4.f0.flash_busy_until.get();
+        let until = sys.p.f0.flash_busy_until.get();
         if until > sys.effective_instruction_count() { Err(Abort::Stall(until)) } else { Ok(()) }
     }
 
@@ -92,9 +92,9 @@ impl Cpu {
         }
         if (0x4000_0000..0x6000_0000).contains(&a) || (0xE000_0000..0xE010_0000).contains(&a) {
             let v = sys.p.read(sys, a, size);
-            return if sys.p.f4.f0.bus_error.take() { Err(Abort::Fault) } else { Ok(v) };
+            return if sys.p.f0.bus_error.take() { Err(Abort::Fault) } else { Ok(v) };
         }
-        if let Some(v) = sys.p.f4.f0.option_read(a, size) {
+        if let Some(v) = sys.p.f0.option_read(a, size) {
             Self::v6m_flash_ready(sys)?;
             return Ok(v);
         }
@@ -136,7 +136,7 @@ impl Cpu {
                 sys.swd.check_watch(addr, size as u32, true);
             }
             sys.p.write(sys, a, size, v);
-        } else if sys.p.f4.f0.option_read(a, size).is_some() {
+        } else if sys.p.f0.option_read(a, size).is_some() {
             Self::v6m_flash_ready(sys)?;
             sys.p.chip_flash_store(sys, a, size as u32, v, &[]);
         } else {
@@ -144,7 +144,7 @@ impl Cpu {
             sys.strict_record(a, true, StrictKind::Unmapped);
             return Err(Abort::Fault);
         }
-        if sys.p.f4.f0.bus_error.take() { Err(Abort::Fault) } else { Ok(()) }
+        if sys.p.f0.bus_error.take() { Err(Abort::Fault) } else { Ok(()) }
     }
 
     /// Instruction fetch. Peripheral, device and system space is
@@ -295,7 +295,7 @@ impl Cpu {
     /// Collect wake-up events: EXTI event lines, and with SEVONPEND any
     /// interrupt that became pending.
     fn v6m_collect_events(&mut self, sys: &WasmSystem) {
-        if sys.p.f4.f0.event.take() {
+        if sys.p.f0.event.take() {
             self.event = true;
         }
         let n = sys.irq.pends.get();

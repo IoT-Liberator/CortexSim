@@ -75,7 +75,7 @@ impl Peripheral for Exti {
                     self.swier = v;
                     e.pr |= new & e.imr;
                     if new & e.emr != 0 {
-                        hub.f0.event.set(true);
+                        sys.p.f0.event.set(true);
                     }
                 }
                 0x14 => {
@@ -110,7 +110,7 @@ impl Syscfg {
 impl Peripheral for Syscfg {
     fn read(&mut self, sys: &System, offset: u32) -> u32 {
         match offset {
-            0x00 => sys.p.f4.f0.cfgr1.get(),
+            0x00 => sys.p.f0.cfgr1.get(),
             0x08..=0x14 => sys.p.f4.exticr.borrow()[(offset as usize - 8) / 4],
             0x18 => self.cfgr2,
             _ => {
@@ -129,8 +129,8 @@ impl Peripheral for Syscfg {
                 if v & !0x000F_1F03 != 0 {
                     bad();
                 }
-                hub.f0.cfgr1.set(v & 0x000F_1F03);
-                hub.f0.mem_mode.set(v as u8 & 3);
+                sys.p.f0.cfgr1.set(v & 0x000F_1F03);
+                sys.p.f0.mem_mode.set(v as u8 & 3);
                 sys.request_resched();
             }
             0x08..=0x14 => {
@@ -153,8 +153,8 @@ impl Peripheral for Syscfg {
     }
     fn reset_model(&mut self, sys: &System) {
         self.cfgr2 = 0;
-        sys.p.f4.f0.cfgr1.set(0);
-        sys.p.f4.f0.mem_mode.set(0);
+        sys.p.f0.cfgr1.set(0);
+        sys.p.f0.mem_mode.set(0);
         *sys.p.f4.exticr.borrow_mut() = [0; 4];
     }
 }

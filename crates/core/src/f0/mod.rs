@@ -346,7 +346,7 @@ struct Gated {
 
 impl Gated {
     fn enabled(&self, sys: &System) -> bool {
-        self.gate.map_or(true, |(r, bit)| sys.p.f4.f0.enr.get()[r] & bit != 0)
+        self.gate.map_or(true, |(r, bit)| sys.p.f0.enr.get()[r] & bit != 0)
     }
     fn clocked(&self, sys: &System, offset: u32, write: bool) -> bool {
         let on = self.enabled(sys);
@@ -368,7 +368,7 @@ impl Peripheral for Gated {
         // Only aligned word transactions reach this path. Never extend an
         // assumption about a reserved word to byte or halfword accesses.
         if self.timer {
-            if let Some(value) = sys.p.f4.f0.timer_bus.read(self.base + offset) {
+            if let Some(value) = sys.p.f0.timer_bus.read(self.base + offset) {
                 return value;
             }
         }
@@ -378,7 +378,7 @@ impl Peripheral for Gated {
         if !self.clocked(sys, offset, true) {
             return;
         }
-        if self.timer && sys.p.f4.f0.timer_bus.write(self.base + offset, v) {
+        if self.timer && sys.p.f0.timer_bus.write(self.base + offset, v) {
             return;
         }
         self.inner.write(sys, offset, v)

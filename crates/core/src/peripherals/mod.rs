@@ -284,6 +284,8 @@ pub struct Peripherals {
     /// Shared state of the chip-described STM32F4-family models (pins,
     /// clock tree, host-facing queues). Unused by the F1 maps.
     pub f4: crate::f4::F4Hub,
+    /// State of the STM32F0 models.
+    pub f0: crate::f0::F0Hub,
     /// State only the GD32F30x models use.
     pub gd: crate::gd32f30x::Shared,
     /// State only the RTL8762C models use.
@@ -403,6 +405,7 @@ impl Peripherals {
             board_hz: core::cell::Cell::new(None),
             actrl: core::cell::Cell::new(0),
             f4: crate::f4::F4Hub::new(None),
+            f0: crate::f0::F0Hub::new(None),
             gd: Default::default(),
             rtl: Default::default(),
             chip: None,
@@ -524,6 +527,7 @@ impl Peripherals {
             board_hz: core::cell::Cell::new(None),
             actrl: core::cell::Cell::new(0),
             f4: crate::f4::F4Hub::new(None),
+            f0: crate::f0::F0Hub::new(None),
             gd: Default::default(),
             rtl: Default::default(),
             chip: None,
@@ -966,7 +970,7 @@ impl Peripherals {
                     }
                 }
             }
-            if self.f4.f0.on || self.rtl.on {
+            if self.f0.on || self.rtl.on {
                 // STM32F0: the model's bridge knows what a narrow write does;
                 // RTL8762C: the models refuse narrow writes, without a read first.
                 self.v6m_slot(sys, addr, size, Some(value));

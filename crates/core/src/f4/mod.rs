@@ -249,8 +249,6 @@ pub struct F4Hub {
     pub wave_events: RefCell<Vec<WaveEvent>>,
     /// Signals between models beside the bus, and analog inputs.
     pub sig: signals::Signals,
-    /// State of the STM32F0 models.
-    pub f0: crate::f0::F0Hub,
 }
 
 impl F4Hub {
@@ -293,7 +291,6 @@ impl F4Hub {
             tim_wave: RefCell::new([[Wave::Level(false); 8]; 18]),
             wave_events: RefCell::new(Vec::new()),
             sig: Default::default(),
-            f0: crate::f0::F0Hub::new(chip),
         }
     }
 
@@ -452,8 +449,8 @@ impl F4Hub {
         if new && matches!((port, pin, self.sig.wkup_pins.get()), (0, 0, 1 | 3 | 5 | 7) | (2, 0, 2 | 3 | 6 | 7) | (2, 1, 4..=7)) {
             self.sig.wkup_edge.set(true);
         }
-        if self.f0.on {
-            self.f0.pin_edge(sys, port, pin, new);
+        if sys.p.f0.on {
+            sys.p.f0.pin_edge(sys, port, pin, new);
         }
         let sel = (self.exticr.borrow()[(pin / 4) as usize] >> (4 * (pin % 4))) & 0xF;
         if sel != port as u32 {
@@ -486,8 +483,8 @@ impl F4Hub {
             }
         }
         if emr & bit != 0 {
-            if self.f0.on {
-                self.f0.event.set(true);
+            if sys.p.f0.on {
+                sys.p.f0.event.set(true);
             } else {
                 self.sig.cpu_event.set(true);
             }

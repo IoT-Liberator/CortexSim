@@ -48,7 +48,7 @@ fn gate_72_cycles_into_a_4170_cycle_frame() {
     gate(&m, false);
     run(&mut m, 48_071);
     assert!(sent(&m, 1).is_empty());
-    assert_eq!(m.sys.p.f4.f0.usart_interruptions[0].get(), 1);
+    assert_eq!(m.sys.p.f0.usart_interruptions[0].get(), 1);
     let resumed = m.now();
     gate(&m, true);
     run(&mut m, 4097);
@@ -77,8 +77,8 @@ fn usart2_idle_preamble_and_frame_consume_only_clocked_cycles() {
     }
     run(&mut m, 601);
     assert_eq!(sent(&m, 2), [(5600, 0x41)]);
-    assert_eq!(m.sys.p.f4.f0.usart_interruptions[1].get(), 1);
-    assert_eq!(m.sys.p.f4.f0.first_usart_interruption[1].get(), Some(3000));
+    assert_eq!(m.sys.p.f0.usart_interruptions[1].get(), 1);
+    assert_eq!(m.sys.p.f0.first_usart_interruption[1].get(), Some(3000));
     assert_clean(&m);
 }
 
@@ -90,7 +90,7 @@ fn queued_input_irq_dma_idle_and_timeout_follow_the_clock() {
     w(&m, U1 + 4, RTOEN);
     w(&m, U1 + 8, 3 << 6);
     w(&m, U1, UE | RE | TE | RXNE);
-    let req = |m: &Mcu, line: Req| m.sys.p.f4.f0.req.get() & (1 << line as u8) != 0;
+    let req = |m: &Mcu, line: Req| m.sys.p.f0.req.get() & (1 << line as u8) != 0;
     feed(&m, 0x31);
     run(&mut m, 300);
     gate(&m, false);
@@ -242,7 +242,7 @@ fn idle_receiver_does_not_consume_a_new_frame_while_stopped() {
     assert_eq!(r(&m, U1 + 0x1c) & RXNE, 0);
     run(&mut m, 1);
     assert_eq!(r(&m, U1 + 0x24), 0x41);
-    assert_eq!(m.sys.p.f4.f0.usart_interruptions[0].get(), 0);
+    assert_eq!(m.sys.p.f0.usart_interruptions[0].get(), 0);
     assert_clean(&m);
 }
 
@@ -383,9 +383,9 @@ fn interruption_history_survives_peripheral_reset() {
         w(&m, RCC + 12, USART1EN);
         w(&m, RCC + 12, 0);
     }
-    assert_eq!(m.sys.p.f4.f0.usart_interruptions[0].get(), 2);
-    assert_eq!(m.sys.p.f4.f0.first_usart_interruption[0].get(), Some(900));
-    assert_eq!(m.sys.p.f4.f0.first_usart_interruption[1].get(), None);
+    assert_eq!(m.sys.p.f0.usart_interruptions[0].get(), 2);
+    assert_eq!(m.sys.p.f0.first_usart_interruption[0].get(), Some(900));
+    assert_eq!(m.sys.p.f0.first_usart_interruption[1].get(), None);
     assert_clean(&m);
 }
 
