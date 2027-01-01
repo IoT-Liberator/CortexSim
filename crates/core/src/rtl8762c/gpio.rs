@@ -11,7 +11,7 @@
 //! New code of this repository.
 
 use super::narrow;
-use crate::f4::{F4Hub, PinEvent};
+use crate::soc::PinEvent;
 use crate::peripherals::Peripheral;
 use crate::system::System;
 
@@ -64,9 +64,13 @@ pub fn irq_of(n: u32) -> u16 {
 }
 
 impl super::Shared {
-    /// Drive GPIO `n` from outside, or let go of it.
+    /// Drive GPIO `n` from outside, or let go of it. There are 32: another
+    /// number is warned of and ignored.
     pub fn drive(&self, sys: &System, n: u32, level: Option<bool>) {
-        let bit = 1 << n;
+        let Some(bit) = 1u32.checked_shl(n) else {
+            crate::console_warn(&format!("RTL8762C has no GPIO {n}: not driven"));
+            return;
+        };
         self.change(sys, |s| {
             s.ext_mask = if level.is_some() { s.ext_mask | bit } else { s.ext_mask & !bit };
             s.ext_level = if level == Some(true) { s.ext_level | bit } else { s.ext_level & !bit };
@@ -79,8 +83,9 @@ impl super::Shared {
         (0..32).filter(|n| g.ext_mask >> n & 1 != 0).map(|n| (n, g.ext_level >> n & 1 != 0)).collect()
     }
 
+    /// False for a number that is no GPIO.
     pub fn level(&self, n: u32) -> bool {
-        self.gpio.borrow().levels() >> n & 1 != 0
+        self.gpio.borrow().levels().checked_shr(n).is_some_and(|l| l & 1 != 0)
     }
 
     /// Change pins or registers, then latch edges, report output changes
@@ -98,14 +103,14 @@ impl super::Shared {
         let ((l0, o0), (l1, o1)) = (shown(&old), shown(&g));
         let news = ((l0 ^ l1) | (o1 & !o0)) & o1;
         for n in (0..32).filter(|n| news >> n & 1 != 0) {
-            sys.p.f4.pin_events.borrow_mut().push(PinEvent { cycle: F4Hub::now(sys), port: 0, pin: n, level: l1 >> n & 1 != 0 });
+            sys.p.soc.pin_events.borrow_mut().push(PinEvent { cycle: crate::soc::Soc::now(sys), port: 0, pin: n, level: l1 >> n & 1 != 0 });
         }
         let status = g.raw() & !g.mask;
         drop(g);
         let d = crate::chip::RTL8762CMF.find("GPIO").unwrap();
         for (i, irq) in d.irqs.iter().enumerate() {
             let up = (0..32).any(|n| status >> n & 1 != 0 && line(n) == i);
-            sys.p.f4.irq_level(sys, *irq, d.base, up);
+            sys.p.soc.irq_level(sys, *irq, d.base, up);
         }
     }
 }
@@ -122,7 +127,7 @@ impl Gpio {
 
 impl Peripheral for Gpio {
     fn read(&mut self, sys: &System, offset: u32) -> u32 {
-        let g = sys.p.f4.rtl.gpio.borrow();
+        let g = sys.p.rtl.gpio.borrow();
         match offset {
             0x00 => g.dr,
             0x04 => g.ddr,
@@ -144,7 +149,7 @@ impl Peripheral for Gpio {
     }
 
     fn write(&mut self, sys: &System, offset: u32, v: u32) {
-        let s = &sys.p.f4.rtl;
+        let s = &sys.p.rtl;
         match offset {
             0x00 => s.change(sys, |g| g.dr = v),
             0x04 => s.change(sys, |g| g.ddr = v),
@@ -170,6 +175,6 @@ impl Peripheral for Gpio {
         false
     }
     fn reset_model(&mut self, sys: &System) {
-        sys.p.f4.rtl.change(sys, |g| *g = State { ext_level: g.ext_level, ext_mask: g.ext_mask, ..State::default() });
+        sys.p.rtl.change(sys, |g| *g = State { ext_level: g.ext_level, ext_mask: g.ext_mask, ..State::default() });
     }
 }

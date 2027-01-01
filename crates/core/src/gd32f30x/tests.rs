@@ -4,7 +4,7 @@
 use super::*;
 use crate::chip::{GD32F303RC, GD32F303RE};
 use crate::cpu::mem::Memory;
-use crate::f4::{SpiDevice, Wave};
+use crate::soc::{SpiDevice, Wave};
 use crate::mcu::{Mcu, Stop};
 use std::rc::Rc;
 
@@ -216,13 +216,13 @@ fn to_120mhz(m: &mut Mcu) {
 #[test]
 fn the_pll_reaches_120_mhz_and_the_bus_clocks_follow() {
     let mut m = gated();
-    m.sys.p.f4.hse_hz.set(8_000_000);
+    m.sys.p.st.hse_hz.set(8_000_000);
     to_120mhz(&mut m);
-    let c = m.sys.p.f4.clocks.borrow().current();
+    let c = crate::st::Clocks::from(m.sys.p.soc.clocks.borrow().current());
     assert_eq!((c.sysclk, c.hclk, c.pclk1, c.pclk2), (120_000_000, 120_000_000, 60_000_000, 120_000_000));
     // UM: the timer clock is twice PCLK1 when APB1 is divided.
     assert_eq!((c.tim1, c.tim2), (120_000_000, 120_000_000));
-    assert_eq!(m.sys.p.f4.gd.adc_hz.get(), 20_000_000);
+    assert_eq!(m.sys.p.gd.adc_hz.get(), 20_000_000);
     assert_eq!(errors(&m), 0);
     // The PLL cannot be stopped or reconfigured while it is the system clock.
     w(&m, RCU, 0x83 | 1 << 16);
@@ -348,7 +348,7 @@ fn the_lock_sequence_freezes_the_configuration() {
 #[test]
 fn exti_takes_edges_from_the_selected_port() {
     let m = mcu();
-    let hub = &m.sys.p.f4;
+    let hub = &m.sys.p.st;
     w(&m, AFIO + 0x0C, 1 << 8); // line 6 from PB
     w(&m, EXTI, 1 << 6);
     w(&m, EXTI + 0x0C, 1 << 6); // falling
@@ -386,7 +386,7 @@ fn pwm(m: &Mcu, t: u32) {
 fn timer_channels_follow_the_afio_remap() {
     let m = mcu();
     pwm(&m, TIMER1);
-    let hub = &m.sys.p.f4;
+    let hub = &m.sys.p.st;
     let is_pwm = |port, pin| match hub.pin_wave(port, pin) {
         Wave::Periodic { period_ps, high_ps, .. } => {
             assert_eq!((period_ps, high_ps), (1_000_000_000, 250_000_000));
@@ -415,7 +415,7 @@ fn a_period_of_zero_is_left_by_the_next_one() {
     let mut m = mcu();
     w(&m, GPIOA, 0x4444_444B);
     pwm(&m, TIMER1);
-    let wave = |m: &Mcu| m.sys.p.f4.pin_wave(0, 0);
+    let wave = |m: &Mcu| m.sys.p.st.pin_wave(0, 0);
     run(&mut m, 200_000);
     w(&m, TIMER1 + 0x2C, 0);
     w(&m, TIMER1 + 0x34, 0);
@@ -434,7 +434,7 @@ fn two_timers_on_one_pin() {
     w(&m, GPIOA, 0x4444_444B);
     // PA0 is TIMER1 CH0 and TIMER4 CH0: the enabled one drives.
     pwm(&m, TIMER4);
-    assert!(matches!(m.sys.p.f4.pin_wave(0, 0), Wave::Periodic { .. }));
+    assert!(matches!(m.sys.p.st.pin_wave(0, 0), Wave::Periodic { .. }));
     assert_eq!(errors(&m), 0);
     assert_ne!(reports(&m, || pwm(&m, TIMER1)), 0, "both drive PA0");
 }
@@ -444,9 +444,9 @@ fn an_advanced_timer_needs_poen() {
     let m = mcu();
     w(&m, GPIOA + 4, 0x4444_444B); // PA8
     pwm(&m, TIMER0);
-    assert_eq!(m.sys.p.f4.pin_wave(0, 8), Wave::Level(false));
+    assert_eq!(m.sys.p.st.pin_wave(0, 8), Wave::Level(false));
     w(&m, TIMER0 + 0x44, 1 << 15);
-    assert!(matches!(m.sys.p.f4.pin_wave(0, 8), Wave::Periodic { .. }));
+    assert!(matches!(m.sys.p.st.pin_wave(0, 8), Wave::Periodic { .. }));
     assert_eq!(errors(&m), 0);
 }
 
@@ -493,7 +493,7 @@ fn dma_copies_memory_with_different_widths() {
     w(&m, DMA1 + 4, 1 << 12);
     assert_eq!(r(&m, DMA1), 0, "GIFC clears all");
     assert_eq!(r(&m, DMA1 + 4), 0, "INTC reads 0");
-    assert_eq!(m.sys.p.f4.gd.dma_transfers.borrow().get(&(1, 3, 4)), Some(&1));
+    assert_eq!(m.sys.p.gd.dma_transfers.borrow().get(&(1, 3, 4)), Some(&1));
     // 32 -> 8 bits keeps the low byte; DIR = 1 reads MADDR.
     w(&m, c, 0);
     w(&m, c + 4, 2);
@@ -555,10 +555,10 @@ fn usart_dma_receive_and_transmit_on_the_fixed_channels() {
     w(&m, tx + 8, UART3 + 4);
     w(&m, tx + 12, 0x2000_0100);
     w(&m, tx, 1 << 7 | 1 << 4 | 1);
-    m.sys.p.f4.uart_rx.borrow_mut()[4].extend(*b"abc");
+    m.sys.p.st.uart_rx.borrow_mut()[4].extend(*b"abc");
     uart_on(&m, UART3, 0);
     go(&mut m, 4_000);
-    let sent: Vec<u8> = m.sys.p.f4.uart_tx.borrow()[4].iter().map(|b| b.byte).collect();
+    let sent: Vec<u8> = m.sys.p.st.uart_tx.borrow()[4].iter().map(|b| b.byte).collect();
     assert_eq!(sent, b"gd32");
     assert_eq!((0..3).map(|i| m.mem.read8(0x2000_0200 + i)).collect::<Vec<_>>(), b"abc");
     assert_eq!(errors(&m), 0);
@@ -568,7 +568,7 @@ fn usart_dma_receive_and_transmit_on_the_fixed_channels() {
 fn usart_overrun_keeps_the_first_byte() {
     let mut m = mcu();
     uart_on(&m, USART0, 1 << 5);
-    m.sys.p.f4.uart_rx.borrow_mut()[1].extend([1u8, 2]);
+    m.sys.p.st.uart_rx.borrow_mut()[1].extend([1u8, 2]);
     m.sys.p.rx_byte(&m.sys, USART0, 0);
     go(&mut m, 1_500);
     assert_eq!(r(&m, USART0) & 0x28, 0x28, "RBNE and ORERR");
@@ -600,7 +600,7 @@ fn the_registers_the_f1_usart_lacks() {
 
 struct Echo(Vec<u8>);
 impl SpiDevice for Echo {
-    fn transfer(&mut self, _: &System, mosi: u8) -> u8 {
+    fn transfer(&mut self, _: &dyn crate::soc::Context, mosi: u8) -> u8 {
         self.0.push(mosi);
         !mosi
     }
@@ -608,7 +608,7 @@ impl SpiDevice for Echo {
 
 fn spi_dev(m: &Mcu) -> Rc<RefCell<Echo>> {
     let d = Rc::new(RefCell::new(Echo(Vec::new())));
-    m.sys.p.f4.spi_devs.borrow_mut()[1] = Some(d.clone());
+    m.sys.p.soc.spi_devs.borrow_mut()[1] = Some(d.clone());
     d
 }
 const SPI_ON: u32 = 1 << 9 | 1 << 8 | 1 << 6 | 1 << 2;
@@ -678,13 +678,13 @@ struct Regs {
     stops: u32,
 }
 impl I2cDev for Regs {
-    fn start(&mut self, _: &System, read: bool) -> bool {
+    fn start(&mut self, _: &dyn crate::soc::Context, read: bool) -> bool {
         if !read {
             self.ptr = None;
         }
         true
     }
-    fn write(&mut self, _: &System, b: u8) -> bool {
+    fn write(&mut self, _: &dyn crate::soc::Context, b: u8) -> bool {
         match self.ptr {
             None => self.ptr = Some(b as usize),
             Some(p) if p < 16 => {
@@ -695,21 +695,21 @@ impl I2cDev for Regs {
         }
         true
     }
-    fn read(&mut self, _: &System) -> u8 {
+    fn read(&mut self, _: &dyn crate::soc::Context) -> u8 {
         let p = self.ptr.unwrap_or(0);
         self.ptr = Some(p + 1);
         self.mem.get(p).copied().unwrap_or(0xFF)
     }
-    fn stop(&mut self, _: &System) {
+    fn stop(&mut self, _: &dyn crate::soc::Context) {
         self.stops += 1;
     }
 }
-use crate::f4::I2cDevice as I2cDev;
+use crate::soc::I2cDevice as I2cDev;
 
 fn i2c(m: &Mcu) -> Rc<RefCell<Regs>> {
     let mem = std::array::from_fn(|i| 0x30 + i as u8);
     let d = Rc::new(RefCell::new(Regs { mem, ptr: None, stops: 0 }));
-    m.sys.p.f4.i2c_devs.borrow_mut()[1].push((0x50, d.clone()));
+    m.sys.p.soc.i2c_devs.borrow_mut()[1].push((0x50, d.clone()));
     w(m, I2C0 + 4, 8);
     w(m, I2C0 + 0x1C, 40); // 100 kHz at 8 MHz
     w(m, I2C0 + 0x20, 9);
@@ -819,7 +819,7 @@ fn i2c_waits_for_a_held_line_and_a_stuck_controller() {
     let mut m = mcu();
     i2c(&m);
     let sys = m.sys.clone();
-    let hub = &sys.p.f4;
+    let hub = &sys.p.st;
     hub.i2c_wire(&sys, 1, SCL, SDA);
     hub.i2c_hold(&sys, 1, 2);
     assert!(!starts(&mut m) && !hub.level(SDA.0, SDA.1));
@@ -837,7 +837,7 @@ fn i2c_waits_for_a_held_line_and_a_stuck_controller() {
     wait(&mut m, 1);
     let mut m = mcu();
     i2c(&m);
-    m.sys.p.f4.i2c_stick(1);
+    m.sys.p.soc.i2c_stick(1);
     assert!(!starts(&mut m));
     w(&m, I2C0, 1 << 15);
     w(&m, I2C0, 0);
@@ -848,12 +848,12 @@ fn i2c_waits_for_a_held_line_and_a_stuck_controller() {
 
 #[test]
 fn i2c_loses_arbitration_and_sees_a_bus_error_once() {
-    use crate::f4::I2cError;
+    use crate::soc::I2cError;
     for (error, flag, master) in [(I2cError::Arbitration, 1 << 9, false), (I2cError::Misplaced, 1 << 8, true)] {
         let mut m = mcu();
         i2c(&m);
         assert!(starts(&mut m));
-        m.sys.p.f4.i2c_strike(1, error);
+        m.sys.p.soc.i2c_strike(1, error);
         w(&m, I2C0 + 0x10, 0xA0);
         go(&mut m, 2000);
         assert_eq!(r(&m, I2C0 + 0x14) & 0x300, flag);
@@ -880,7 +880,7 @@ fn i2c_stop_behind_an_acknowledged_byte_blocks_the_bus() {
         w(&m, I2C0, 1 | 1 << 9 | 1 << 10);
         r(&m, I2C0 + 0x10);
         go(&mut m, 4000);
-        assert_eq!(m.sys.p.f4.i2c_faults.get()[1].held, held);
+        assert_eq!(m.sys.p.soc.i2c_faults.get()[1].held, held);
         assert_eq!(r(&m, I2C0 + 0x18) & 2 != 0, held > 0, "busy");
     }
 }
@@ -912,7 +912,7 @@ const ADC_ON: u32 = 7 << 17 | 1 << 20 | 1;
 #[test]
 fn adc_conversion_time_and_result() {
     let mut m = mcu();
-    m.sys.p.f4.gd.analog.borrow_mut()[3] = 0xABC;
+    m.sys.p.gd.analog.borrow_mut()[3] = 0xABC;
     w(&m, ADC0 + 8, ADC_ON);
     go(&mut m, 100);
     w(&m, ADC0 + 0x34, 3);
@@ -935,7 +935,7 @@ fn adc_conversion_time_and_result() {
 #[test]
 fn adc_scan_with_circular_dma_and_watchdog() {
     let mut m = mcu();
-    for (i, c) in m.sys.p.f4.gd.analog.borrow_mut().iter_mut().enumerate() {
+    for (i, c) in m.sys.p.gd.analog.borrow_mut().iter_mut().enumerate() {
         *c = 100 * i as u16;
     }
     let c = channel(DMA0, 0);
@@ -1304,7 +1304,7 @@ fn unused_ports_and_unlisted_blocks_are_unmapped() {
 fn dma_request_lines_do_not_overlap() {
     use super::req;
     let mut seen = 0u32;
-    let usarts = (1..=4).flat_map(|i| [(i, false), (i, true)]).map(|(i, tx)| crate::f4::dma::Request::usart(i, tx).unwrap() as u8);
+    let usarts = (1..=4).flat_map(|i| [(i, false), (i, true)]).map(|(i, tx)| crate::st::dma::Request::usart(i, tx).unwrap() as u8);
     let own = (1..=3).flat_map(|i| [req::spi(i, false), req::spi(i, true)]).chain((1..=2).flat_map(|i| [req::i2c(i, false), req::i2c(i, true)]));
     for b in usarts.chain(own).chain([req::ADC0, req::M2M]) {
         assert_eq!(seen & (1 << b), 0, "line {b}");

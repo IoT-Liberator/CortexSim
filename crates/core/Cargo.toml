@@ -7,6 +7,18 @@ license = "MIT"
 authors = ["danish9661", "IoT Liberator"]
 publish = false
 
+[features]
+default = ["stm32f1", "stm32f4", "stm32f0", "gd32f30x", "rtl8762c"]
+# What the ST-lineage families share. A family that is built on it asks for it.
+st = []
+# The STM32F103 road: `Mcu` and `native`, on the models in `peripherals/`.
+stm32f1 = []
+stm32f4 = ["st"]
+stm32f0 = ["st"]
+gd32f30x = ["st"]
+# On `soc` alone.
+rtl8762c = []
+
 [dependencies]
 log = "0.4"
 svd-parser = "0.13"

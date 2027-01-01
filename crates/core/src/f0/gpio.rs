@@ -2,8 +2,8 @@
 //! sequence, F0 reset values, and byte lanes. LCKR and AFRL/AFRH exist on
 //! ports A and B only on the F030x8.
 
-use crate::f4::gpio::GpioPort;
-use crate::f4::PortState;
+use crate::st::gpio::GpioPort;
+use crate::st::PortState;
 use crate::peripherals::Peripheral;
 use crate::system::System;
 
@@ -120,7 +120,7 @@ mod tests {
         assert_eq!(r(&m, A + 0x14), 0);
         m.sys.p.write(&m.sys, A + 0x15, 1, 0x80); // ODR byte 1
         assert_eq!(r(&m, A + 0x14), 0x8000);
-        assert_eq!(m.sys.p.f4.pin_events.borrow().len(), 4, "PA0 and PA1 up and down");
+        assert_eq!(m.sys.p.soc.pin_events.borrow().len(), 4, "PA0 and PA1 up and down");
         assert_clean(&m);
     }
 

@@ -111,7 +111,7 @@ pub trait CosimBoard {
 /// into the chip are lost, every peripheral starts over with the power-on
 /// flags and the core starts from the vector table at `start`.
 pub fn cut_power(mcu: &mut Mcu, start: u32) {
-    for q in mcu.sys.p.f4.uart_rx.borrow_mut().iter_mut() {
+    for q in mcu.sys.p.st.uart_rx.borrow_mut().iter_mut() {
         q.clear();
     }
     // PORRSTF and PINRSTF; the F4 has BORRSTF next to them.

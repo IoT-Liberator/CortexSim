@@ -3,7 +3,7 @@
 //! with data packing, FRXTH, overrun, software or hardware NSS, DMA with
 //! the odd-transfer bits.
 //!
-//! The target is the board's device on this bus (`F4Hub::spi_devs`): one
+//! The target is the board's device on this bus (`Soc::spi_devs`): one
 //! exchange per byte, most significant byte first for frames over 8 bits.
 //! Without a device MISO reads all ones.
 //!
@@ -72,13 +72,13 @@ impl Spi {
     fn update(&self, sys: &System) {
         let c = |b: u32| self.cr2 & 1 << b != 0;
         let l = self.txe() && c(7) || self.rxne() && c(6) || self.sr != 0 && c(5);
-        sys.p.f4.irq_level(sys, self.irq, self.base, l);
+        sys.p.soc.irq_level(sys, self.irq, self.base, l);
         let (tx, rx) = if self.index == 1 { (Req::Spi1Tx, Req::Spi1Rx) } else { (Req::Spi2Tx, Req::Spi2Rx) };
         // The last item of an odd packed transfer (LDMA_RX) raises the
         // request below the 16-bit threshold.
         let rx_due = self.rxne() || self.cr2 & 1 << 13 != 0 && !self.rx.is_empty() && self.shifting.is_none() && self.tx.is_empty();
-        sys.p.f4.f0.dma_level(sys, tx, self.cr1 & SPE != 0 && c(1) && self.txe());
-        sys.p.f4.f0.dma_level(sys, rx, c(0) && rx_due);
+        sys.p.f0.dma_level(sys, tx, self.cr1 & SPE != 0 && c(1) && self.txe());
+        sys.p.f0.dma_level(sys, rx, c(0) && rx_due);
     }
 
     fn start(&mut self, sys: &System, at: u128) {
@@ -95,7 +95,7 @@ impl Spi {
     }
 
     fn exchange(&self, sys: &System, f: u16) -> u16 {
-        let Some(dev) = sys.p.f4.spi_devs.borrow()[self.index as usize].clone() else {
+        let Some(dev) = sys.p.soc.spi_devs.borrow()[self.index as usize].clone() else {
             return ((1u32 << self.bits()) - 1) as u16;
         };
         let mut d = dev.borrow_mut();
@@ -264,8 +264,7 @@ impl Peripheral for Spi {
 #[cfg(test)]
 mod tests {
     use crate::f0::testkit::*;
-    use crate::f4::SpiDevice;
-    use crate::system::System;
+    use crate::soc::SpiDevice;
     use std::cell::RefCell;
     use std::rc::Rc;
 
@@ -274,7 +273,7 @@ mod tests {
     /// Answers each byte with its complement.
     struct Inv(Vec<u8>);
     impl SpiDevice for Inv {
-        fn transfer(&mut self, _s: &System, b: u8) -> u8 {
+        fn transfer(&mut self, _s: &dyn crate::soc::Context, b: u8) -> u8 {
             self.0.push(b);
             !b
         }
@@ -284,7 +283,7 @@ mod tests {
     fn a_halfword_write_packs_two_bytes() {
         let mut m = clocked();
         let d = Rc::new(RefCell::new(Inv(vec![])));
-        m.sys.p.f4.spi_devs.borrow_mut()[1] = Some(d.clone());
+        m.sys.p.soc.spi_devs.borrow_mut()[1] = Some(d.clone());
         w(&m, S + 4, 0x0700);
         w(&m, S, 1 << 9 | 1 << 8 | 1 << 6 | 1 << 2);
         assert_eq!(r(&m, S + 8), 2);

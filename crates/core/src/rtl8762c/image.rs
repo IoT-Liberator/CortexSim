@@ -25,7 +25,8 @@
 //! New code of this repository.
 
 use crate::cpu::Memory;
-use crate::f4::Clocks;
+use super::clock;
+use crate::soc::Rates;
 use crate::mcu::Mcu;
 
 /// VENDOR-PUBLIC.
@@ -138,7 +139,7 @@ pub struct StartState {
 
 impl Default for StartState {
     fn default() -> Self {
-        let hz = crate::chip::RTL8762CMF.reset_clocks.hclk;
+        let hz = crate::chip::RTL8762CMF.reset_clocks.core_hz;
         StartState { vtor: None, stack: Stack::FromTable, cpu_hz: hz, timer_hz: hz, i2c_hz: hz, spi_hz: hz }
     }
 }
@@ -200,8 +201,11 @@ impl Mcu {
     }
 
     fn set_clocks(&mut self, st: &StartState) {
-        let c = Clocks { sysclk: st.cpu_hz, hclk: st.cpu_hz, pclk1: st.i2c_hz, pclk2: st.spi_hz, tim1: st.timer_hz, tim2: st.timer_hz };
-        self.sys.p.f4.clocks.borrow_mut().set(self.now(), c);
+        let mut c = Rates::all(st.cpu_hz);
+        for (line, hz) in [(clock::I2C, st.i2c_hz), (clock::SPI, st.spi_hz), (clock::TIMER, st.timer_hz), (clock::TIMER2, st.timer_hz)] {
+            c.line_hz[usize::from(line.0)] = hz;
+        }
+        self.sys.p.soc.clocks.borrow_mut().set(self.now(), c);
     }
 
     /// The header names a function, not a vector table: call it on the

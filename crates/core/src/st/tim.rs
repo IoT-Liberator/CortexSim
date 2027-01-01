@@ -18,10 +18,13 @@
 //! (CR2.CCPC), OCxREF clear on ETRF (OCxCE), the option registers' input
 //! remaps, and gating by a trigger output that is not "enable".
 
-use super::dma::TimReq;
-use super::signals::{self, oc_bit, trgo_bit, Edge, HwEvent};
-use super::{Domain, F4Hub, Wave};
-use crate::peripherals::Peripheral;
+use crate::st::dma::TimReq;
+use crate::st::signals::{self, oc_bit, trgo_bit, Edge, HwEvent};
+use crate::soc::Wave;
+use crate::st::{Clocks, Domain};
+use super::Block;
+use crate::chip::Model;
+use crate::peripherals::{Peripheral, Peripherals};
 use crate::system::System;
 
 const CEN: u32 = 1;
@@ -292,7 +295,7 @@ impl Tim {
     /// Master mode "enable": TRGO follows CEN.
     fn publish_trgo(&self, sys: &System, at: u64) {
         if self.mms() == 1 {
-            let hub = &sys.p.f4;
+            let hub = &sys.p.st;
             let i = self.index as usize;
             let before = hub.trgo.borrow()[i].last().is_some_and(|t| t.1);
             hub.trgo_set(i, at, self.running());
@@ -303,16 +306,16 @@ impl Tim {
         }
     }
     fn trgo_pulse(&self, sys: &System) {
-        sys.p.f4.sig.emit(sys, self.at, HwEvent::Trgo { timer: self.index, edge: Edge::Pulse });
+        sys.p.st.sig.emit(sys, self.at, HwEvent::Trgo { timer: self.index, edge: Edge::Pulse });
     }
 
     /// Timer-clock ticks between two cycles while the counter may count.
     fn counting_ticks(&self, sys: &System, from: u64, to: u64) -> u64 {
-        let clocks = sys.p.f4.clocks.borrow();
+        let clocks = sys.p.soc.clocks.borrow();
         let Some(m) = self.gate_master() else {
             return if self.gate_input() == Some(false) { 0 } else { clocks.ticks_between(self.domain, from, to) };
         };
-        let hub = &sys.p.f4;
+        let hub = &sys.p.st;
         let trans: Vec<(u64, bool)> = {
             let t = hub.trgo.borrow();
             t[m].iter().copied().filter(|&(c, _)| c > from && c < to).collect()
@@ -334,7 +337,7 @@ impl Tim {
     }
 
     fn clk(&self, sys: &System) -> (u32, u32) {
-        let c = sys.p.f4.clocks.borrow().current();
+        let c = Clocks::from(sys.p.soc.clocks.borrow().current());
         (c.hclk, c.hz(self.domain))
     }
 
@@ -413,7 +416,7 @@ impl Tim {
         if self.dier & (1 << bit) != 0 {
             if let Some(b) = r.bit(self.index) {
                 self.burst_req = Some(b);
-                sys.p.f4.sig.tim_dma_pulse(sys, b);
+                sys.p.st.sig.tim_dma_pulse(sys, b);
             }
         }
     }
@@ -559,7 +562,7 @@ impl Tim {
             }
             self.ocref_seen[c] = now;
             let edge = if now { Edge::Rise } else { Edge::Fall };
-            let sig = &sys.p.f4.sig;
+            let sig = &sys.p.st.sig;
             if self.mms() == 4 + c as u32 {
                 sig.emit(sys, self.at, HwEvent::Trgo { timer: self.index, edge });
             }
@@ -629,7 +632,7 @@ impl Tim {
                 let used = (start_total - total).saturating_sub(psc0);
                 let at = match origin {
                     Some((a, t)) if self.gate_master().is_none() => {
-                        sys.p.f4.clocks.borrow().cycles_for_ticks(self.domain, a, t + used)
+                        sys.p.soc.clocks.borrow().cycles_for_ticks(self.domain, a, t + used)
                     }
                     _ => self.at,
                 };
@@ -662,24 +665,23 @@ impl Tim {
 
     fn update_irq(&self, sys: &System) {
         let pend = self.sr & self.dier;
-        let hub = &sys.p.f4;
         if self.irq_up == self.irq_cc {
-            hub.irq_level(sys, self.irq_up, self.base, pend & 0xFF != 0);
+            sys.p.soc.irq_level(sys, self.irq_up, self.base, pend & 0xFF != 0);
         } else {
-            hub.irq_level(sys, self.irq_up, self.base, pend & UIF != 0);
-            hub.irq_level(sys, self.irq_cc, self.base + 1, pend & 0x1E != 0);
+            sys.p.soc.irq_level(sys, self.irq_up, self.base, pend & UIF != 0);
+            sys.p.soc.irq_level(sys, self.irq_cc, self.base + 1, pend & 0x1E != 0);
             if self.irq_brk != 0xFFFF {
-                hub.irq_level(sys, self.irq_brk, self.base + 2, pend & BIF != 0);
+                sys.p.soc.irq_level(sys, self.irq_brk, self.base + 2, pend & BIF != 0);
             }
             if self.irq_trg != 0xFFFF {
-                hub.irq_level(sys, self.irq_trg, self.base + 3, pend & (TIF | COMIF) != 0);
+                sys.p.soc.irq_level(sys, self.irq_trg, self.base + 3, pend & (TIF | COMIF) != 0);
             }
         }
     }
 
     /// Something needs every counter overflow or underflow.
     fn wants_update(&self, sys: &System) -> bool {
-        let sig = &sys.p.f4.sig;
+        let sig = &sys.p.st.sig;
         self.dier & 0x101 != 0
             || self.cr1 & OPM != 0
             || self.preload_pending()
@@ -691,7 +693,7 @@ impl Tim {
 
     /// Something needs the exact cycle of channel `c`'s compare match.
     fn wants_match(&self, sys: &System, c: usize) -> bool {
-        let sig = &sys.p.f4.sig;
+        let sig = &sys.p.st.sig;
         self.dier & (0x202 << c) != 0
             || (matches!(self.oc_mode(c), 1..=3) && self.ccer & (5 << (4 * c)) != 0)
             || sig.wanted(oc_bit(self.index, c as u8))
@@ -736,7 +738,7 @@ impl Tim {
     fn gate_open_at(&self, sys: &System, cycle: u64) -> bool {
         match self.gate_input() {
             Some(l) => l,
-            None => self.gate_master().map_or(true, |m| sys.p.f4.trgo_at(m, cycle)),
+            None => self.gate_master().map_or(true, |m| sys.p.st.trgo_at(m, cycle)),
         }
     }
 
@@ -777,12 +779,12 @@ impl Tim {
         if active == 0 || active == steps {
             return Wave::Level(active == steps);
         }
-        let hz = sys.p.f4.clocks.borrow().current().hz(self.domain).max(1) as u128;
+        let hz = sys.p.soc.clocks.borrow().current().hz(self.domain).max(1) as u128;
         let div = self.psc_active as u128 + 1;
         let ps = |ticks: u128| (ticks * 1_000_000_000_000 / hz) as u64;
         // Time of the current period's start.
         let into = into as u128 * div + self.psc_cnt as u128;
-        let period0 = sys.p.f4.ps(cycle).saturating_sub(ps(into));
+        let period0 = sys.p.soc.ps(cycle).saturating_sub(ps(into));
         Wave::Periodic {
             rise_ps: period0 + ps(start as u128 * div),
             period_ps: ps(steps as u128 * div),
@@ -817,7 +819,7 @@ impl Tim {
             // OCxN alone carries OCxREF, not its complement.
             (false, _) => (off(pol), polarity(r, npol)),
             _ => {
-                let hz = sys.p.f4.clocks.borrow().current().hz(self.domain).max(1) as u128;
+                let hz = sys.p.soc.clocks.borrow().current().hz(self.domain).max(1) as u128;
                 let dt = (self.dead_ticks() as u128 * 1_000_000_000_000 / hz) as u64;
                 (polarity(delay_rise(r, dt), pol), polarity(delay_rise(polarity(r, true), dt), npol))
             }
@@ -828,9 +830,9 @@ impl Tim {
         self.gate_published = self.gate_open_at(sys, cycle);
         for c in 0..self.channels as usize {
             let (w, n) = self.channel_waves(sys, c, cycle);
-            sys.p.f4.set_tim_wave(self.index, c as u8, cycle, w);
+            sys.p.st.set_tim_wave(&sys.p.soc, self.index, c as u8, cycle, w);
             if self.advanced && c < 3 {
-                sys.p.f4.set_tim_wave(self.index, SIG_CHN + c as u8, cycle, n);
+                sys.p.st.set_tim_wave(&sys.p.soc, self.index, SIG_CHN + c as u8, cycle, n);
             }
         }
     }
@@ -842,7 +844,7 @@ impl Tim {
     }
 
     fn sync(&mut self, sys: &System) {
-        let now = F4Hub::now(sys);
+        let now = crate::soc::Soc::now(sys);
         self.advance(sys, now);
     }
 
@@ -853,7 +855,7 @@ impl Tim {
         if self.ccer & 0x5555 == 0 {
             return None;
         }
-        let t = sys.p.f4.trgo.borrow();
+        let t = sys.p.st.trgo.borrow();
         let v = &t[m];
         let last = v.last()?;
         if last.1 == self.gate_published {
@@ -897,12 +899,12 @@ impl Tim {
         if self.advanced {
             bits |= signals::CLOCK_FAIL;
         }
-        sys.p.f4.sig.listen(self.base, bits);
+        sys.p.st.sig.listen(self.base, bits);
     }
 
     /// TIx before the filter; TI1S makes TI1 the XOR of CH1-CH3.
     fn raw_ti(&self, sys: &System, t: usize) -> bool {
-        let lvl = |c: u8| sys.p.f4.timer_input(self.index, c).unwrap_or(false);
+        let lvl = |c: u8| sys.p.st.timer_input(self.index, c).unwrap_or(false);
         if t == 0 && self.cr2 & (1 << 7) != 0 {
             lvl(0) ^ lvl(1) ^ lvl(2)
         } else {
@@ -911,19 +913,19 @@ impl Tim {
     }
     /// ETR after polarity, before prescaler and filter.
     fn raw_etr(&self, sys: &System) -> bool {
-        sys.p.f4.timer_input(self.index, SIG_ETR).unwrap_or(false) ^ (self.smcr & (1 << 15) != 0)
+        sys.p.st.timer_input(self.index, SIG_ETR).unwrap_or(false) ^ (self.smcr & (1 << 15) != 0)
     }
     /// The break input is active. A break input no pin carries is inactive.
     fn break_input(&self, sys: &System) -> bool {
         self.bdtr & BKE != 0
-            && sys.p.f4.timer_input(self.index, SIG_BKIN).is_some_and(|l| l == (self.bdtr & BKP != 0))
+            && sys.p.st.timer_input(self.index, SIG_BKIN).is_some_and(|l| l == (self.bdtr & BKP != 0))
     }
 
     /// Cycles the filter needs a level to be stable (0: no filter).
     fn filter_cycles(&self, sys: &System, f: u32, at: u64) -> u64 {
         let Some((dts, div, n)) = filter(f) else { return 0 };
         let ckd = if dts { 1u64 << ((self.cr1 >> 8) & 3).min(2) } else { 1 };
-        sys.p.f4.clocks.borrow().cycles_for_ticks(self.domain, at, n * div * ckd) - at
+        sys.p.soc.clocks.borrow().cycles_for_ticks(self.domain, at, n * div * ckd) - at
     }
 
     fn feed(i: &mut Input, raw: bool, at: u64, hold: u64) -> bool {
@@ -1134,7 +1136,7 @@ impl Tim {
     fn check_config(&self, sys: &System, offset: u32) {
         let unsupported =
             // Gated by a master whose TRGO is not "enable" (or "reset").
-            self.gate_master().is_some_and(|m| sys.p.f4.tim_mms.get()[m] > 1)
+            self.gate_master().is_some_and(|m| sys.p.st.tim_mms.get()[m] > 1)
             || (self.sms() == 5 && self.ts() < 4 && self.gate_master().is_none())
             || (self.sms() >= 4 && self.ts() < 4 && itr_event(self.index, self.ts()).is_none())
             || self.cr2 & 1 != 0 // CCPC
@@ -1181,7 +1183,7 @@ impl Tim {
         if self.burst_idx < (self.dcr >> 8) & 0x1F {
             self.burst_idx += 1;
             if let Some(b) = self.burst_req {
-                sys.p.f4.sig.tim_dma_pulse(sys, b);
+                sys.p.st.sig.tim_dma_pulse(sys, b);
             }
         } else {
             self.burst_idx = 0;
@@ -1281,14 +1283,14 @@ impl Tim {
                         self.cr1 |= DIR;
                     }
                 }
-                let now = F4Hub::now(sys);
+                let now = crate::soc::Soc::now(sys);
                 if !was && self.running() {
                     self.psc_cnt = 0;
                     self.set_anchor(sys, now);
                 }
                 if was != self.running() {
                     // Timers gated by this one catch up with the old level.
-                    sys.p.f4_sync_timers(sys, now);
+                    sys.p.sync_timers(sys, now);
                     self.publish_trgo(sys, now);
                 }
             }
@@ -1297,10 +1299,10 @@ impl Tim {
                 self.cr2 = (self.cr2 & keep) | (v & self.cr2_mask() & !keep);
                 // Master mode: TRGO only matters to a slave timer that
                 // uses it; the slave checks the mode (`check_config`).
-                let mut mms = sys.p.f4.tim_mms.get();
+                let mut mms = sys.p.st.tim_mms.get();
                 mms[self.index as usize] = self.mms() as u8;
-                sys.p.f4.tim_mms.set(mms);
-                self.publish_trgo(sys, F4Hub::now(sys));
+                sys.p.st.tim_mms.set(mms);
+                self.publish_trgo(sys, crate::soc::Soc::now(sys));
             }
             0x08 => {
                 self.smcr = v & self.smcr_mask();
@@ -1312,7 +1314,7 @@ impl Tim {
                 for (bit, r) in TimReq::ALL {
                     if self.dier & (1 << bit) == 0 {
                         if let Some(b) = r.bit(self.index) {
-                            let d = &sys.p.f4.sig.tim_dma;
+                            let d = &sys.p.st.sig.tim_dma;
                             d.set(d.get() & !(1 << b));
                         }
                     }
@@ -1432,7 +1434,7 @@ impl Tim {
             }
             let div = self.psc_active as u64 + 1;
             let ticks = (steps * div).saturating_sub(self.psc_cnt).max(1);
-            let at = sys.p.f4.clocks.borrow().cycles_for_ticks(self.domain, self.anchor, self.taken + ticks);
+            let at = sys.p.soc.clocks.borrow().cycles_for_ticks(self.domain, self.anchor, self.taken + ticks);
             Some(at.max(self.at + 1))
         });
         let mut t = match (gate, ev) {
@@ -1486,7 +1488,7 @@ impl Peripheral for Tim {
         self.update_interest(sys, inputs);
         self.check_config(sys, offset);
         self.update_irq(sys);
-        let now = F4Hub::now(sys);
+        let now = crate::soc::Soc::now(sys);
         self.publish_waves(sys, now);
         sys.request_resched();
     }
@@ -1495,7 +1497,7 @@ impl Peripheral for Tim {
     /// timer's own state, the clocks, or who listens to its outputs (or,
     /// gated, with the master).
     fn next_event(&self, sys: &System) -> Option<u64> {
-        let version = sys.p.f4.clocks.borrow().version() << 32 | sys.p.f4.sig.version() as u64;
+        let version = sys.p.soc.clocks.borrow().version() << 32 | sys.p.st.sig.version() as u64;
         if let Some((v, t)) = self.next.get() {
             if v == version {
                 return t;
@@ -1519,7 +1521,7 @@ impl Peripheral for Tim {
         self.advance(sys, cycle);
         match ev {
             HwEvent::Pin { port, pin, level } => {
-                let sig = match sys.p.f4.pin_timer(port, pin) {
+                let sig = match sys.p.st.pin_timer(port, pin) {
                     Some((t, s)) if t == self.index => s,
                     _ => return,
                 };
@@ -1590,10 +1592,10 @@ impl Peripheral for Tim {
         *self = Tim::new(self.index, self.base, self.bits32, self.channels, self.advanced, self.irq_up, self.irq_cc);
         self.set_break_irqs(brk, trg);
         self.run_at_zero(at_zero);
-        let now = F4Hub::now(sys);
+        let now = crate::soc::Soc::now(sys);
         self.at = now;
         self.set_anchor(sys, now);
-        let hub = &sys.p.f4;
+        let hub = &sys.p.st;
         let mut mms = hub.tim_mms.get();
         mms[self.index as usize] = 0;
         hub.tim_mms.set(mms);
@@ -1605,5 +1607,23 @@ impl Peripheral for Tim {
         hub.sig.listen(self.base, 0);
         self.update_irq(sys);
         self.publish_waves(sys, now);
+    }
+}
+
+impl Peripherals {
+    /// Bring every timer that is not currently borrowed to `now` (before a
+    /// master timer changes its TRGO level).
+    pub fn sync_timers(&self, sys: &System, now: u64) {
+        let Some(chip) = self.chip else { return };
+        for d in chip.periphs {
+            if let Model::St(Block::Tim { .. }) = d.model {
+                if let Some(raw) = self.slot_by_name(d.name) {
+                    // SAFETY: as in `each_slot`.
+                    if let Ok(mut p) = unsafe { &*raw }.try_borrow_mut() {
+                        p.service(sys, now);
+                    }
+                }
+            }
+        }
     }
 }

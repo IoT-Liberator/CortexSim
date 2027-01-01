@@ -3,7 +3,7 @@
 //! TE, overrun with and without OVRDIS, idle line, character match, the
 //! receiver timeout (USART1 only on the F030x8), interrupts and DMA.
 //!
-//! The board supplies received frames through `F4Hub::uart_rx` (they
+//! The board supplies received frames through `StHub::uart_rx` (they
 //! arrive back to back at the programmed rate) and reads sent ones from
 //! `uart_tx`; a frame there is its data bits, parity included when it
 //! falls in the low eight. `uart_instant_tx` works as on the F4 model;
@@ -13,8 +13,8 @@
 //! driver enable, auto baud rate, mute mode, break requests, line
 //! inversion and swapping, 0.5 and 1.5 stop bits.
 
-use super::{cycle_of, min_event, now_ps, ps_at, F4Hub, Req, PS};
-use crate::f4::UartByte;
+use super::{cycle_of, min_event, now_ps, ps_at, Req, PS};
+use crate::soc::UartByte;
 use crate::peripherals::Peripheral;
 use crate::system::System;
 
@@ -92,7 +92,7 @@ impl Usart {
         }
     }
     fn kernel_hz(&self, sys: &System) -> u128 {
-        let hz = if self.index == 1 { sys.p.f4.f0.usart1_hz.get() } else { super::clocks(sys).pclk1 };
+        let hz = if self.index == 1 { sys.p.f0.usart1_hz.get() } else { super::clocks(sys).pclk1 };
         u128::from(hz)
     }
     /// One bit time in ps, 0 without a clock or a valid divider.
@@ -120,10 +120,10 @@ impl Usart {
         let level = running && self.cr1 & UE != 0
             && (f(TXE, c(7)) || f(TC, c(6)) || f(RXNE | ORE, c(5)) || f(IDLE, c(4)) || f(PE, c(8))
                 || f(RTOF, c(26)) || f(CMF, c(14)) || f(ORE, self.cr3 & 1 != 0));
-        sys.p.f4.irq_level(sys, self.irq, self.base, level);
+        sys.p.soc.irq_level(sys, self.irq, self.base, level);
         let (tx, rx) = if self.index == 1 { (Req::Usart1Tx, Req::Usart1Rx) } else { (Req::Usart2Tx, Req::Usart2Rx) };
-        sys.p.f4.f0.dma_level(sys, tx, running && self.on(TE) && self.cr3 & 1 << 7 != 0 && self.isr & TXE != 0);
-        sys.p.f4.f0.dma_level(sys, rx, running && self.on(RE) && self.cr3 & 1 << 6 != 0 && self.isr & RXNE != 0);
+        sys.p.f0.dma_level(sys, tx, running && self.on(TE) && self.cr3 & 1 << 7 != 0 && self.isr & TXE != 0);
+        sys.p.f0.dma_level(sys, rx, running && self.on(RE) && self.cr3 & 1 << 6 != 0 && self.isr & RXNE != 0);
     }
 
     /// Move the TDR into the shift register from `at` on.
@@ -146,7 +146,7 @@ impl Usart {
         if self.stopped.is_some() || self.receiving.is_some() || !self.on(RE) || self.bit_ps(sys) == 0 {
             return;
         }
-        if let Some(b) = sys.p.f4.uart_rx.borrow_mut()[self.index as usize].pop_front() {
+        if let Some(b) = sys.p.st.uart_rx.borrow_mut()[self.index as usize].pop_front() {
             self.receiving = Some((b as u32, at + self.frame_ps(sys)));
             self.idle_at = None;
             self.rto_at = None;
@@ -195,10 +195,10 @@ impl Usart {
         self.advance(sys, now);
         if self.is_enabled() {
             let port = self.index as usize - 1;
-            let hub = &sys.p.f4.f0;
+            let hub = &sys.p.f0;
             let count = &hub.usart_interruptions[port];
             if count.get() == 0 {
-                hub.first_usart_interruption[port].set(Some(F4Hub::now(sys)));
+                hub.first_usart_interruption[port].set(Some(crate::soc::Soc::now(sys)));
             }
             count.set(count.get().saturating_add(1));
         } else if self.tdr.is_none() && self.idle_at.is_none() && self.rto_at.is_none()
@@ -234,7 +234,7 @@ impl Usart {
             // ticks to core cycles, carrying the fraction into the next
             // buffered frame instead of rounding twice.
             let core = u128::from(super::clocks(sys).hclk);
-            let at = F4Hub::now(sys);
+            let at = crate::soc::Soc::now(sys);
             let denominator = units_per_second * new_kernel;
             self.map_deadlines(|left| {
                 let numerator = left * kernel * core;
@@ -253,7 +253,7 @@ impl Usart {
             return;
         }
         while let Some((d, end)) = self.shifting.filter(|s| s.1 <= now) {
-            sys.p.f4.uart_tx.borrow_mut()[self.index as usize].push(UartByte { cycle: cycle_of(sys, end), byte: d as u8 });
+            sys.p.st.uart_tx.borrow_mut()[self.index as usize].push(UartByte { cycle: cycle_of(sys, end), byte: d as u8 });
             self.shifting = None;
             self.start_tx(sys, end);
             if self.shifting.is_none() {
@@ -295,9 +295,9 @@ impl Usart {
             d |= self.parity(d) << (bits - 1);
         }
         self.isr &= !TC;
-        if sys.p.f4.uart_instant_tx.get() & 1 << self.index != 0 {
-            let cycle = F4Hub::now(sys);
-            sys.p.f4.uart_tx.borrow_mut()[self.index as usize].push(UartByte { cycle, byte: d as u8 });
+        if sys.p.st.uart_instant_tx.get() & 1 << self.index != 0 {
+            let cycle = crate::soc::Soc::now(sys);
+            sys.p.st.uart_tx.borrow_mut()[self.index as usize].push(UartByte { cycle, byte: d as u8 });
             self.isr |= TXE | TC;
             return;
         }
@@ -457,7 +457,7 @@ mod tests {
     const U2: u32 = 0x4000_4400;
 
     fn feed(m: &Mcu, i: usize, b: &[u8]) {
-        m.sys.p.f4.uart_rx.borrow_mut()[i].extend(b);
+        m.sys.p.st.uart_rx.borrow_mut()[i].extend(b);
         m.sys.p.rx_byte(&m.sys, if i == 1 { U1 } else { U2 }, 0);
     }
 
@@ -475,7 +475,7 @@ mod tests {
         m.sys.p.write(&m.sys, U1 + 0x28, 1, 0x66);
         run(&mut m, 1601);
         assert_eq!(r(&m, U1 + 0x1C) & 0xC0, 0xC0);
-        let tx: Vec<_> = m.sys.p.f4.uart_tx.borrow()[1].iter().map(|b| (b.cycle, b.byte)).collect();
+        let tx: Vec<_> = m.sys.p.st.uart_tx.borrow()[1].iter().map(|b| (b.cycle, b.byte)).collect();
         assert_eq!(tx, [(1600, 0x55), (2400, 0x66)]);
         assert_clean(&m);
     }
@@ -529,7 +529,7 @@ mod tests {
         w(&m, U1, 1 << 15 | 1 << 3 | 1);
         w(&m, U1 + 0x28, 1);
         run(&mut m, 161);
-        assert_eq!(m.sys.p.f4.uart_tx.borrow()[1][0].cycle, 160);
+        assert_eq!(m.sys.p.st.uart_tx.borrow()[1][0].cycle, 160);
         assert_clean(&m);
         w(&m, U1 + 0xC, 0x20); // BRR while enabled
         w(&m, U1 + 8, 1 << 8); // RTSE

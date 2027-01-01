@@ -1,7 +1,7 @@
 //! SPI: a DesignWare synchronous serial controller (DW; SIBLING) as master
 //! in Motorola format, frames of 4 to 16 bits, all four transfer modes,
 //! FIFO thresholds and flags, interrupts and DMA requests. The device is
-//! the board's `F4Hub::spi_devs[index]`, one exchange per byte, high byte
+//! the board's `Soc::spi_devs[index]`, one exchange per byte, high byte
 //! first above 8 bits; without one MISO reads ones.
 //!
 //! The FIFO depth is UNKNOWN (F6). With `Shared::spi_fifo` unset, holding
@@ -17,7 +17,7 @@
 //! New code of this repository.
 
 use super::{narrow, Req};
-use crate::f4::{Domain, F4Hub};
+use super::clock;
 use crate::peripherals::Peripheral;
 use crate::system::System;
 use std::collections::VecDeque;
@@ -69,7 +69,7 @@ impl Spi {
     }
 
     fn depth(&self, sys: &System) -> Option<usize> {
-        sys.p.f4.rtl.spi_fifo.get().map(usize::from)
+        sys.p.rtl.spi_fifo.get().map(usize::from)
     }
     fn bits(&self) -> u32 {
         (self.ctrl.unwrap_or(7) & 15) + 1
@@ -88,20 +88,19 @@ impl Spi {
     }
 
     fn update(&self, sys: &System) {
-        let hub = &sys.p.f4;
-        hub.irq_level(sys, self.irq, self.base, self.raw() & self.imr != 0);
+        sys.p.soc.irq_level(sys, self.irq, self.base, self.raw() & self.imr != 0);
         let (tx, rx) = if self.index == 0 { (Req::Spi0Tx, Req::Spi0Rx) } else { (Req::Spi1Tx, Req::Spi1Rx) };
         let n = self.tx.len();
         let room = self.on && self.dma & 2 != 0 && n < self.depth(sys).unwrap_or(2);
-        hub.rtl.request(sys, tx, room && n as u32 <= self.dma_tx, room);
+        sys.p.rtl.request(sys, tx, room && n as u32 <= self.dma_tx, room);
         let some = self.dma & 1 != 0 && !self.rx.is_empty();
-        hub.rtl.request(sys, rx, some && self.rx.len() as u32 > self.dma_rx, some);
+        sys.p.rtl.request(sys, rx, some && self.rx.len() as u32 > self.dma_rx, some);
     }
 
     fn select(&mut self, sys: &System, on: bool) {
         if self.selected != on {
             self.selected = on;
-            let dev = sys.p.f4.spi_devs.borrow()[self.index as usize].clone();
+            let dev = sys.p.soc.spi_devs.borrow()[self.index as usize].clone();
             if let Some(d) = dev {
                 d.borrow_mut().select(sys, on);
             }
@@ -138,7 +137,7 @@ impl Spi {
         self.select(sys, next.is_some());
         if let Some((f, keep)) = next {
             let ticks = u64::from(self.baud * self.bits());
-            let end = sys.p.f4.clocks.borrow().cycles_for_ticks(Domain::Pclk2, at, ticks);
+            let end = sys.p.soc.clocks.borrow().cycles_for_ticks(clock::SPI, at, ticks);
             self.shift = Some((f, keep, end));
             sys.request_resched();
         }
@@ -146,7 +145,7 @@ impl Spi {
 
     fn exchange(&self, sys: &System, f: u16) -> u16 {
         let all = ((1u32 << self.bits()) - 1) as u16;
-        let dev = sys.p.f4.spi_devs.borrow()[self.index as usize].clone();
+        let dev = sys.p.soc.spi_devs.borrow()[self.index as usize].clone();
         let Some(dev) = dev else { return all };
         let mut d = dev.borrow_mut();
         let hi = if self.bits() > 8 { u16::from(d.transfer(sys, (f >> 8) as u8)) << 8 } else { 0 };
@@ -210,7 +209,7 @@ impl Spi {
 
 impl Peripheral for Spi {
     fn read(&mut self, sys: &System, offset: u32) -> u32 {
-        self.advance(sys, F4Hub::now(sys));
+        self.advance(sys, crate::soc::Soc::now(sys));
         let v = match offset {
             0x00 if self.ctrl.is_some() => self.ctrl.unwrap(),
             0x04 => self.ndf,
@@ -250,7 +249,7 @@ impl Peripheral for Spi {
     }
 
     fn write(&mut self, sys: &System, offset: u32, v: u32) {
-        let now = F4Hub::now(sys);
+        let now = crate::soc::Soc::now(sys);
         self.advance(sys, now);
         match offset {
             0x00 if !self.on && v & !0x3CF == 0 && v & 15 >= 3 => self.ctrl = Some(v),

@@ -1,5 +1,5 @@
 //! I2C: a DesignWare controller (DW; SIBLING) as 7-bit master in standard
-//! and fast mode. Targets are the board's `F4Hub::i2c_devs[index]`.
+//! and fast mode. Targets are the board's `Soc::i2c_devs[index]`.
 //!
 //! The block works through a queue of commands (send a byte, receive a
 //! byte), each of which can ask for a STOP or a repeated START. When the
@@ -22,7 +22,8 @@
 //! New code of this repository.
 
 use super::{narrow, Req};
-use crate::f4::{Domain, F4Hub, I2cRef};
+use super::clock;
+use crate::soc::I2cRef;
 use crate::peripherals::Peripheral;
 use crate::system::System;
 use std::collections::VecDeque;
@@ -93,7 +94,7 @@ impl I2c {
         sys.strict_unmodelled(self.base + offset, write);
     }
     fn depth(&self, sys: &System) -> Option<usize> {
-        sys.p.f4.rtl.i2c_fifo.get().map(usize::from)
+        sys.p.rtl.i2c_fifo.get().map(usize::from)
     }
     fn reg(&self, offset: u32) -> Option<u32> {
         self.cfg[offset as usize / 4]
@@ -115,14 +116,13 @@ impl I2c {
     }
 
     fn update(&self, sys: &System) {
-        let hub = &sys.p.f4;
-        hub.irq_level(sys, self.irq, self.base, self.raw() & self.mask != 0);
+        sys.p.soc.irq_level(sys, self.irq, self.base, self.raw() & self.mask != 0);
         let (tx, rx) = if self.index == 0 { (Req::I2c0Tx, Req::I2c0Rx) } else { (Req::I2c1Tx, Req::I2c1Rx) };
         let n = self.tx.len();
         let room = self.on && self.dma & 2 != 0 && self.latched & TX_ABRT == 0 && n < self.depth(sys).unwrap_or(2);
-        hub.rtl.request(sys, tx, room && n as u32 <= self.dma_tx, room);
+        sys.p.rtl.request(sys, tx, room && n as u32 <= self.dma_tx, room);
         let some = self.dma & 1 != 0 && !self.rx.is_empty();
-        hub.rtl.request(sys, rx, some && self.rx.len() as u32 > self.dma_rx, some);
+        sys.p.rtl.request(sys, rx, some && self.rx.len() as u32 > self.dma_rx, some);
     }
 
     fn begin(&mut self, sys: &System, op: Op, at: u64) {
@@ -132,7 +132,7 @@ impl I2c {
             Op::Stop => 1,
         };
         let ticks = bits * self.bit().unwrap_or(1);
-        self.op = Some((op, sys.p.f4.clocks.borrow().cycles_for_ticks(Domain::Pclk1, at, ticks)));
+        self.op = Some((op, sys.p.soc.clocks.borrow().cycles_for_ticks(clock::I2C, at, ticks)));
         self.latched |= ACTIVITY | if matches!(op, Op::Address { .. }) { START_DET } else { 0 };
         sys.request_resched();
     }
@@ -176,7 +176,7 @@ impl I2c {
             match op {
                 Op::Address { read } => {
                     let addr = (self.reg(4).unwrap_or(0) & 0x7F) as u8;
-                    self.dev = sys.p.f4.i2c_devs.borrow()[self.index as usize].iter().find(|d| d.0 == addr).map(|d| d.1.clone());
+                    self.dev = sys.p.soc.i2c_devs.borrow()[self.index as usize].iter().find(|d| d.0 == addr).map(|d| d.1.clone());
                     self.bus = Some(read);
                     let ack = self.dev.as_ref().is_some_and(|d| d.borrow_mut().start(sys, read));
                     if !ack {
@@ -268,7 +268,7 @@ impl I2c {
 
 impl Peripheral for I2c {
     fn read(&mut self, sys: &System, offset: u32) -> u32 {
-        let now = F4Hub::now(sys);
+        let now = crate::soc::Soc::now(sys);
         self.advance(sys, now);
         let v = match offset {
             DATA_CMD => self.rx.pop_front().map_or_else(
@@ -312,7 +312,7 @@ impl Peripheral for I2c {
     }
 
     fn write(&mut self, sys: &System, offset: u32, v: u32) {
-        let now = F4Hub::now(sys);
+        let now = crate::soc::Soc::now(sys);
         self.advance(sys, now);
         match offset {
             DATA_CMD if self.on && v < 0x800 => {

@@ -20,130 +20,10 @@
 //! (only SDIO uses it), and memory-to-memory on DMA1, which has no path for
 //! it.
 
-use super::F4Hub;
+pub use crate::soc::dma::{Beat, FifoOp, Step};
+use crate::st::dma::{Request, TimReq};
 use crate::peripherals::Peripheral;
 use crate::system::System;
-
-/// Request lines of the peripherals that hold them until served, a bit each
-/// in `F4Hub::dma_requests`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[repr(u8)]
-pub enum Request {
-    Usart1Rx = 0,
-    Usart1Tx,
-    Usart2Rx,
-    Usart2Tx,
-    Usart6Rx,
-    Usart6Tx,
-    Usart3Rx,
-    Usart3Tx,
-    // For the GD32F30x, which reuses the USART model and numbers its own
-    // lines from 16: every USART line stays below 10.
-    Uart4Rx,
-    Uart4Tx,
-    I2c1Rx,
-    I2c1Tx,
-    I2c2Rx,
-    I2c2Tx,
-    I2c3Rx,
-    I2c3Tx,
-    Spi1Rx,
-    Spi1Tx,
-    Spi2Rx,
-    Spi2Tx,
-    Spi3Rx,
-    Spi3Tx,
-    Spi4Rx,
-    Spi4Tx,
-    Spi5Rx,
-    Spi5Tx,
-    Adc1,
-}
-
-impl Request {
-    pub fn usart(index: u8, tx: bool) -> Option<Request> {
-        Some(match (index, tx) {
-            (1, false) => Request::Usart1Rx,
-            (1, true) => Request::Usart1Tx,
-            (2, false) => Request::Usart2Rx,
-            (2, true) => Request::Usart2Tx,
-            (3, false) => Request::Usart3Rx,
-            (3, true) => Request::Usart3Tx,
-            (6, false) => Request::Usart6Rx,
-            (6, true) => Request::Usart6Tx,
-            (4, false) => Request::Uart4Rx,
-            (4, true) => Request::Uart4Tx,
-            _ => return None,
-        })
-    }
-    pub fn i2c(index: u8, tx: bool) -> Option<Request> {
-        Some(match (index, tx) {
-            (1, false) => Request::I2c1Rx,
-            (1, true) => Request::I2c1Tx,
-            (2, false) => Request::I2c2Rx,
-            (2, true) => Request::I2c2Tx,
-            (3, false) => Request::I2c3Rx,
-            (3, true) => Request::I2c3Tx,
-            _ => return None,
-        })
-    }
-    pub fn spi(index: u8, tx: bool) -> Option<Request> {
-        Some(match (index, tx) {
-            (1, false) => Request::Spi1Rx,
-            (1, true) => Request::Spi1Tx,
-            (2, false) => Request::Spi2Rx,
-            (2, true) => Request::Spi2Tx,
-            (3, false) => Request::Spi3Rx,
-            (3, true) => Request::Spi3Tx,
-            (4, false) => Request::Spi4Rx,
-            (4, true) => Request::Spi4Tx,
-            (5, false) => Request::Spi5Rx,
-            (5, true) => Request::Spi5Tx,
-            _ => return None,
-        })
-    }
-}
-
-/// DMA requests of a timer. They are pulses, latched in
-/// `Signals::tim_dma` until a stream takes them.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[repr(u8)]
-pub enum TimReq {
-    Up = 0,
-    Cc1,
-    Cc2,
-    Cc3,
-    Cc4,
-    Com,
-    Trig,
-}
-
-impl TimReq {
-    /// Each request with its enable bit in TIMx_DIER.
-    pub const ALL: [(u32, TimReq); 7] = [
-        (8, TimReq::Up),
-        (9, TimReq::Cc1),
-        (10, TimReq::Cc2),
-        (11, TimReq::Cc3),
-        (12, TimReq::Cc4),
-        (13, TimReq::Com),
-        (14, TimReq::Trig),
-    ];
-    pub fn cc(channel: u32) -> TimReq {
-        [TimReq::Cc1, TimReq::Cc2, TimReq::Cc3, TimReq::Cc4][channel as usize & 3]
-    }
-    /// Bit in `Signals::tim_dma` for timer `timer`.
-    pub const fn bit(self, timer: u8) -> Option<u32> {
-        let slot = match timer {
-            1..=5 => timer as u32 - 1,
-            8 => 5,
-            6 if self as u8 == 0 => return Some(42),
-            7 if self as u8 == 0 => return Some(43),
-            _ => return None,
-        };
-        Some(slot * 7 + self as u32)
-    }
-}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Line {
@@ -187,25 +67,6 @@ const MAP: &[(u8, u8, u8, Line)] = {
         (2, 5, 7, P(Spi5Rx)), (2, 6, 7, P(Spi5Tx)), (2, 7, 7, T(8, Cc4)), (2, 7, 7, T(8, Trig)), (2, 7, 7, T(8, Com)),
     ]
 };
-
-impl F4Hub {
-    /// A peripheral's request line goes to `level`.
-    pub fn dma_request(&self, sys: &System, r: Request, level: bool) {
-        let bit = 1u32 << r as u8;
-        let v = self.dma_requests.get();
-        let n = if level { v | bit } else { v & !bit };
-        if n != v {
-            self.dma_requests.set(n);
-            if level {
-                sys.request_resched();
-            }
-        }
-    }
-    /// Any request or DMA work outstanding.
-    pub fn dma_busy(&self) -> bool {
-        self.dma_requests.get() != 0 || self.sig.tim_dma.get() != 0 || self.sig.dma_work.get() != 0
-    }
-}
 
 const CR_EN: u32 = 1;
 const CR_DMEIE: u32 = 1 << 1;
@@ -314,38 +175,6 @@ impl Stream {
     }
 }
 
-/// One item to move: read `size` bytes at `src` (`src_periph`: through the
-/// bus) and write them at `dst` (`dst_periph`: through the bus).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Beat {
-    pub stream: u8,
-    pub src: u32,
-    pub dst: u32,
-    pub src_size: u32,
-    pub dst_size: u32,
-    pub src_periph: bool,
-    pub dst_periph: bool,
-}
-
-/// One bus access between a stream's FIFO and memory or a peripheral.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct FifoOp {
-    pub stream: u8,
-    pub addr: u32,
-    pub size: u32,
-    /// Peripheral port (else memory port).
-    pub periph: bool,
-    /// Data for a write; None: a read into the FIFO.
-    pub write: Option<u32>,
-}
-
-/// What a controller does next.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Step {
-    Beat(Beat),
-    Fifo(FifoOp),
-}
-
 pub struct Dma {
     pub index: u8,
     base: u32,
@@ -374,7 +203,7 @@ impl Dma {
             || (s.flags & F_DME != 0 && s.cr & CR_DMEIE != 0)
             || (s.flags & F_FE != 0 && s.fcr & (1 << 7) != 0);
         if self.irqs[n] != 0xFFFF {
-            sys.p.f4.irq_level(sys, self.irqs[n], self.base + 0x10 + n as u32, level);
+            sys.p.soc.irq_level(sys, self.irqs[n], self.base + 0x10 + n as u32, level);
         }
     }
 
@@ -479,7 +308,7 @@ impl Dma {
     fn note_ending(&self, sys: &System, n: usize) {
         if let Some(Line::P(r)) = self.request_of(n, !0, 0) {
             let s = &self.s[n];
-            let e = &sys.p.f4.sig.dma_ending;
+            let e = &sys.p.st.sig.dma_ending;
             let bit = 1 << r as u8;
             e.set(if s.enabled() && s.ndtr == 1 { e.get() | bit } else { e.get() & !bit });
         }
@@ -487,7 +316,7 @@ impl Dma {
 
     /// Tell the driver whether a stream has something to do by itself.
     fn update_work(&self, sys: &System) {
-        let w = &sys.p.f4.sig.dma_work;
+        let w = &sys.p.st.sig.dma_work;
         let bit = self.index;
         let any = (0..8).any(|n| self.has_work(n));
         w.set(if any { w.get() | bit } else { w.get() & !bit });
@@ -496,7 +325,7 @@ impl Dma {
     /// The buffer of stream `n` is finished on both sides.
     fn buffer_end(&mut self, sys: &System, n: usize) {
         if let Some(Line::P(r)) = self.request_of(n, !0, 0) {
-            let l = &sys.p.f4.sig.dma_last;
+            let l = &sys.p.st.sig.dma_last;
             l.set(l.get() | 1 << r as u8);
         }
         let s = &mut self.s[n];
@@ -779,7 +608,7 @@ impl Peripheral for Dma {
     }
 
     fn dma_step(&mut self, sys: &System, requests: u32) -> Option<Step> {
-        let sig = &sys.p.f4.sig;
+        let sig = &sys.p.st.sig;
         let (step, line) = self.arbitrate(requests, sig.tim_dma.get())?;
         // A timer request is a pulse: taking it clears it.
         if let Some(Line::T(t, r)) = line {

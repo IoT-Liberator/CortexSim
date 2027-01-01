@@ -64,6 +64,16 @@ pub struct FlatMemory {
     pub boot_alias: bool,
     /// Base of a second read window onto the flash (RTL8762C).
     pub flash_mirror: Option<u32>,
+    /// Set by everything that keeps a round of a loop from being still: any
+    /// store, any peripheral access (loads too, the F103 signature and option
+    /// bytes among them), an unmapped access, and any change to CPU state
+    /// beyond r0-r15 and xPSR. A new such path must set it. Loads from flash,
+    /// RAM, extra regions, the boot alias, the flash mirror and the SRAM
+    /// bit-band alias leave it clear: they read memory and do nothing else.
+    pub(crate) touched: Cell<bool>,
+    /// A test's wrong proof: the still-round rule reads no mark.
+    #[cfg(test)]
+    pub(super) blind: Cell<bool>,
     /// The system this memory belongs to: peripheral windows, the MPU and
     /// watchpoints are reached through it.
     pub(crate) sys: Rc<WasmSystem>,
@@ -82,8 +92,26 @@ impl FlatMemory {
             bad: Cell::new(None),
             boot_alias: false,
             flash_mirror: None,
+            touched: Cell::new(false),
+            #[cfg(test)]
+            blind: Cell::new(false),
             sys,
         }
+    }
+
+    #[inline(always)]
+    pub(super) fn touch(&self) {
+        self.touched.set(true);
+    }
+
+    /// The mark as the still-round rule reads it.
+    #[inline(always)]
+    pub(super) fn marked(&self) -> bool {
+        #[cfg(test)]
+        if self.blind.get() {
+            return false;
+        }
+        self.touched.get()
     }
 
     pub(super) fn in_flash(&self, addr: u32) -> bool {
@@ -233,6 +261,7 @@ impl Memory for FlatMemory {
 
     fn read16(&self, addr: u32) -> u16 {
         if is_periph(addr) {
+            self.touch();
             return self.sys.p.read(&self.sys, addr, 2) as u16;
         }
         // Gates armed (MPU enforcement / GDB watchpoints): exact per-byte
@@ -277,6 +306,7 @@ impl Memory for FlatMemory {
         // Single region resolve: fetches run every instruction, and the old
         // body paid 3x is_periph + 2x raw byte paths per halfword.
         if is_periph(addr) {
+            self.touch();
             return self.sys.p.read(&self.sys, addr, 2) as u16;
         }
         if self.in_flash(addr) {
@@ -303,14 +333,15 @@ impl Memory for FlatMemory {
     #[inline(always)]
     fn read32(&self, addr: u32) -> u32 {
         if (0x2200_0000..0x2400_0000).contains(&addr) {
-            if self.sys.p.f4.rtl.on {
-                self.mark_bad(addr, 4, false); // bit-banding unknown
+            if !self.sys.p.policies.has_sram_bitband {
+                self.mark_bad(addr, 4, false);
                 return 0;
             }
             let (byte, bit) = sram_bit(addr);
             return u32::from((self.read8(byte) >> bit) & 1);
         }
         if is_periph(addr) {
+            self.touch();
             return self.sys.p.read(&self.sys, addr, 4);
         }
         // One region resolve per word (old body: 4x gated byte reads).
@@ -356,6 +387,7 @@ impl Memory for FlatMemory {
         0
     }
     fn write8(&mut self, addr: u32, v: u8) {
+        self.touch();
         // MPU data-write gate (denials drop the store).
         if self.sys.mpu_gate_on() {
             core::hint::cold_path();
@@ -377,6 +409,7 @@ impl Memory for FlatMemory {
     }
 
     fn write8_raw(&mut self, addr: u32, v: u8) {
+        self.touch();
         if is_periph(addr) {
             return self.write8_periph_cold(addr, v);
         }
@@ -384,6 +417,7 @@ impl Memory for FlatMemory {
     }
 
     fn write16(&mut self, addr: u32, v: u16) {
+        self.touch();
         if is_periph(addr) {
             self.sys.p.write(&self.sys, addr, 2, v as u32);
             return;
@@ -433,8 +467,9 @@ impl Memory for FlatMemory {
         self.mark_bad(addr, 2, true);
     }
     fn write32(&mut self, addr: u32, v: u32) {
+        self.touch();
         if (0x2200_0000..0x2400_0000).contains(&addr) {
-            if self.sys.p.f4.rtl.on {
+            if !self.sys.p.policies.has_sram_bitband {
                 return self.mark_bad(addr, 4, true);
             }
             let (byte, bit) = sram_bit(addr);
@@ -595,6 +630,7 @@ impl FlatMemory {
             if addr < self.flash.len() as u32 {
                 self.flash[addr as usize].get()
             } else {
+                self.touch();
                 self.sys.p.read(&self.sys, addr, 1) as u8
             }
         } else {
@@ -634,13 +670,14 @@ impl FlatMemory {
     }
 
     /// Record an access of `len` bytes outside every region (strict mode
-    /// reports it): by its last byte, on the RTL8762C by its address.
+    /// reports it): by its last byte, or by its first where the policy says so.
     #[cold]
     #[inline(never)]
     fn mark_bad(&self, addr: u32, len: u32, write: bool) {
+        self.touch();
         let last = addr.wrapping_add(len - 1);
         self.bad.set(Some(last));
-        let addr = if self.sys.p.f4.rtl.on { addr } else { last };
+        let addr = if self.sys.p.policies.unmapped_reported_by_first_byte { addr } else { last };
         self.sys.strict_record(addr, write, crate::system::StrictKind::Unmapped);
     }
 
@@ -653,14 +690,14 @@ impl FlatMemory {
         self.sys.p.chip_flash_store(&self.sys, addr, size, v, &self.flash[o..]);
     }
 
-    /// A CPU store into the identification and option bytes of a GD32F30x:
-    /// they belong to the flash controller, which decides what changes.
+    /// A CPU store into identification and option bytes that belong to the
+    /// flash controller, which decides what changes.
     /// False: not such a store.
     #[cold]
     #[inline(never)]
     fn sysmem_store(&mut self, idx: usize, addr: u32, size: u32, v: u32) -> bool {
         let Some(c) = self.sys.p.chip else { return false };
-        if c.family != crate::chip::Family::Gd32F30x || addr.wrapping_sub(c.sysmem_base) >= c.sysmem_size {
+        if !self.sys.p.policies.sysmem_stores_go_to_flash_controller || addr.wrapping_sub(c.sysmem_base) >= c.sysmem_size {
             return false;
         }
         let r = &mut self.extra[idx];
@@ -698,6 +735,7 @@ impl FlatMemory {
     #[cold]
     #[inline(never)]
     fn read8_periph_cold(&self, addr: u32) -> u8 {
+        self.touch();
         // Single width-1 model read (mirrors the JS memReadHook, which
         // takes the low byte). The model aligns internally.
         self.sys.p.read(&self.sys, addr, 1) as u8
@@ -719,6 +757,7 @@ fn sram_bit(alias: u32) -> (u32, u32) {
     (0x2000_0000 + ((alias - 0x2200_0000) >> 5), (alias >> 2) & 7)
 }
 
+#[cfg(all(test, feature = "stm32f1"))]
 #[test]
 fn sram_bitband_changes_one_bit_in_real_memory() {
     let _guard = crate::test_util::lock();

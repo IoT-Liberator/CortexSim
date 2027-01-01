@@ -14,7 +14,7 @@
 
 use super::{Device, Io};
 use cortexsim_core::f4::{PinEvent, SpiDevice};
-use cortexsim_core::system::System;
+use cortexsim_core::soc::Context;
 
 pub struct Ssd1327 {
     /// (port, pin) of chip select, data/command and reset.
@@ -232,13 +232,12 @@ impl Ssd1327 {
 }
 
 impl SpiDevice for Ssd1327 {
-    fn transfer(&mut self, sys: &System, mosi: u8) -> u8 {
-        let f4 = &sys.p.f4;
-        if self.in_reset || f4.level(self.cs.0, self.cs.1) {
+    fn transfer(&mut self, ctx: &dyn Context, mosi: u8) -> u8 {
+        if self.in_reset || ctx.pin_level(self.cs.0, self.cs.1) {
             self.ignored_bytes += 1;
             return 0;
         }
-        if f4.level(self.dc.0, self.dc.1) {
+        if ctx.pin_level(self.dc.0, self.dc.1) {
             self.data(mosi);
         } else {
             self.command(mosi);

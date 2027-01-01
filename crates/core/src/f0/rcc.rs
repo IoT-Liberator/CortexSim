@@ -4,7 +4,7 @@
 //!
 //! Start-up times are fixed typical values (DS9773 tables, INFERRED), so
 //! a firmware waiting for a ready flag waits a reproducible time. The HSE
-//! and LSE exist when the board sets `F4Hub::hse_hz` / `lse_hz`; without a
+//! and LSE exist when the board sets `StHub::hse_hz` / `lse_hz`; without a
 //! crystal the ready flag never comes. The clock security system can be
 //! enabled but the HSE never fails here. MCO is reported.
 //!
@@ -12,8 +12,8 @@
 //! 24 MHz without a flash wait state (RM0360 §3.5.1), PLL settings changed
 //! while the PLL runs, gating a running model without suspend support.
 
-use super::{now_ps, F4Hub, LSI_HZ};
-use crate::f4::Clocks;
+use super::{now_ps, LSI_HZ};
+use crate::st::Clocks;
 use crate::peripherals::Peripheral;
 use crate::system::System;
 
@@ -118,7 +118,7 @@ impl Rcc {
     }
 
     fn hse_hz(sys: &System) -> u32 {
-        sys.p.f4.hse_hz.get()
+        sys.p.st.hse_hz.get()
     }
 
     fn pll_hz(&self, sys: &System) -> u32 {
@@ -138,7 +138,7 @@ impl Rcc {
     fn ready(&self, sys: &System, i: usize, now: u128) -> bool {
         let exists = match i {
             HSE => Self::hse_hz(sys) != 0,
-            LSE => sys.p.f4.lse_hz.get() != 0,
+            LSE => sys.p.st.lse_hz.get() != 0,
             _ => true,
         };
         exists && self.osc[i].ready(now)
@@ -158,11 +158,11 @@ impl Rcc {
             self.sws = sw;
         }
         self.publish(sys, now);
-        sys.p.f4.irq_level(sys, self.irq, self.base, self.cir_f != 0);
+        sys.p.soc.irq_level(sys, self.irq, self.base, self.cir_f != 0);
     }
 
     fn publish(&self, sys: &System, now: u128) {
-        let hub = &sys.p.f4;
+        let hub = &sys.p.st;
         let sysclk = self.sys_hz(sys, self.sws).max(1);
         let h = self.cfgr >> 4 & 15;
         let hclk = sysclk >> if h < 8 { 0 } else { [1, 2, 3, 4, 6, 7, 8, 9][h as usize - 8] };
@@ -171,15 +171,15 @@ impl Rcc {
         let pclk = hclk >> pshift;
         let tim = if pshift == 0 { pclk } else { pclk * 2 };
         let new = Clocks { sysclk, hclk, pclk1: pclk, pclk2: pclk, tim1: tim, tim2: tim };
-        let old = hub.clocks.borrow().current();
+        let old = Clocks::from(sys.p.soc.clocks.borrow().current());
         if new != old {
-            hub.clocks.borrow_mut().set(F4Hub::now(sys), new);
+            sys.p.soc.clocks.borrow_mut().set(crate::soc::Soc::now(sys), new.rates());
             sys.request_resched();
-            if sysclk > 48_000_000 || (hclk > 24_000_000 && hub.f0.latency.get() == 0) {
+            if sysclk > 48_000_000 || (hclk > 24_000_000 && sys.p.f0.latency.get() == 0) {
                 sys.strict_unmodelled(self.base + 4, true);
             }
         }
-        let f0 = &hub.f0;
+        let f0 = &sys.p.f0;
         let on = |i| self.ready(sys, i, now);
         let hsi = if on(HSI) { HSI_HZ } else { 0 };
         f0.usart1_hz.set(match self.cfgr3 & 3 {
@@ -219,7 +219,7 @@ impl Rcc {
         let rising = v & !self.rstr[i];
         self.rstr[i] = v;
         if rising != 0 {
-            sys.p.f4_reset_gated(sys, i, rising);
+            sys.p.reset_gated(sys, i, rising);
             sys.request_resched();
         }
     }
@@ -319,13 +319,13 @@ impl Peripheral for Rcc {
             0x18 => self.write_enr(sys, APB2, offset, v),
             0x1C => self.write_enr(sys, APB1, offset, v),
             0x20 => {
-                if !sys.p.f4.backup_writable.get() {
+                if !sys.p.st.backup_writable.get() {
                     return; // PWR_CR.DBP clear
                 }
                 if v & 1 << 16 != 0 {
                     self.bdcr = 1 << 16;
                     self.osc[LSE] = Osc::OFF;
-                    sys.p.f4.backup_resets.set(sys.p.f4.backup_resets.get() + 1);
+                    sys.p.st.backup_resets.set(sys.p.st.backup_resets.get() + 1);
                 } else {
                     // RTCSEL can be set once until a backup domain reset.
                     let sel = if self.bdcr & 0x300 != 0 { self.bdcr & 0x300 } else { v & 0x300 };
@@ -363,7 +363,7 @@ impl Peripheral for Rcc {
     fn next_event(&self, sys: &System) -> Option<u64> {
         (0..6)
             .filter(|&i| self.osc[i].on && !self.osc[i].seen)
-            .filter(|&i| !(i == HSE && Self::hse_hz(sys) == 0 || i == LSE && sys.p.f4.lse_hz.get() == 0))
+            .filter(|&i| !(i == HSE && Self::hse_hz(sys) == 0 || i == LSE && sys.p.st.lse_hz.get() == 0))
             .map(|i| super::cycle_of(sys, self.osc[i].ready_at))
             .min()
     }
@@ -376,15 +376,15 @@ impl Peripheral for Rcc {
     /// by every reset because the part drives NRST low (§7.1.1).
     fn system_reset(&mut self, sys: &System) {
         let n = Rcc::new(self.base, self.irq);
-        let mut new = sys.p.f4.reset_flags.take() | CSR_PINRSTF;
+        let mut new = sys.p.st.reset_flags.take() | CSR_PINRSTF;
         if new & CSR_PORRSTF != 0 {
             new |= CSR_V18PWRRSTF;
         }
-        let flags = crate::f4::flags_after(self.flags, new);
+        let flags = crate::st::flags_after(self.flags, new);
         let (bdcr, lse) = (self.bdcr, self.osc[LSE]);
         *self = Rcc { flags, bdcr, ..n };
         self.osc[LSE] = lse;
-        sys.p.f4.irq_level(sys, self.irq, self.base, false);
+        sys.p.soc.irq_level(sys, self.irq, self.base, false);
         self.publish(sys, now_ps(sys));
     }
 }
@@ -411,7 +411,7 @@ mod tests {
         assert_eq!(r(&m, RCC) >> 25 & 1, 1, "locked after 200 us");
         w(&m, RCC + 4, 10 << 18 | 2 | 4 << 8);
         assert_eq!(r(&m, RCC + 4) & 0xC, 8);
-        let c = m.sys.p.f4.clocks.borrow().current();
+        let c = crate::st::Clocks::from(m.sys.p.soc.clocks.borrow().current());
         assert_eq!((c.sysclk, c.hclk, c.pclk1, c.tim1), (48_000_000, 48_000_000, 24_000_000, 48_000_000));
         assert_clean(&m);
     }
@@ -423,7 +423,7 @@ mod tests {
         run(&mut m, 100_000);
         assert_eq!(r(&m, RCC) >> 17 & 1, 0);
         let mut m = chip();
-        m.sys.p.f4.hse_hz.set(16_000_000);
+        m.sys.p.st.hse_hz.set(16_000_000);
         w(&m, 0x4002_2000, 1);
         w(&m, RCC, 1 << 16 | 0x83);
         w(&m, RCC + 0x2C, 1);
@@ -433,7 +433,7 @@ mod tests {
         w(&m, RCC, 1 << 24 | 1 << 16 | 0x83);
         w(&m, RCC + 4, 1 << 16 | 1 << 17 | 4 << 18 | 2);
         run(&mut m, 2_000);
-        assert_eq!(m.sys.p.f4.clocks.borrow().current().hclk, 48_000_000);
+        assert_eq!(m.sys.p.soc.clocks.borrow().current().core_hz, 48_000_000);
         assert_clean(&m);
     }
 

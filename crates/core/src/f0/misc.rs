@@ -6,7 +6,7 @@ use super::{cycle_of, now_ps, ps_at, LSI_HZ, PS};
 use crate::peripherals::Peripheral;
 use crate::system::System;
 
-pub use crate::f4::misc::Dbgmcu;
+pub use crate::st::dbgmcu::Dbgmcu;
 
 /// Independent watchdog on the LSI (nominal 40 kHz). It starts the LSI by
 /// itself. Register updates raise their flag in SR for five LSI periods.
@@ -74,7 +74,7 @@ impl Peripheral for Iwdg {
                         let cnt = (self.rlr as u128).saturating_sub((now - s) / self.period());
                         if cnt > self.winr as u128 {
                             // Refreshed before the window opened.
-                            sys.p.f4.reset_request.set(Some("IWDG"));
+                            sys.p.soc.reset_request.set(Some("IWDG"));
                             sys.request_resched();
                         }
                         self.reload(sys, now);
@@ -112,7 +112,7 @@ impl Peripheral for Iwdg {
     }
     fn service(&mut self, sys: &System, now: u64) {
         if self.expires().is_some_and(|t| ps_at(sys, now) >= t) {
-            sys.p.f4.reset_request.set(Some("IWDG"));
+            sys.p.soc.reset_request.set(Some("IWDG"));
             self.since = None;
         }
     }
@@ -151,12 +151,12 @@ impl Wwdg {
         self.since + u128::from(self.t.saturating_sub(value)) * self.tick(sys)
     }
     fn reset(&mut self, sys: &System) {
-        sys.p.f4.reset_request.set(Some("WWDG"));
+        sys.p.soc.reset_request.set(Some("WWDG"));
         self.active = false;
         sys.request_resched();
     }
     fn update_irq(&self, sys: &System) {
-        sys.p.f4.irq_level(sys, self.irq, self.base, self.ewif && self.cfr & 1 << 9 != 0);
+        sys.p.soc.irq_level(sys, self.irq, self.base, self.ewif && self.cfr & 1 << 9 != 0);
     }
 }
 
@@ -252,12 +252,12 @@ impl Peripheral for Pwr {
         }
         if offset == 0 {
             self.cr = v & 0x103;
-            sys.p.f4.backup_writable.set(v & 1 << 8 != 0);
+            sys.p.st.backup_writable.set(v & 1 << 8 != 0);
         }
     }
     fn reset_model(&mut self, sys: &System) {
         self.cr = 0;
-        sys.p.f4.backup_writable.set(false);
+        sys.p.st.backup_writable.set(false);
     }
 }
 
@@ -343,12 +343,12 @@ impl Peripheral for Crc {
 /// and tamper are not modelled.
 pub struct Rtc {
     base: u32,
-    inner: crate::f4::rtc::Rtc,
+    inner: crate::st::rtc::Rtc,
 }
 
 impl Rtc {
     pub fn new(base: u32, irq: u16) -> Self {
-        Rtc { base, inner: crate::f4::rtc::Rtc::new(base, irq, irq) }
+        Rtc { base, inner: crate::st::rtc::Rtc::new(base, irq, irq) }
     }
     fn modelled(offset: u32) -> bool {
         matches!(offset, 0x00..=0x10 | 0x1C | 0x24 | 0x28 | 0x40 | 0x44)
@@ -429,10 +429,10 @@ mod tests {
         w(&m, IWDG + 0x10, 50);
         run(&mut m, 60 * 800);
         w(&m, IWDG, 0xAAAA);
-        assert_eq!(m.sys.p.f4.reset_request.get(), None);
+        assert_eq!(m.sys.p.soc.reset_request.get(), None);
         run(&mut m, 40 * 800);
         w(&m, IWDG, 0xAAAA);
-        assert_eq!(m.sys.p.f4.reset_request.get(), Some("IWDG"));
+        assert_eq!(m.sys.p.soc.reset_request.get(), Some("IWDG"));
     }
 
     #[test]
@@ -454,7 +454,7 @@ mod tests {
         w(&m, WWDG, 0xFF);
         run(&mut m, 4096);
         w(&m, WWDG, 0xFF);
-        assert_eq!(m.sys.p.f4.reset_request.get(), Some("WWDG"), "too early");
+        assert_eq!(m.sys.p.soc.reset_request.get(), Some("WWDG"), "too early");
     }
 
     #[test]

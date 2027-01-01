@@ -58,7 +58,7 @@ pub static STM32F030C8: ChipDesc = ChipDesc {
     idcode: 0x1001_0440,
     cpuid: 0x410C_C200,
     ccr_reset: 0x208,
-    reset_clocks: rcc::RESET_CLOCKS,
+    reset_clocks: rcc::RESET_CLOCKS.rates(),
     gates: GATES,
     exti_vectors: &[(0, 1, 5), (2, 3, 6), (4, 15, 7), (17, 17, 2), (19, 19, 2)],
     periphs: &[

@@ -4,7 +4,7 @@
 //! interrupts and DMA. SCL runs from TIMINGR and the kernel clock (I2C1:
 //! HSI or SYSCLK, I2C2: PCLK), plus the synchronisation delay.
 //!
-//! Targets are the board's devices (`F4Hub::i2c_devs`, 7-bit addresses);
+//! Targets are the board's devices (`Soc::i2c_devs`, 7-bit addresses);
 //! an address nobody answers is a NACK. An independent peer can address this
 //! peripheral through I2C injection, using OA1 or masked OA2 and stretching.
 //! Reported: 10-bit addresses, no-stretch and byte-control modes, general
@@ -14,7 +14,7 @@ mod target;
 use target::{Target, ADDR, NACK};
 
 use super::{cycle_of, now_ps, ps_at, Req, PS};
-use crate::f4::I2cRef;
+use crate::soc::I2cRef;
 use crate::peripherals::Peripheral;
 use crate::system::System;
 
@@ -85,7 +85,7 @@ impl I2c {
     }
 
     fn scl_ps(&self, sys: &System) -> u128 {
-        let hz = if self.index == 1 { sys.p.f4.f0.i2c1_hz.get() } else { super::clocks(sys).pclk1 }.max(1) as u128;
+        let hz = if self.index == 1 { sys.p.f0.i2c1_hz.get() } else { super::clocks(sys).pclk1 }.max(1) as u128;
         let t = self.timingr;
         let presc = (t >> 28) as u128 + 1;
         let counts = (t & 0xFF) as u128 + 1 + (t >> 8 & 0xFF) as u128 + 1;
@@ -99,10 +99,10 @@ impl I2c {
     fn update(&self, sys: &System) {
         let e = |f: u32, b: u32| self.isr & f != 0 && self.cr1 & 1 << b != 0;
         let l = e(TXIS, 1) || e(RXNE, 2) || e(ADDR, 3) || e(NACKF, 4) || e(STOPF, 5) || e(TC | TCR, 6);
-        sys.p.f4.irq_level(sys, self.irq, self.base, l);
+        sys.p.soc.irq_level(sys, self.irq, self.base, l);
         let (tx, rx) = if self.index == 1 { (Req::I2c1Tx, Req::I2c1Rx) } else { (Req::I2c2Tx, Req::I2c2Rx) };
-        sys.p.f4.f0.dma_level(sys, tx, e(TXIS, 14));
-        sys.p.f4.f0.dma_level(sys, rx, e(RXNE, 15));
+        sys.p.f0.dma_level(sys, tx, e(TXIS, 14));
+        sys.p.f0.dma_level(sys, rx, e(RXNE, 15));
     }
 
     fn go(&mut self, sys: &System, p: Phase, at: u128, bits: u32) {
@@ -161,7 +161,7 @@ impl I2c {
                     self.cr2 &= !START;
                     let a = (self.cr2 >> 1 & 0x7F) as u8;
                     let read = self.cr2 & RD != 0;
-                    let dev = sys.p.f4.i2c_devs.borrow()[self.index as usize].iter().find(|d| d.0 == a).map(|d| d.1.clone());
+                    let dev = sys.p.soc.i2c_devs.borrow()[self.index as usize].iter().find(|d| d.0 == a).map(|d| d.1.clone());
                     let ack = dev.as_ref().is_some_and(|d| d.borrow_mut().start(sys, read));
                     self.dev = dev;
                     if ack {
@@ -371,9 +371,8 @@ impl Peripheral for I2c {
 #[cfg(test)]
 mod tests {
     use crate::f0::testkit::*;
-    use crate::f4::I2cDevice;
+    use crate::soc::I2cDevice;
     use crate::mcu::Mcu;
-    use crate::system::System;
     use std::cell::RefCell;
     use std::rc::Rc;
 
@@ -386,20 +385,20 @@ mod tests {
         n: u8,
     }
     impl I2cDevice for Dev {
-        fn start(&mut self, _s: &System, read: bool) -> bool {
+        fn start(&mut self, _s: &dyn crate::soc::Context, read: bool) -> bool {
             self.log.push(if read { "SR" } else { "SW" }.into());
             true
         }
-        fn write(&mut self, _s: &System, b: u8) -> bool {
+        fn write(&mut self, _s: &dyn crate::soc::Context, b: u8) -> bool {
             self.log.push(format!("{b:02x}"));
             self.acks -= 1;
             self.acks > 0
         }
-        fn read(&mut self, _s: &System) -> u8 {
+        fn read(&mut self, _s: &dyn crate::soc::Context) -> u8 {
             self.n += 1;
             0x9F + self.n
         }
-        fn stop(&mut self, _s: &System) {
+        fn stop(&mut self, _s: &dyn crate::soc::Context) {
             self.log.push("P".into());
         }
     }
@@ -407,7 +406,7 @@ mod tests {
     fn setup(acks: u32) -> (Mcu, Rc<RefCell<Dev>>) {
         let m = clocked();
         let d = Rc::new(RefCell::new(Dev { log: vec![], acks, n: 0 }));
-        m.sys.p.f4.i2c_devs.borrow_mut()[1].push((0x50, d.clone()));
+        m.sys.p.soc.i2c_devs.borrow_mut()[1].push((0x50, d.clone()));
         w(&m, I + 0x10, 0x1042_0F13); // 100 kHz at 8 MHz
         w(&m, I, 1);
         (m, d)

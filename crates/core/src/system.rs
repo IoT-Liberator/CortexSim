@@ -1121,7 +1121,7 @@ impl WasmSystem {
 pub type System = WasmSystem;
 
 
-#[cfg(test)]
+#[cfg(all(test, feature = "stm32f1"))]
 mod tests {
     use super::MpuState;
     use crate::test_util::with_sys;

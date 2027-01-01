@@ -6,14 +6,15 @@
 //!
 //! New code of this repository.
 
-use crate::chip::{ChipDesc, CoreKind, Family, RegionKind};
+use crate::chip::{ChipDesc, CoreKind, RegionKind};
 use crate::cpu::{Cpu, FlatMemory, Memory};
-use crate::f4::dma::Step;
+use crate::soc::dma::Step;
 use crate::system::{StrictError, System};
 use std::rc::Rc;
 
 /// Why `run_until` returned.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Stop {
     /// Reached the requested cycle.
     Reached,
@@ -32,6 +33,7 @@ pub enum Stop {
     Watch(u32, u32),
     /// Execution entered a mask ROM without content, or data was read
     /// from it (RTL8762C).
+    #[cfg(feature = "rtl8762c")]
     Rom(crate::rtl8762c::rom::RomStop),
 }
 
@@ -44,6 +46,19 @@ pub struct Stats {
     /// Scheduler slices.
     pub slices: u64,
 }
+
+/// The host's side of [`Mcu::run_until`], called with the machine and the
+/// cycle it is at.
+///
+/// It is called at every slice boundary: at least at each event of a model,
+/// at a cycle the host asked for, and where a model asked for a new look. It
+/// answers with the next cycle it wants to be called at, no later than which
+/// it is called again (None: no wish), or with Err to stop the run
+/// ([`Stop::Host`]). What the chip did to its pins since the last call is in
+/// the event log, each change with its cycle
+/// ([`crate::board::Board::take_pin_events`]); a change alone does not end a
+/// slice.
+pub type HostFn<'a> = dyn FnMut(&System, u64) -> Result<Option<u64>, ()> + 'a;
 
 pub struct Mcu {
     pub chip: &'static ChipDesc,
@@ -68,6 +83,7 @@ pub struct Mcu {
     pub torn_erases: u32,
     erasing: Option<Erasing>,
     /// Host functions standing in for mask ROM code (RTL8762C).
+    #[cfg(feature = "rtl8762c")]
     pub rom: crate::rtl8762c::rom::RomHooks,
     /// Stop or standby mode, entered at a cycle.
     low_power: Option<(LowPower, u64)>,
@@ -133,7 +149,24 @@ impl Mcu {
         cpu.fpu = chip.core == CoreKind::M4F;
         cpu.dsp = chip.core == CoreKind::M4F;
         cpu.v6m = chip.core == CoreKind::M0;
-        Mcu { chip, sys, mem, cpu, stats: Stats::default(), stop_on_strict: true, profile: None, strict_seen: 0, halted: false, resets: 0, torn_erase: TornErase::default(), torn_erases: 0, erasing: None, rom: Default::default(), low_power: None }
+        Mcu {
+            chip,
+            sys,
+            mem,
+            cpu,
+            stats: Stats::default(),
+            stop_on_strict: true,
+            profile: None,
+            strict_seen: 0,
+            halted: false,
+            resets: 0,
+            torn_erase: TornErase::default(),
+            torn_erases: 0,
+            erasing: None,
+            #[cfg(feature = "rtl8762c")]
+            rom: Default::default(),
+            low_power: None,
+        }
     }
 
     /// Map an optional RAM region of the chip (zeroed). False: the chip has
@@ -171,12 +204,12 @@ impl Mcu {
 
     /// Virtual time in nanoseconds.
     pub fn ns(&self) -> u64 {
-        self.sys.p.f4.clocks.borrow().ns(self.now())
+        self.sys.p.soc.clocks.borrow().ns(self.now())
     }
 
     /// Cycle at which virtual time reaches `ns`.
     pub fn cycle_at_ns(&self, ns: u64) -> u64 {
-        self.sys.p.f4.clocks.borrow().cycle_at_ps(ns as u128 * 1000)
+        self.sys.p.soc.clocks.borrow().cycle_at_ps(ns as u128 * 1000)
     }
 
     /// The core stands still while time goes on, as behind a long interrupt,
@@ -210,7 +243,7 @@ impl Mcu {
             let op = if f.len == 4 { (f.op1 as u32) << 16 | f.op2 as u32 } else { f.op1 as u32 };
             return Some(Stop::Fault { pc: f.pc, op });
         }
-        if let Some(why) = self.sys.p.f4.reset_request.take() {
+        if let Some(why) = self.sys.p.soc.reset_request.take() {
             return Some(Stop::ResetRequest(why));
         }
         if self.sys.watchdog_reset.get() {
@@ -222,7 +255,8 @@ impl Mcu {
             let e = self.sys.strict.errors.borrow()[self.strict_seen];
             self.strict_seen = n;
             if self.stop_on_strict {
-                if self.sys.p.f4.rtl.in_rom(e.addr) {
+                #[cfg(feature = "rtl8762c")]
+                if self.sys.p.in_host_rom(e.addr) {
                     return Some(Stop::Rom(self.rom_stop(e.addr, false)));
                 }
                 return Some(Stop::Strict(e));
@@ -233,7 +267,7 @@ impl Mcu {
 
     /// A system reset (after [`Stop::ResetRequest`], or a board's NRST):
     /// peripherals back to their reset state (see
-    /// `Peripherals::f4_system_reset`), memory kept. With `boot` the core
+    /// `Peripherals::system_reset`), memory kept. With `boot` the core
     /// starts from the vector table at that address, as a boot loader
     /// that hands straight over would; without, it stays halted, as
     /// Renode 1.16.1 leaves it and as the stock loader waiting for an
@@ -243,7 +277,7 @@ impl Mcu {
         let sys = self.sys.clone();
         self.apply_flash_erases();
         self.interrupt_erase(sys.instruction_count());
-        sys.p.f4_system_reset(&sys, flags);
+        sys.p.system_reset(&sys, flags);
         self.apply_flash_erases();
         self.cpu.reset(&sys, 0, 0);
         self.low_power = None;
@@ -260,12 +294,12 @@ impl Mcu {
         self.resets += 1;
     }
 
-    /// Move the DMA items whose requests are up (see `f4::dma`), at most
+    /// Move the DMA items whose requests are up (see `soc::dma`), at most
     /// a bounded number per slice boundary. Returns whether more may wait.
     fn apply_dma(&mut self) -> bool {
         let sys = self.sys.clone();
         for _ in 0..1024 {
-            let Some((name, step)) = sys.p.f4_dma_next(&sys) else { return false };
+            let Some((name, step)) = sys.p.dma_next(&sys) else { return false };
             let is_bus = |a: u32| (0x4000_0000..0x6000_0000).contains(&a);
             let b = match step {
                 Step::Beat(b) => b,
@@ -278,7 +312,7 @@ impl Mcu {
                         None if op.periph || is_bus(a) => value = sys.p.read(&sys, a, op.size as u8),
                         None => value = (0..op.size).fold(0, |v, i| v | (self.mem.read8_raw(a + i) as u32) << (8 * i)),
                     }
-                    sys.p.f4_dma_fifo_done(&sys, name, op, value);
+                    sys.p.dma_fifo_done(&sys, name, op, value);
                     continue;
                 }
             };
@@ -294,14 +328,13 @@ impl Mcu {
                     self.mem.write8_raw(b.dst.wrapping_add(i), (v >> (8 * i)) as u8);
                 }
             }
-            sys.p.f4_dma_done(&sys, name, b.stream);
+            sys.p.dma_done(&sys, name, b.stream);
         }
         true
     }
 
     fn apply_flash_erases(&mut self) {
-        let reqs: Vec<(u32, u32, u64, u64)> = self.sys.p.f4.flash_erase_req.borrow_mut().drain(..).collect();
-        for (a, l, start, end) in reqs {
+        for (a, l, start, end) in self.sys.p.take_flash_erases() {
             if a.wrapping_sub(self.mem.flash_base) >= self.chip.flash_size {
                 // Option bytes, outside the main flash.
                 self.mem.fill_sysmem(a, l, 0xFF);
@@ -346,17 +379,16 @@ impl Mcu {
     /// and the core goes on.
     fn enter_low_power(&mut self, now: u64) -> bool {
         let sys = self.sys.clone();
-        if self.low_power.is_some() || self.halted || self.chip.family != Family::Stm32F4 || !sys.p.in_deep_sleep() {
+        if self.low_power.is_some() || self.halted || !sys.p.policies.models_stop_mode || !sys.p.in_deep_sleep() {
             return true;
         }
-        let hub = &sys.p.f4;
-        let standby = hub.sig.pwr_cr.get() & 2 != 0;
+        let standby = sys.p.pwr_cr() & 2 != 0;
         // A pending EXTI line, or the wake-up flag, blocks the entry.
-        if hub.exti.borrow().pr != 0 || (standby && sys.p.f4_pwr_csr(&sys) & 1 != 0) {
+        if sys.p.ext_line_pending() || (standby && sys.p.f4_pwr_csr(&sys) & 1 != 0) {
             return false;
         }
-        if if standby { hub.sig.rst_on_standby.get() } else { hub.sig.rst_on_stop.get() } {
-            hub.reset_request.set(Some("LPWR"));
+        if sys.p.resets_on_low_power(standby) {
+            sys.p.soc.reset_request.set(Some("LPWR"));
         }
         self.low_power = Some((if standby { LowPower::Standby } else { LowPower::Stop }, now));
         true
@@ -366,20 +398,17 @@ impl Mcu {
     /// domain are lost; the reset request that follows shows SBF (and WUF).
     fn leave_standby(&mut self) -> bool {
         let sys = self.sys.clone();
-        let sig = &sys.p.f4.sig;
-        let woken = sig.wkup_edge.get() || sig.rtc_edge.get();
-        let reset = sys.p.f4.reset_request.get().is_some();
+        let woken = sys.p.wakeup_pending();
+        let reset = sys.p.soc.reset_request.get().is_some();
         if !woken && !reset {
             return false;
         }
-        sig.wkup_edge.set(false);
-        sig.rtc_edge.set(false);
-        sig.standby_flags.set(2 | u32::from(woken));
+        sys.p.end_standby(woken);
         for i in 0..self.chip.ram_size {
             self.mem.write8_raw(self.chip.ram_base + i, LOST_RAM);
         }
         if !reset {
-            sys.p.f4.reset_request.set(Some("STANDBY"));
+            sys.p.soc.reset_request.set(Some("STANDBY"));
         }
         true
     }
@@ -391,27 +420,22 @@ impl Mcu {
         let now = sys.instruction_count();
         self.low_power = None;
         sys.p.f4_leave_stop(&sys, now - since);
-        let cr = sys.p.f4.sig.pwr_cr.get();
+        let cr = sys.p.pwr_cr();
         let tenth_us = match (cr & 1 != 0, cr & (1 << 9) != 0) {
             (false, false) => 129,
             (false, true) => 1049,
             (true, false) => 208,
             (true, true) => 1129,
         };
-        let hclk = sys.p.f4.clocks.borrow().current().hclk as u64;
+        let hclk = sys.p.soc.clocks.borrow().current().core_hz as u64;
         let wait = tenth_us * hclk / 10_000_000;
         sys.advance_instruction_count(wait);
         self.stats.slept += wait;
     }
 
-    /// Run until cycle `until`, a stop condition, or `host` returns false.
-    /// `host(mcu_now)` is called at every slice boundary and returns the
-    /// next cycle it wants to be called at (None: no wish) or Err to stop.
-    pub fn run_until(
-        &mut self,
-        until: u64,
-        host: &mut dyn FnMut(&System, u64) -> Result<Option<u64>, ()>,
-    ) -> Stop {
+    /// Run until cycle `until`, a stop condition, or `host` returns Err
+    /// (see [`HostFn`]).
+    pub fn run_until(&mut self, until: u64, host: &mut HostFn<'_>) -> Stop {
         let sys = self.sys.clone();
         loop {
             let now = sys.instruction_count();
@@ -422,7 +446,7 @@ impl Mcu {
                 sys.p.service_due(&sys, now);
             }
             self.apply_flash_erases();
-            let dma_more = !low_power && sys.p.f4.dma_busy() && self.apply_dma();
+            let dma_more = !low_power && sys.p.dma_pending() && self.apply_dma();
             let host_next = match host(&sys, now) {
                 Ok(t) => t,
                 Err(()) => return Stop::Host,
@@ -452,12 +476,12 @@ impl Mcu {
             self.stats.slices += 1;
             // An EXTI line in event mode sets the event register; that ends
             // a sleep entered with WFE.
-            let event = sys.p.f4.sig.cpu_event.take();
+            let event = sys.p.soc.cpu_event.take();
             if event {
                 self.cpu.event = true;
             }
             if self.cpu.sleeping {
-                let by_event = event && sys.p.f4.sig.wfe.get();
+                let by_event = event && sys.p.soc.wfe.get();
                 let wake = !self.halted
                     && !matches!(self.low_power, Some((LowPower::Standby, _)))
                     && if self.cpu.v6m {
@@ -496,7 +520,8 @@ impl Mcu {
             sys.batch_progress_store(0);
             sys.advance_instruction_count(n as u64);
             self.stats.executed += n as u64;
-            if let Some(pc) = sys.p.f4.rtl.rom_entry.take() {
+            #[cfg(feature = "rtl8762c")]
+            if let Some(pc) = sys.p.soc.rom_entry.take() {
                 if let Some(s) = self.rom_call(pc) {
                     return s;
                 }
@@ -505,7 +530,7 @@ impl Mcu {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "stm32f4"))]
 mod tests {
     use super::*;
     use crate::chip::STM32F412RE;
@@ -563,6 +588,7 @@ mod tests {
 
     /// Reset flags add up until firmware clears them. A power-on reset leaves only
     /// its own, on every family.
+    #[cfg(all(feature = "stm32f0", feature = "gd32f30x"))]
     #[test]
     fn a_power_on_leaves_only_its_own_reset_flags() {
         use crate::chip::{GD32F303RC, STM32F030C8};
@@ -647,15 +673,48 @@ mod tests {
         m.start_at_vector_table(0x0800_0000);
         m.cpu.regs.r[4] = 0;
         w(&m, 0xE000_E100, 1 << 6);
-        m.sys.p.f4.irq_level(&m.sys, 6, 1, true);
+        m.sys.p.soc.irq_level(&m.sys, 6, 1, true);
         run_for(&mut m, 500);
         let n = m.cpu.regs.r[4];
         assert!(n > 3, "entered {n} times");
-        m.sys.p.f4.irq_level(&m.sys, 6, 1, false);
+        m.sys.p.soc.irq_level(&m.sys, 6, 1, false);
         run_for(&mut m, 100);
         let n = m.cpu.regs.r[4];
         run_for(&mut m, 500);
         assert_eq!(m.cpu.regs.r[4], n);
+    }
+
+    #[cfg(feature = "stm32f0")]
+    #[test]
+    fn the_observer_sees_each_exception_entry_and_its_cycle() {
+        use crate::chip::STM32F030C8;
+        for chip in [&STM32F412RE, &STM32F030C8] {
+            let mut m = Mcu::new(chip);
+            let mut img = vec![0u8; 0x200];
+            let mut put = |at: usize, hw: &[u16]| {
+                for (i, h) in hw.iter().enumerate() {
+                    img[at + 2 * i..at + 2 * i + 2].copy_from_slice(&h.to_le_bytes());
+                }
+            };
+            put(0, &[0x1000, 0x2000, 0x0101, 0x0800]);
+            put(0x40 + 4 * 6, &[0x0141, 0x0800]); // IRQ 6 -> 0x140
+            put(0x100, &[0xE7FE]); // b .
+            put(0x140, &[0x4770]); // bx lr
+            m.load(&img, 0x0800_0000);
+            m.start_at_vector_table(0x0800_0000);
+            let seen = Rc::new(std::cell::RefCell::new(Vec::new()));
+            let log = seen.clone();
+            m.cpu.exception_observer = Some(Box::new(move |number, cycle| log.borrow_mut().push((number, cycle))));
+            w(&m, 0xE000_E100, 1 << 6);
+            run_for(&mut m, 100);
+            assert!(seen.borrow().is_empty(), "{}", chip.name);
+            w(&m, 0xE000_E200, 1 << 6);
+            run_for(&mut m, 100);
+            let seen = seen.borrow();
+            assert_eq!(seen.len(), 1, "{}", chip.name);
+            assert_eq!(seen[0].0, 16 + 6, "{}: the exception number", chip.name);
+            assert!((100..=200).contains(&seen[0].1), "{}: at cycle {}", chip.name, seen[0].1);
+        }
     }
 
     #[test]
@@ -717,7 +776,7 @@ mod tests {
         w(&m, s1 + 0x0C, 0x2000_0100);
         w(&m, s1, (5 << 25) | (1 << 10) | (1 << 8) | (1 << 4) | (1 << 3) | 1);
         for b in [0x11u8, 0x22, 0x33, 0x44, 0x55, 0x66] {
-            m.sys.p.f4.uart_rx.borrow_mut()[6].push_back(b);
+            m.sys.p.st.uart_rx.borrow_mut()[6].push_back(b);
         }
         m.sys.p.rx_byte(&m.sys, u, 0);
         // Six frames of 10 bits at 115200 Bd: about 8.4k cycles at 16 MHz.
@@ -742,10 +801,10 @@ mod tests {
             let mut m = spinning();
             w(&m, 0x4002_3844, 1 << 4);
             let u = 0x4001_1000;
-            m.sys.p.f4.uart_rx_fifo.set(if fifo { 1 << 1 } else { 0 });
+            m.sys.p.st.uart_rx_fifo.set(if fifo { 1 << 1 } else { 0 });
             w(&m, u + 0x08, 0x1E6);
             w(&m, u + 0x0C, (1 << 13) | (1 << 2));
-            m.sys.p.f4.uart_rx.borrow_mut()[1].extend([0x31u8, 0x32, 0x33]);
+            m.sys.p.st.uart_rx.borrow_mut()[1].extend([0x31u8, 0x32, 0x33]);
             m.sys.p.rx_byte(&m.sys, u, 0);
             // Three frames at 115200 Bd take 4.2k cycles at 16 MHz; at
             // 32.9 kBd one takes 4.9k.

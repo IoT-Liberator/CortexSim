@@ -3,7 +3,7 @@
 //! board or test carries it out with the RSTSCK flag of the cause.
 
 use super::{cycle_at, now_ps, rcu::IRC40K_HZ, PS};
-use crate::f4::{Domain, F4Hub};
+use crate::st::Domain;
 use crate::peripherals::Peripheral;
 use crate::system::System;
 
@@ -37,7 +37,7 @@ impl Fwdgt {
         let now = now_ps(sys);
         for b in &mut self.busy {
             match b {
-                Some(None) if sys.p.f4.gd.irc40k.get() => {
+                Some(None) if sys.p.gd.irc40k.get() => {
                     *b = Some(Some(now + UPDATE_TICKS * PS / IRC40K_HZ as u128));
                 }
                 Some(Some(t)) if now >= *t => *b = None,
@@ -70,8 +70,8 @@ impl Peripheral for Fwdgt {
                     0xAAAA if self.expires.is_some() => self.reload(sys),
                     0xCCCC => {
                         // Starting the watchdog switches IRC40K on.
-                        sys.p.f4.gd.fwdgt_on.set(true);
-                        sys.p.f4.gd.irc40k.set(true);
+                        sys.p.gd.fwdgt_on.set(true);
+                        sys.p.gd.irc40k.set(true);
                         self.reload(sys);
                     }
                     _ => {}
@@ -98,13 +98,13 @@ impl Peripheral for Fwdgt {
     fn service(&mut self, sys: &System, _now: u64) {
         if self.expires.is_some_and(|t| now_ps(sys) >= t) {
             self.expires = None;
-            sys.p.f4.reset_request.set(Some("FWDGT"));
+            sys.p.soc.reset_request.set(Some("FWDGT"));
         }
     }
 
     fn reset_model(&mut self, sys: &System) {
         *self = Fwdgt::new(self.base);
-        sys.p.f4.gd.fwdgt_on.set(false);
+        sys.p.gd.fwdgt_on.set(false);
     }
 }
 
@@ -134,14 +134,14 @@ impl Wwdgt {
 
     /// Cycle the counter has gone down by `n`.
     fn after(&self, sys: &System, n: u32) -> u64 {
-        sys.p.f4.clocks.borrow().cycles_for_ticks(Domain::Pclk1, self.at, n as u64 * self.period())
+        sys.p.soc.clocks.borrow().cycles_for_ticks(Domain::Pclk1, self.at, n as u64 * self.period())
     }
 
     fn value(&self, sys: &System) -> u32 {
         if !self.on {
             return self.cnt;
         }
-        let t = sys.p.f4.clocks.borrow().ticks_between(Domain::Pclk1, self.at, F4Hub::now(sys));
+        let t = sys.p.soc.clocks.borrow().ticks_between(Domain::Pclk1, self.at, crate::soc::Soc::now(sys));
         self.cnt.saturating_sub((t / self.period()) as u32)
     }
 
@@ -153,9 +153,9 @@ impl Wwdgt {
         }
         if self.on && v < 0x40 {
             self.on = false;
-            sys.p.f4.reset_request.set(Some("WWDGT"));
+            sys.p.soc.reset_request.set(Some("WWDGT"));
         }
-        sys.p.f4.irq_level(sys, self.irq, self.base, self.ewif && self.cfg & (1 << 9) != 0);
+        sys.p.soc.irq_level(sys, self.irq, self.base, self.ewif && self.cfg & (1 << 9) != 0);
     }
 }
 
@@ -182,16 +182,16 @@ impl Peripheral for Wwdgt {
                 self.on |= v & WDGTEN != 0;
                 self.cnt = v & 0x7F;
                 self.warned = false;
-                self.at = F4Hub::now(sys);
+                self.at = crate::soc::Soc::now(sys);
                 if self.on && (early || self.cnt < 0x40) {
                     // Refreshed above the window, or below 0x40.
                     self.on = false;
-                    sys.p.f4.reset_request.set(Some("WWDGT"));
+                    sys.p.soc.reset_request.set(Some("WWDGT"));
                 }
             }
             0x04 => {
                 self.cnt = self.value(sys);
-                self.at = F4Hub::now(sys);
+                self.at = crate::soc::Soc::now(sys);
                 // EWIE can only be cleared by a reset.
                 self.cfg = v & 0x3FF | self.cfg & (1 << 9);
             }

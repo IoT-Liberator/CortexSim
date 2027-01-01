@@ -2,6 +2,8 @@
 //! peer, an I2C target, an SPI target and two analog inputs. Expected
 //! values follow from RM0360 and the ARMv6-M manual, not from the models.
 
+#![cfg(feature = "stm32f0")]
+
 #[allow(dead_code)]
 #[path = "../../../probes/stm32f030/src/slots.rs"]
 mod slots;
@@ -9,9 +11,8 @@ mod slots;
 use cortexsim_core::chip::STM32F030C8;
 use cortexsim_core::cpu::Memory;
 use cortexsim_core::f0::rcc::CSR_IWDGRSTF;
-use cortexsim_core::f4::{I2cDevice, SpiDevice, Wave};
+use cortexsim_core::soc::{I2cDevice, SpiDevice, Wave};
 use cortexsim_core::mcu::{Mcu, Stop};
-use cortexsim_core::system::System;
 use std::cell::RefCell;
 use std::path::PathBuf;
 use std::process::Command;
@@ -57,22 +58,22 @@ fn load(m: &mut Mcu, elf: &[u8]) {
 /// Reads count up from the register address written first.
 struct Regs(u8);
 impl I2cDevice for Regs {
-    fn start(&mut self, _: &System, _read: bool) -> bool {
+    fn start(&mut self, _: &dyn cortexsim_core::soc::Context, _read: bool) -> bool {
         true
     }
-    fn write(&mut self, _: &System, b: u8) -> bool {
+    fn write(&mut self, _: &dyn cortexsim_core::soc::Context, b: u8) -> bool {
         self.0 = b;
         true
     }
-    fn read(&mut self, _: &System) -> u8 {
+    fn read(&mut self, _: &dyn cortexsim_core::soc::Context) -> u8 {
         self.0 += 1;
         self.0 - 1
     }
-    fn stop(&mut self, _: &System) {}
+    fn stop(&mut self, _: &dyn cortexsim_core::soc::Context) {}
 }
 struct Complement;
 impl SpiDevice for Complement {
-    fn transfer(&mut self, _: &System, b: u8) -> u8 {
+    fn transfer(&mut self, _: &dyn cortexsim_core::soc::Context, b: u8) -> u8 {
         !b
     }
 }
@@ -94,10 +95,11 @@ fn the_probe_measures_what_the_manual_says() {
     let mut m = Mcu::new(&STM32F030C8);
     load(&mut m, &elf);
     m.start_at_vector_table(0x0800_0000);
-    let hub = &m.sys.clone().p.f4;
-    hub.i2c_devs.borrow_mut()[1].push((0x50, Rc::new(RefCell::new(Regs(0)))));
-    hub.spi_devs.borrow_mut()[1] = Some(Rc::new(RefCell::new(Complement)));
-    hub.f0.adc_in.borrow_mut()[..2].copy_from_slice(&[0x123, 0x456]);
+    let sys = m.sys.clone();
+    let (soc, hub) = (&sys.p.soc, &sys.p.st);
+    soc.i2c_devs.borrow_mut()[1].push((0x50, Rc::new(RefCell::new(Regs(0)))));
+    soc.spi_devs.borrow_mut()[1] = Some(Rc::new(RefCell::new(Complement)));
+    m.sys.p.f0.adc_in.borrow_mut()[..2].copy_from_slice(&[0x123, 0x456]);
 
     let mut sent = 0;
     let mut waves = [Wave::Level(false); 3];
@@ -114,7 +116,7 @@ fn the_probe_measures_what_the_manual_says() {
                 let w = hub.tim_wave.borrow();
                 waves = [w[3][0], w[1][0], w[1][4]];
                 drop(w);
-                assert_eq!(hub.clocks.borrow().current().hclk, 48_000_000);
+                assert_eq!(soc.clocks.borrow().current().core_hz, 48_000_000);
                 m.system_reset(CSR_IWDGRSTF, Some(0x0800_0000));
             }
             s => panic!("{s:?} in step {}", get(&m, slots::STEP)),

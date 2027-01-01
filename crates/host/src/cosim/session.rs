@@ -339,7 +339,7 @@ fn open(boards: &[BoardEntry], a: &mut Args) -> Result<Unit, Fail> {
         let Json::Int(n) = n else { return bad("\"rx_fifo\" lists numbers of USARTs") };
         mask |= 1 << u.uart(n as u64)?.0;
     }
-    u.board.mcu_mut().sys.p.f4.uart_rx_fifo.set(mask);
+    u.board.mcu_mut().sys.p.st.uart_rx_fifo.set(mask);
     Ok(u)
 }
 
@@ -418,7 +418,7 @@ impl Unit {
     fn put(&mut self, uart: usize, data: &[u8]) -> Result<(), Fail> {
         let (n, base) = self.uart(uart as u64)?;
         let sys = self.mcu().sys.clone();
-        sys.p.f4.uart_rx.borrow_mut()[n].extend(data.iter().copied());
+        sys.p.st.uart_rx.borrow_mut()[n].extend(data.iter().copied());
         // Wakes the receiver; it takes its bytes from the queue above.
         sys.p.rx_byte(&sys, base, 0);
         Ok(())
@@ -464,7 +464,7 @@ impl Unit {
             // The core may stand a little past `now`; what it sent there
             // belongs to the next run.
             let new: Vec<(u64, u8)> =
-                all.iter().map(|&(c, b)| (sys.p.f4.clocks.borrow().ns(c), b)).take_while(|&(t, _)| t <= self.now_ns).collect();
+                all.iter().map(|&(c, b)| (sys.p.soc.clocks.borrow().ns(c), b)).take_while(|&(t, _)| t <= self.now_ns).collect();
             if !new.is_empty() {
                 self.told_sent[n] += new.len();
                 let at = Json::Arr(new.iter().map(|&(t, _)| t.into()).collect());
@@ -628,7 +628,7 @@ impl Unit {
             "status" => {
                 a.end()?;
                 let m = self.mcu();
-                let q = m.sys.p.f4.uart_rx.borrow();
+                let q = m.sys.p.st.uart_rx.borrow();
                 let waiting = self.board.uarts().iter().filter(|u| !q[u.0].is_empty()).map(|u| (u.0.to_string(), Json::Int(q[u.0].len() as i64)));
                 Ok(vec![
                     ("now_ns", self.now_ns.into()),

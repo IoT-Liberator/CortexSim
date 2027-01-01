@@ -216,7 +216,7 @@ impl Peripheral for Rcc {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "stm32f1"))]
 mod tests {
     use crate::Mcu;
     const RCC: u32 = 0x4002_1000;

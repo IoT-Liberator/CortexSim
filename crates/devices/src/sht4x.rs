@@ -13,8 +13,8 @@
 //! consumer says otherwise), `corrupt_crc`, `silent` (absent).
 
 use super::sht3x::crc8;
-use cortexsim_core::f4::{F4Hub, I2cDevice};
-use cortexsim_core::system::System;
+use cortexsim_core::f4::I2cDevice;
+use cortexsim_core::soc::Context;
 
 pub struct Sht4x {
     pub temp_deci_c: i32,
@@ -30,10 +30,6 @@ pub struct Sht4x {
     pub frames_read: u64,
     pub nacked_reads: u64,
     pub unknown_commands: u64,
-}
-
-fn now_ps(sys: &System) -> u64 {
-    sys.p.f4.ps(F4Hub::now(sys))
 }
 
 /// Words as Sensirion sensors send them: big-endian, each with its CRC.
@@ -107,8 +103,8 @@ impl Default for Sht4x {
 }
 
 impl I2cDevice for Sht4x {
-    fn start(&mut self, sys: &System, read: bool) -> bool {
-        let now = now_ps(sys);
+    fn start(&mut self, ctx: &dyn Context, read: bool) -> bool {
+        let now = ctx.now_ps();
         self.command(now);
         if self.silent {
             return false;
@@ -120,17 +116,17 @@ impl I2cDevice for Sht4x {
         self.frames_read += u64::from(read);
         true
     }
-    fn write(&mut self, _sys: &System, byte: u8) -> bool {
+    fn write(&mut self, _ctx: &dyn Context, byte: u8) -> bool {
         self.cmd.push(byte);
         !self.silent
     }
-    fn read(&mut self, _sys: &System) -> u8 {
+    fn read(&mut self, _ctx: &dyn Context) -> u8 {
         let b = self.out.get(self.pos).copied().unwrap_or(0xFF);
         self.pos += 1;
         b
     }
-    fn stop(&mut self, sys: &System) {
-        self.command(now_ps(sys));
+    fn stop(&mut self, ctx: &dyn Context) {
+        self.command(ctx.now_ps());
         if self.pos > 0 {
             // A result is read once.
             self.out.clear();

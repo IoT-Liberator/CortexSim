@@ -9,7 +9,6 @@
 //! registers are unmodelled.
 
 use super::{dma_line, req};
-use crate::f4::F4Hub;
 use crate::peripherals::Peripheral;
 use crate::system::System;
 
@@ -87,8 +86,8 @@ impl Adc {
 
     /// Cycle `halves` half periods of CK_ADC after `from`.
     fn after(&self, sys: &System, from: u64, halves: u64) -> u64 {
-        let hclk = sys.p.f4.clocks.borrow().current().hclk as u64;
-        let den = 2 * sys.p.f4.gd.adc_hz.get().max(1) as u64;
+        let hclk = sys.p.soc.clocks.borrow().current().core_hz as u64;
+        let den = 2 * sys.p.gd.adc_hz.get().max(1) as u64;
         from + (halves * hclk).div_ceil(den)
     }
 
@@ -113,7 +112,7 @@ impl Adc {
 
     fn finish(&mut self, sys: &System, i: u32) {
         let ch = self.channel(i);
-        let code = sys.p.f4.gd.analog.borrow().get(ch as usize).copied().unwrap_or(0) as u32 & 0xFFF;
+        let code = sys.p.gd.analog.borrow().get(ch as usize).copied().unwrap_or(0) as u32 & 0xFFF;
         let res = self.resolution();
         let v = code >> (12 - res);
         // MSB alignment: 12-bit data in bits 15:4 (6-bit data in 7:2).
@@ -157,7 +156,7 @@ impl Adc {
     fn update(&self, sys: &System) {
         let s = self.stat;
         let irq = (s & EOC != 0 && self.ctl0 & (1 << 5) != 0) || (s & WDE != 0 && self.ctl0 & (1 << 6) != 0);
-        sys.p.f4.irq_level(sys, self.irq, self.base, irq);
+        sys.p.soc.irq_level(sys, self.irq, self.base, irq);
         if self.index == 0 {
             dma_line(sys, req::ADC0, self.dma_pending && self.ctl1 & DMA != 0);
         }
@@ -198,7 +197,7 @@ impl Adc {
         }
         let _ = RSTCLB;
         if v & SWRCST != 0 {
-            let hz = sys.p.f4.gd.adc_hz.get();
+            let hz = sys.p.gd.adc_hz.get();
             if v & ETSRC != ETSRC || v & ETERC == 0 {
                 return; // SWRCST is only a trigger when selected
             }
@@ -215,7 +214,7 @@ impl Adc {
 
 impl Peripheral for Adc {
     fn read(&mut self, sys: &System, offset: u32) -> u32 {
-        self.advance(sys, F4Hub::now(sys));
+        self.advance(sys, crate::soc::Soc::now(sys));
         let v = match offset {
             0x00 => self.stat,
             0x04 => self.ctl0,
@@ -244,7 +243,7 @@ impl Peripheral for Adc {
     }
 
     fn write(&mut self, sys: &System, offset: u32, v: u32) {
-        let now = F4Hub::now(sys);
+        let now = crate::soc::Soc::now(sys);
         self.advance(sys, now);
         match offset {
             0x00 => self.stat &= v | !(WDE | EOC | STRC),

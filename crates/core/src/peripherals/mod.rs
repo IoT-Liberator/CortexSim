@@ -32,6 +32,7 @@ pub mod itm;
 pub mod swd;
 pub mod fpu_regs;
 pub mod chip_bus;
+mod mmio;
 pub mod scs_v6m;
 
 use std::cell::{Cell, RefCell};
@@ -225,16 +226,17 @@ pub trait Peripheral {
     }
     /// DMA controllers of described chips: the next item to move among the
     /// asserted requests, and the completion of one of `stream`.
-    fn dma_next(&mut self, _requests: u32) -> Option<crate::f4::dma::Beat> { None }
+    fn dma_next(&mut self, _requests: u32) -> Option<crate::soc::dma::Beat> { None }
     fn dma_done(&mut self, _sys: &System, _stream: usize) {}
     /// As `dma_next`, for controllers with a FIFO: the next bus access.
-    fn dma_step(&mut self, _sys: &System, requests: u32) -> Option<crate::f4::dma::Step> {
-        self.dma_next(requests).map(crate::f4::dma::Step::Beat)
+    fn dma_step(&mut self, _sys: &System, requests: u32) -> Option<crate::soc::dma::Step> {
+        self.dma_next(requests).map(crate::soc::dma::Step::Beat)
     }
     /// A FIFO access finished; `value` is what a read returned.
-    fn dma_fifo_done(&mut self, _sys: &System, _op: crate::f4::dma::FifoOp, _value: u32) {}
-    /// A signal this model listens to (`f4::signals`) changed at `cycle`.
-    fn hw_event(&mut self, _sys: &System, _cycle: u64, _ev: crate::f4::signals::HwEvent) {}
+    fn dma_fifo_done(&mut self, _sys: &System, _op: crate::soc::dma::FifoOp, _value: u32) {}
+    /// A signal this model listens to (`st::signals`) changed at `cycle`.
+    #[cfg(feature = "st")]
+    fn hw_event(&mut self, _sys: &System, _cycle: u64, _ev: crate::st::signals::HwEvent) {}
     /// The clocks stood still for `cycles` (stop mode): move every stored
     /// point in time. Models on the LSI/LSE domain keep running and ignore
     /// it.
@@ -281,13 +283,32 @@ pub struct Peripherals {
     /// Handled here (like STIR) so both maps route it without touching
     /// any bus window.
     actrl: core::cell::Cell<u32>,
-    /// Shared state of the chip-described STM32F4-family models (pins,
-    /// clock tree, host-facing queues). Unused by the F1 maps.
+    /// State only the STM32F4 models use.
+    #[cfg(feature = "stm32f4")]
     pub f4: crate::f4::F4Hub,
+    /// What the ST-lineage families share (pins, EXTI, host-facing queues).
+    /// Unused by the F1 maps.
+    #[cfg(feature = "st")]
+    pub st: crate::st::StHub,
+    /// What any chip has, outside the bus borrow.
+    pub soc: crate::soc::Soc,
+    /// State of the STM32F0 models.
+    #[cfg(feature = "stm32f0")]
+    pub f0: crate::f0::F0Hub,
+    /// State only the GD32F30x models use.
+    #[cfg(feature = "gd32f30x")]
+    pub gd: crate::gd32f30x::Shared,
+    /// State only the RTL8762C models use.
+    #[cfg(feature = "rtl8762c")]
+    pub rtl: crate::rtl8762c::Shared,
+    /// Where the chip's family differs from others.
+    pub policies: crate::family::Policies,
     /// The chip this bus was built from (None: the legacy F1 maps).
     pub chip: Option<&'static crate::chip::ChipDesc>,
     /// FPEXC.EN as the ported FP decoder sees it (always set on ARMv7-M).
     pub fpexc: core::cell::Cell<bool>,
+    /// Where models from outside are mapped.
+    pub(crate) mapped: RefCell<Vec<u32>>,
 }
 
 fn extract_svd_max_offset(p: &PeripheralInfo) -> u32 {
@@ -387,21 +408,8 @@ impl Peripherals {
         device.peripherals.sort_by_key(|p| p.base_address);
 
         let rcc_enrs = RefCell::new((0x0000_0014, 0x0000_0000, 0x0000_0000));
-        let mut peripherals = Peripherals {
-            bus: RefCell::new(Bus::new()),
-            nvic: RefCell::new(nvic::Nvic::default()),
-            gpio: RefCell::new(gpio),
-            rcc_enrs,
-            backup: RefCell::default(),
-            flash: RefCell::default(),
-            flash_ready: core::cell::Cell::new(0),
-            dbp: core::cell::Cell::new(false),
-            board_hz: core::cell::Cell::new(None),
-            actrl: core::cell::Cell::new(0),
-            f4: crate::f4::F4Hub::new(None),
-            chip: None,
-            fpexc: core::cell::Cell::new(true),
-        };
+        let mut peripherals = Peripherals::blank(gpio, crate::soc::Soc::new(crate::soc::Rates::all(16_000_000)));
+        peripherals.rcc_enrs = rcc_enrs;
 
         let svd_map: HashMap<&str, &PeripheralInfo> = device.peripherals.iter()
             .filter_map(|p| match p {
@@ -469,6 +477,38 @@ impl Peripherals {
         peripherals
     }
 
+    /// A bus with nothing on it and no chip: the F1 maps add their models,
+    /// `from_chip` its chip.
+    fn blank(gpio: GpioPorts, soc: crate::soc::Soc) -> Self {
+        Peripherals {
+            bus: RefCell::new(Bus::new()),
+            nvic: RefCell::new(nvic::Nvic::default()),
+            gpio: RefCell::new(gpio),
+            rcc_enrs: RefCell::new((0, 0, 0)),
+            backup: RefCell::default(),
+            flash: RefCell::default(),
+            flash_ready: core::cell::Cell::new(0),
+            dbp: core::cell::Cell::new(false),
+            board_hz: core::cell::Cell::new(None),
+            actrl: core::cell::Cell::new(0),
+            #[cfg(feature = "stm32f4")]
+            f4: Default::default(),
+            #[cfg(feature = "st")]
+            st: crate::st::StHub::new(None, Default::default()),
+            soc,
+            #[cfg(feature = "stm32f0")]
+            f0: Default::default(),
+            #[cfg(feature = "gd32f30x")]
+            gd: Default::default(),
+            #[cfg(feature = "rtl8762c")]
+            rtl: Default::default(),
+            policies: crate::family::Policies::PLAIN,
+            chip: None,
+            fpexc: core::cell::Cell::new(true),
+            mapped: RefCell::default(),
+        }
+    }
+
     /// Construct a peripheral implementation from its SVD peripheral name.
     /// Returns None for peripherals this emulator doesn't model (ETH, ...)
     /// — those are silently skipped.
@@ -506,21 +546,8 @@ impl Peripherals {
 
     pub fn new_wasm(gpio: GpioPorts, ext_devices: &ExtDevices) -> Self {
         let rcc_enrs = RefCell::new((0x0000_0014, 0x0000_0000, 0x0000_0000));
-        let mut peripherals = Peripherals {
-            bus: RefCell::new(Bus::new()),
-            nvic: RefCell::new(nvic::Nvic::default()),
-            gpio: RefCell::new(gpio),
-            rcc_enrs,
-            backup: RefCell::default(),
-            flash: RefCell::default(),
-            flash_ready: core::cell::Cell::new(0),
-            dbp: core::cell::Cell::new(false),
-            board_hz: core::cell::Cell::new(None),
-            actrl: core::cell::Cell::new(0),
-            f4: crate::f4::F4Hub::new(None),
-            chip: None,
-            fpexc: core::cell::Cell::new(true),
-        };
+        let mut peripherals = Peripherals::blank(gpio, crate::soc::Soc::new(crate::soc::Rates::all(16_000_000)));
+        peripherals.rcc_enrs = rcc_enrs;
 
         let mut regs: Vec<(u32, &str)> = vec![
             (0x4000_0000, "TIM2"),  (0x4000_0400, "TIM3"),  (0x4000_0800, "TIM4"),
@@ -867,7 +894,7 @@ impl Peripherals {
         if self.is_v6m() {
             return self.v6m_slot(sys, addr, size, None);
         }
-        if self.f4.rtl.on && crate::rtl8762c::core_refuses(sys, addr, None) {
+        if self.policies.core_refusal.is_some_and(|refuses| refuses(sys, addr, None)) {
             return 0;
         }
         if let Some((addr, bit_number)) = Self::bitbanding(addr) {
@@ -958,9 +985,7 @@ impl Peripherals {
                     }
                 }
             }
-            if self.f4.f0.on || self.f4.rtl.on {
-                // STM32F0: the model's bridge knows what a narrow write does;
-                // RTL8762C: the models refuse narrow writes, without a read first.
+            if self.policies.narrow_stores_reach_model {
                 self.v6m_slot(sys, addr, size, Some(value));
                 return;
             }
@@ -985,10 +1010,10 @@ impl Peripherals {
                     return;
                 }
                 // A store to another lane than the first was merged into a
-                // whole word above; the F4 models get it as one (with the
-                // narrow size they would drop the upper lanes). The other
-                // families check the access width themselves.
-                let size = if byte_offset != 0 && self.chip.is_some_and(|c| c.family == crate::chip::Family::Stm32F4) { 4 } else { size };
+                // whole word above. Where the models expect that word, they
+                // get it as one (with the narrow size they would drop the
+                // upper lanes); elsewhere they check the width themselves.
+                let size = if byte_offset != 0 && self.policies.merged_store_is_word { 4 } else { size };
                 p.peripheral.borrow_mut().write_sized(sys, addr - p.start, size, value);
             } else {
                 sys.strict_record(addr, true, crate::system::StrictKind::Unmapped);
@@ -999,7 +1024,7 @@ impl Peripherals {
             self.v6m_slot(sys, addr, size, Some(value));
             return;
         }
-        if self.f4.rtl.on && crate::rtl8762c::core_refuses(sys, addr, Some(value)) {
+        if self.policies.core_refusal.is_some_and(|refuses| refuses(sys, addr, Some(value))) {
             return;
         }
         if let Some((addr, bit_number)) = Self::bitbanding(addr) {
@@ -1576,7 +1601,7 @@ use sdio::Sdio;
 use dwt::Dwt;
 use itm::Itm;
 
-#[cfg(test)]
+#[cfg(all(test, feature = "stm32f1"))]
 mod tests {
     use super::Peripherals;
     use crate::test_util::with_sys;

@@ -10,25 +10,29 @@ pub(crate) mod thumb;
 mod v6m;
 pub(crate) mod fpu;
 pub(crate) mod dsp;
+mod still;
 // NOTE: the vendored F407 `tests` module is deleted (it needed F407 SVD,
 // firmware images and harness shims that don't exist in this tree). Its
 // portable core — the SVC roundtrip + ISA snippet probes — lives in
 // `isa_tests.rs` on a firmware-free harness instead.
-#[cfg(test)]
+#[cfg(all(test, feature = "stm32f1"))]
 mod smoke;
-#[cfg(test)]
+#[cfg(all(test, feature = "stm32f1"))]
 mod board_tests;
-#[cfg(test)]
+#[cfg(all(test, feature = "stm32f1"))]
 mod core_tests;
-#[cfg(test)]
+#[cfg(all(test, feature = "stm32f1"))]
 mod isa_tests;
-#[cfg(test)]
+#[cfg(all(test, feature = "stm32f1"))]
 mod census;
-#[cfg(test)]
+#[cfg(all(test, feature = "stm32f1"))]
 mod diffuzz;
+#[cfg(all(test, feature = "stm32f1"))]
+mod still_tests;
 
 pub use regs::Regs;
 pub use mem::{FlatMemory, Memory};
+pub use still::StillRounds;
 use crate::system::WasmSystem;
 
 /// EXC_RETURN values we support (thread mode). F1 (return to handler) is
@@ -109,6 +113,16 @@ pub struct Cpu {
     /// Debug: when Some, every exception entry (irq, return pc, sp) and
     /// return (-1000 - irq, pc, sp) is appended (bounded by the caller).
     pub exc_log: Option<Vec<(i32, u32, u32)>>,
+    /// The host's observer of exception entry, off (None) by default.
+    pub exception_observer: Option<ExceptionObserver>,
+    /// Rounds of a loop that change nothing: see [`StillRounds`].
+    pub still: StillRounds,
+    /// Rounds `Skip` left out, or `Check` verified, and their instructions.
+    /// Diagnostic only.
+    pub still_rounds: u64,
+    pub still_instructions: u64,
+    /// Stretches `Check` has verified: it compares RAM for some of them.
+    still_stretches: u64,
 }
 
 /// Effective privilege for MPU checks: handlers always run privileged;
@@ -124,7 +138,19 @@ pub(crate) fn sync_privilege(cpu: &Cpu, sys: &WasmSystem) {
     sys.set_privileged(current_privileged(cpu));
 }
 
+/// Called as an exception is entered, with its number (16 + IRQ number, as
+/// IPSR reads in the handler) and the core cycle.
+pub type ExceptionObserver = Box<dyn FnMut(u32, u64)>;
+
 impl Cpu {
+    /// Tell the observer, if the host set one.
+    #[inline]
+    fn observe_entry(&mut self, sys: &WasmSystem, number: u32) {
+        if let Some(observer) = self.exception_observer.as_mut() {
+            observer(number, sys.effective_instruction_count());
+        }
+    }
+
     pub fn new(sp: u32, pc: u32) -> Self {
         Self {
             regs: Regs::new(sp, pc),
@@ -146,6 +172,11 @@ impl Cpu {
             event: false,
             wfe_sleep: false,
             exc_log: None,
+            exception_observer: None,
+            still: StillRounds::from_env(),
+            still_rounds: 0,
+            still_instructions: 0,
+            still_stretches: 0,
         }
     }
     pub fn reset(&mut self, sys: &WasmSystem, sp: u32, pc: u32) {
@@ -251,10 +282,12 @@ impl Cpu {
     /// handler from the vector table (VTOR), enters handler mode on MSP and
     /// sets EXC_RETURN in LR. Nesting works the same way from handler mode.
     pub fn take_exception(&mut self, sys: &WasmSystem, mem: &mut FlatMemory, irq: i32) {
+        mem.touch();
         let vector = (16 + irq) as u32;
         if let Some(l) = self.exc_log.as_mut() {
             l.push((irq, self.regs.r[15], self.regs.r[13]));
         }
+        self.observe_entry(sys, vector);
         let xpsr = self.live_xpsr() | 0x0100_0000;
         self.restore_it(0);
         self.wake(sys);
@@ -374,6 +407,7 @@ impl Cpu {
         exc: u32,
         pc: u32,
     ) -> bool {
+        mem.touch();
         let base = exc | 0x10;
         let extended = exc & 0x10 == 0;
         let ok_base = base == EXC_RETURN_HANDLER || base == EXC_RETURN_MSP || base == EXC_RETURN_PSP;
@@ -467,7 +501,7 @@ impl Cpu {
         sys.p.nvic.borrow_mut().clear_current_interrupt();
         if let Some(e) = entry.as_ref().filter(|e| e.irq >= 0 && sys.p.chip.is_some()) {
             // A level-sensitive line that is still asserted pends again.
-            if sys.p.f4.irq_levels.borrow().iter().any(|&(i, _)| i32::from(i) == e.irq) {
+            if sys.p.soc.irq_levels.borrow().iter().any(|&(i, _)| i32::from(i) == e.irq) {
                 sys.p.nvic.borrow_mut().set_intr_pending(e.irq);
             }
         }
@@ -527,7 +561,17 @@ impl Cpu {
         if self.v6m {
             return self.run_v6m(sys, mem, budget);
         }
+        // Two copies of the loop, so that the rule costs nothing when off.
+        match self.still {
+            StillRounds::Off => self.run_v7m::<false>(sys, mem, budget),
+            StillRounds::Check | StillRounds::Skip => self.run_v7m::<true>(sys, mem, budget),
+        }
+    }
+
+    /// The ARMv7-M loop. `STILL`: look for still rounds.
+    fn run_v7m<const STILL: bool>(&mut self, sys: &WasmSystem, mem: &mut FlatMemory, budget: u32) -> u32 {
         let mut done = 0;
+        let mut rounds = still::Rounds::default();
         while done < budget {
             if self.fault.is_some() {
                 break;
@@ -591,7 +635,7 @@ impl Cpu {
                     (op, (w >> 16) as u16, thumb::len(op))
                 }
                 None => {
-                    if sys.p.f4.rtl.enters_rom(pc) {
+                    if sys.p.enters_host_rom(pc) {
                         break; // the runner serves or reports the call
                     }
                     let op = mem.read16_raw(pc);
@@ -668,6 +712,16 @@ impl Cpu {
                     sys.nvic_drop_hint();
                 }
             }
+            // A jump always ends a dispatch, so a backward one is seen as
+            // a target not above the dispatch's own address. The exception is
+            // a fused `cmp; beq .`, whose target is above the `cmp`: missed on
+            // that dispatch, which costs speed only.
+            if STILL && ((self.regs.r[15] & !1) <= pc || rounds.verifying()) {
+                rounds.visit(self, sys, mem, &mut done, budget);
+            }
+        }
+        if STILL {
+            rounds.finish(self);
         }
         // Final sub-batch progress for however this slice ended (budget,
         // sleep, fault) — process_batch zeroes it as it folds `done` into

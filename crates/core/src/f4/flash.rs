@@ -8,7 +8,6 @@
 //! does not stall on flash accesses while one runs. Changing the read
 //! protection level or SPRMOD is reported.
 
-use super::F4Hub;
 use crate::peripherals::Peripheral;
 use crate::system::System;
 
@@ -122,7 +121,7 @@ impl Flash {
 
     fn update_irq(&self, sys: &System) {
         let l = (self.cr & EOPIE != 0 && self.sr & EOP != 0) || (self.cr & ERRIE != 0 && self.sr & OPERR != 0);
-        sys.p.f4.irq_level(sys, IRQ, BASE, l);
+        sys.p.soc.irq_level(sys, IRQ, BASE, l);
     }
 
     /// An operation refused: its flag, and OPERR when errors interrupt.
@@ -137,9 +136,9 @@ impl Flash {
     }
 
     fn start(&mut self, sys: &System, us: u64) -> (u64, u64) {
-        let now = F4Hub::now(sys);
+        let now = crate::soc::Soc::now(sys);
         let from = now.max(self.busy_until);
-        let cyc = us * sys.p.f4.clocks.borrow().current().hclk as u64 / 1_000_000;
+        let cyc = us * sys.p.soc.clocks.borrow().current().core_hz as u64 / 1_000_000;
         self.busy_until = from + cyc.max(1);
         sys.request_resched();
         (now, self.busy_until)
@@ -165,11 +164,11 @@ impl Flash {
             return;
         };
         let (from, to) = self.start(sys, us);
-        sys.p.f4.flash_erase_req.borrow_mut().push((addr, len, from, to));
+        sys.p.st.flash_erase_req.borrow_mut().push((addr, len, from, to));
     }
 
     fn publish_options(&self, sys: &System) {
-        let sig = &sys.p.f4.sig;
+        let sig = &sys.p.st.sig;
         let o = self.opt_programmed;
         sig.hw_watchdog.set(o & (1 << 5) == 0);
         sig.rst_on_stop.set(o & (1 << 6) == 0);
@@ -193,7 +192,7 @@ impl Peripheral for Flash {
     }
 
     fn read(&mut self, sys: &System, offset: u32) -> u32 {
-        let now = F4Hub::now(sys);
+        let now = crate::soc::Soc::now(sys);
         self.finish(now, sys);
         match offset {
             0x00 => self.acr,
@@ -209,7 +208,7 @@ impl Peripheral for Flash {
     }
 
     fn write(&mut self, sys: &System, offset: u32, v: u32) {
-        let now = F4Hub::now(sys);
+        let now = crate::soc::Soc::now(sys);
         self.finish(now, sys);
         match offset {
             0x00 => {
@@ -318,7 +317,7 @@ impl Peripheral for Flash {
     }
 
     fn flash_store(&mut self, sys: &System, addr: u32, size: u32, v: u32, cells: &[std::cell::Cell<u8>]) {
-        let now = F4Hub::now(sys);
+        let now = crate::soc::Soc::now(sys);
         self.finish(now, sys);
         let error = if self.cr & 1 == 0 {
             // Not an unmodelled access, but always a firmware mistake.
@@ -340,7 +339,7 @@ impl Peripheral for Flash {
         for (k, c) in cells.iter().take(size as usize).enumerate() {
             c.set(c.get() & (v >> (8 * k)) as u8);
         }
-        let n = &sys.p.f4.flash_programmed;
+        let n = &sys.p.st.flash_programmed;
         n.set(n.get() + 1);
         self.start(sys, PROGRAM_US);
     }

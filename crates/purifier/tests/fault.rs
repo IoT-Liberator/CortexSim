@@ -40,8 +40,8 @@ impl Deadline {
     fn stats(&mut self, s: &Sim) -> DeadlineStats {
         let sys = &s.b.mcu.sys;
         self.log.extend(sys.take_watched_writes());
-        let counting = |c: u64| sys.p.f4.trgo_at(4, c);
-        let us = |c: u64| sys.p.f4.clocks.borrow().ns(c) / 1000;
+        let counting = |c: u64| sys.p.st.trgo_at(4, c);
+        let us = |c: u64| sys.p.soc.clocks.borrow().ns(c) / 1000;
         let mut st = DeadlineStats { feeds: 0, last_feed_us: 0, stopped_count_writes: 0, gate_stops: 0 };
         let mut last_feed = None;
         for &(c, a, v) in &self.log {
@@ -61,7 +61,7 @@ impl Deadline {
         st.last_feed_us = last_feed.map_or(0, us);
         // Gate stops: TIM4 expiries (TRGO falls not caused by a CR1 write)
         // while the fan timer was enabled (CEN, CC2E, ARR != 0).
-        let trgo = sys.p.f4.trgo.borrow()[4].clone();
+        let trgo = sys.p.st.trgo.borrow()[4].clone();
         for &(c, level) in &trgo {
             if level || c < self.since {
                 continue;

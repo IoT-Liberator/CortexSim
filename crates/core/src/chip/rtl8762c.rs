@@ -24,7 +24,7 @@ use crate::rtl8762c::{Kind, NO_IRQ};
 /// with is UNKNOWN; see `rtl8762c::image::StartState`.
 pub const MAX_HZ: u32 = 40_000_000;
 
-pub(super) static REGIONS: &[Region] = &[
+pub(crate) static REGIONS: &[Region] = &[
     // VENDOR-PUBLIC: UG 6.1, 6.2.
     Region { name: "ROM", base: 0x0000_0000, size: 0x6_0000, kind: RegionKind::MissingRom },
     // VENDOR-PUBLIC: UG 6.3, 6.4 (cache memory usable as data RAM).
@@ -87,7 +87,7 @@ pub static RTL8762CMF: ChipDesc = ChipDesc {
     // Cortex-M4 r0p1: PUBLIC, read over SWD by a third party.
     cpuid: 0x410F_C241,
     ccr_reset: 0x200,
-    reset_clocks: Clocks { sysclk: MAX_HZ, hclk: MAX_HZ, pclk1: MAX_HZ, pclk2: MAX_HZ, tim1: MAX_HZ, tim2: MAX_HZ },
+    reset_clocks: Rates::all(MAX_HZ),
     // UART0 checks its own gate (`rtl8762c::sysctl`).
     gates: &[],
     exti_vectors: &[],

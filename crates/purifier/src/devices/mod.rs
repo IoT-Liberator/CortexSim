@@ -3,7 +3,7 @@
 //!
 //! - [`Device`] for anything that reacts to pin levels or waveforms or acts
 //!   on its own at scheduled times (fan, switches, sensors on a UART);
-//! - `cortexsim_core::f4::I2cDevice` / `SpiDevice` for bus targets.
+//! - `cortexsim_core::soc::I2cDevice` / `SpiDevice` for bus targets.
 //!
 //! Times are picoseconds of virtual time (`Io::now_ps`).
 //!

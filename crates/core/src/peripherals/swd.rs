@@ -509,7 +509,7 @@ pub fn scb_debug_write(sys: &System, offset: u32, value: u32) -> bool {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "stm32f1"))]
 mod tests {
     use super::*;
     use crate::test_util::with_sys;

@@ -3,18 +3,19 @@
 //! Arm manuals and Realtek's public SDK User Guide, not from the models. No
 //! silicon has confirmed any of them.
 
+#![cfg(feature = "rtl8762c")]
+
 #[allow(dead_code)]
 #[path = "../../../probes/rtl8762c/src/slots.rs"]
 mod slots;
 
 use cortexsim_core::chip::RTL8762CMF;
 use cortexsim_core::cpu::Memory;
-use cortexsim_core::f4::{I2cDevice, SpiDevice};
+use cortexsim_core::soc::{I2cDevice, SpiDevice};
 use cortexsim_core::mcu::{Mcu, Stop};
 use cortexsim_core::rtl8762c::image::StartState;
 use cortexsim_core::rtl8762c::rom::{RomReturn, RomTable};
 use cortexsim_core::rtl8762c::Req;
-use cortexsim_core::system::System;
 use std::cell::RefCell;
 use std::path::PathBuf;
 use std::process::Command;
@@ -65,32 +66,32 @@ fn image(elf: &[u8]) -> Vec<u8> {
 /// Reads count up from the register address written first.
 struct Regs(u8);
 impl I2cDevice for Regs {
-    fn start(&mut self, _: &System, _read: bool) -> bool {
+    fn start(&mut self, _: &dyn cortexsim_core::soc::Context, _read: bool) -> bool {
         true
     }
-    fn write(&mut self, _: &System, b: u8) -> bool {
+    fn write(&mut self, _: &dyn cortexsim_core::soc::Context, b: u8) -> bool {
         self.0 = b;
         true
     }
-    fn read(&mut self, _: &System) -> u8 {
+    fn read(&mut self, _: &dyn cortexsim_core::soc::Context) -> u8 {
         self.0 += 1;
         self.0 - 1
     }
-    fn stop(&mut self, _: &System) {}
+    fn stop(&mut self, _: &dyn cortexsim_core::soc::Context) {}
 }
 
 /// Answers the "read ID" command within one selection, else the complement.
 #[derive(Default)]
 struct FlashChip(Vec<u8>);
 impl SpiDevice for FlashChip {
-    fn transfer(&mut self, _: &System, b: u8) -> u8 {
+    fn transfer(&mut self, _: &dyn cortexsim_core::soc::Context, b: u8) -> u8 {
         self.0.push(b);
         match (self.0[0], self.0.len()) {
             (0x9F, n @ 2..=4) => [0xC2, 0x20, 0x13][n - 2],
             _ => !b,
         }
     }
-    fn select(&mut self, _: &System, on: bool) {
+    fn select(&mut self, _: &dyn cortexsim_core::soc::Context, on: bool) {
         if !on {
             self.0.clear();
         }
@@ -104,10 +105,10 @@ fn run(elf: &[u8]) -> (Mcu, String) {
     let h = m.start_rtl_image(&image(elf), slots::IMAGE, &StartState::default()).unwrap();
     assert_eq!((h.image_id, h.integrity_required()), (0x2793, false));
     let sys = m.sys.clone();
-    let hub = &sys.p.f4;
-    hub.i2c_devs.borrow_mut()[0].push((0x50, Rc::new(RefCell::new(Regs(0)))));
-    hub.spi_devs.borrow_mut()[0] = Some(Rc::new(RefCell::new(FlashChip::default())));
-    *hub.rtl.handshakes.borrow_mut() = vec![(slots::HS_TX as u8, Req::Spi0Tx), (slots::HS_RX as u8, Req::Spi0Rx)];
+    let soc = &sys.p.soc;
+    soc.i2c_devs.borrow_mut()[0].push((0x50, Rc::new(RefCell::new(Regs(0)))));
+    soc.spi_devs.borrow_mut()[0] = Some(Rc::new(RefCell::new(FlashChip::default())));
+    *sys.p.rtl.handshakes.borrow_mut() = vec![(slots::HS_TX as u8, Req::Spi0Tx), (slots::HS_RX as u8, Req::Spi0Rx)];
     // A ROM table as a host would load it, with one stand-in.
     let table = RomTable::parse(&format!("{:#x} example_sum\n", slots::ROM_FN | 1), 0x6_0000).unwrap();
     m.rom.set_names(&table);
@@ -119,14 +120,14 @@ fn run(elf: &[u8]) -> (Mcu, String) {
         let s = m.run_until(until, &mut |_, _| Ok(None));
         assert_eq!(s, Stop::Reached, "step {}", m.mem.read32(slots::REPORT + 4 * slots::STEP));
         // The wire from the output to the two inputs.
-        let l = hub.rtl.level(slots::PIN_OUT);
+        let l = sys.p.rtl.level(slots::PIN_OUT);
         for n in [slots::PIN_OWN_LINE, slots::PIN_GROUP] {
-            if hub.rtl.level(n) != l {
-                hub.rtl.drive(&sys, n, Some(l));
+            if sys.p.rtl.level(n) != l {
+                sys.p.rtl.drive(&sys, n, Some(l));
             }
         }
     }
-    let pins: Vec<_> = hub.pin_events.borrow().iter().map(|e| (e.cycle, e.pin, e.level)).collect();
+    let pins: Vec<_> = soc.pin_events.borrow().iter().map(|e| (e.cycle, e.pin, e.level)).collect();
     let digest = format!("{} {} {pins:?}", m.stats.executed, m.now());
     (m, digest)
 }

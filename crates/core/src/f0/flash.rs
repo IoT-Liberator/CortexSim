@@ -9,7 +9,7 @@
 //! (DS9773 flash characteristics, INFERRED). Not modelled: read protection
 //! effects (level 1 only matters to a debugger or a RAM boot).
 
-use super::{F4Hub, PS};
+use super::PS;
 use crate::peripherals::Peripheral;
 use crate::system::System;
 use std::cell::Cell;
@@ -105,14 +105,14 @@ impl Flash {
     fn update_irq(&self, sys: &System) {
         let l = self.sr & EOP != 0 && self.cr & 1 << 12 != 0
             || self.sr & (PGERR | WRPRTERR) != 0 && self.cr & 1 << 10 != 0;
-        sys.p.f4.irq_level(sys, self.irq, self.base, l);
+        sys.p.soc.irq_level(sys, self.irq, self.base, l);
     }
 
     fn begin(&mut self, sys: &System, now: u64, ps: u128) -> u64 {
         let hclk = super::clocks(sys).hclk as u128;
         let end = now + (ps * hclk).div_ceil(PS) as u64;
         self.ends = Some(end);
-        sys.p.f4.f0.flash_busy_until.set(end);
+        sys.p.soc.core.flash_busy_until.set(end);
         sys.request_resched();
         end
     }
@@ -122,7 +122,7 @@ impl Flash {
     }
 
     fn start_erase(&mut self, sys: &System, now: u64) {
-        let hub = &sys.p.f4;
+        let hub = &sys.p.st;
         match self.cr & (PER | MER | OPTER | PG | OPTPG) {
             PER => {
                 let page = self.ar & !(PAGE - 1);
@@ -148,7 +148,7 @@ impl Flash {
             }
             OPTER if self.cr & OPTWRE != 0 => {
                 self.begin(sys, now, ERASE_PS);
-                hub.f0.options.set(Some([0xFF; 12]));
+                sys.p.soc.core.options.set(Some([0xFF; 12]));
             }
             // No or several operations selected.
             _ => sys.strict_unmodelled(self.base + 0x10, true),
@@ -161,7 +161,7 @@ impl Flash {
             (Lock::Locked, KEY1) => Lock::Key1,
             (Lock::Key1, KEY2) => Lock::Open,
             _ => {
-                sys.p.f4.f0.bus_error.set(true);
+                sys.p.soc.core.bus_error.set(true);
                 Lock::Dead
             }
         };
@@ -170,7 +170,7 @@ impl Flash {
 
 impl Peripheral for Flash {
     fn read(&mut self, sys: &System, offset: u32) -> u32 {
-        let now = F4Hub::now(sys);
+        let now = crate::soc::Soc::now(sys);
         self.finish(sys, now);
         match offset {
             // PRFTBS follows PRFTBE.
@@ -192,7 +192,7 @@ impl Peripheral for Flash {
     }
 
     fn write(&mut self, sys: &System, offset: u32, v: u32) {
-        let now = F4Hub::now(sys);
+        let now = crate::soc::Soc::now(sys);
         self.finish(sys, now);
         match offset {
             0x00 => {
@@ -200,7 +200,7 @@ impl Peripheral for Flash {
                 if v & 7 > 1 {
                     sys.strict_unmodelled(self.base, true); // reserved latency
                 }
-                sys.p.f4.f0.latency.set(v & 7);
+                sys.p.f0.latency.set(v & 7);
             }
             0x04 => Self::key(sys, &mut self.lock, v),
             0x08 => {
@@ -227,7 +227,7 @@ impl Peripheral for Flash {
                 self.cr = v & 0x1477 & !OPTWRE | optwre;
                 if v & 1 << 13 != 0 {
                     // OBL_LAUNCH: reload the option bytes through a reset.
-                    sys.p.f4.reset_request.set(Some("OBL_LAUNCH"));
+                    sys.p.soc.reset_request.set(Some("OBL_LAUNCH"));
                     sys.request_resched();
                 } else if v & STRT != 0 {
                     self.start_erase(sys, now);
@@ -242,14 +242,14 @@ impl Peripheral for Flash {
     /// A store into the main flash, or into the option bytes when `cells`
     /// is empty.
     fn flash_store(&mut self, sys: &System, addr: u32, size: u32, v: u32, cells: &[Cell<u8>]) {
-        let now = F4Hub::now(sys);
+        let now = crate::soc::Soc::now(sys);
         self.finish(sys, now);
         if size != 2 {
-            sys.p.f4.f0.bus_error.set(true);
+            sys.p.soc.core.bus_error.set(true);
             return;
         }
         if cells.is_empty() {
-            let mut o = sys.p.f4.f0.options.get().unwrap_or(OPTIONS_FACTORY);
+            let mut o = sys.p.soc.core.options.get().unwrap_or(OPTIONS_FACTORY);
             let i = (addr - OPTIONS_BASE) as usize;
             if self.lock != Lock::Open || self.cr & OPTPG == 0 || self.optlock != Lock::Open {
                 return sys.strict_unmodelled(addr, true);
@@ -260,7 +260,7 @@ impl Peripheral for Flash {
                 // The hardware computes the complement.
                 o[i] = v as u8;
                 o[i + 1] = !v as u8;
-                sys.p.f4.f0.options.set(Some(o));
+                sys.p.soc.core.options.set(Some(o));
                 self.begin(sys, now, PROGRAM_PS);
             }
         } else if self.lock != Lock::Open || self.cr & PG == 0 {
@@ -272,7 +272,7 @@ impl Peripheral for Flash {
         } else {
             cells[0].set(v as u8);
             cells[1].set((v >> 8) as u8);
-            sys.p.f4.flash_programmed.set(sys.p.f4.flash_programmed.get() + 1);
+            sys.p.st.flash_programmed.set(sys.p.st.flash_programmed.get() + 1);
             self.begin(sys, now, PROGRAM_PS);
         }
         self.update_irq(sys);
@@ -287,11 +287,11 @@ impl Peripheral for Flash {
 
     fn reset_model(&mut self, sys: &System) {
         *self = Flash::new(self.base, self.irq, self.start, self.size);
-        if let Some(o) = sys.p.f4.f0.options.get() {
+        if let Some(o) = sys.p.soc.core.options.get() {
             self.load_options(&o);
         }
-        sys.p.f4.f0.flash_busy_until.set(0);
-        sys.p.f4.f0.latency.set(0);
+        sys.p.soc.core.flash_busy_until.set(0);
+        sys.p.f0.latency.set(0);
         self.update_irq(sys);
     }
 }
@@ -357,17 +357,17 @@ mod tests {
         w(&m, F + 0x10, 1);
         assert_eq!(errors(&m), [0x0800_FC00, F + 0x10]);
         w(&m, F + 4, 1);
-        assert!(m.sys.p.f4.f0.bus_error.take());
+        assert!(m.sys.p.soc.core.bus_error.take());
         unlock(&m);
-        assert!(m.sys.p.f4.f0.bus_error.take());
+        assert!(m.sys.p.soc.core.bus_error.take());
         assert_eq!(r(&m, F + 0x10) & 0x80, 0x80, "closed until reset");
         m.system_reset(0, Some(0x0800_0000));
         unlock(&m);
         w(&m, F + 0x10, 1);
-        assert!(!m.sys.p.f4.f0.bus_error.get());
+        assert!(!m.sys.p.soc.core.bus_error.get());
         use crate::cpu::Memory;
         m.mem.write32(0x0800_FC00, 5);
-        assert!(m.sys.p.f4.f0.bus_error.take());
+        assert!(m.sys.p.soc.core.bus_error.take());
         assert_eq!(half(&m, 0x0800_FC00), 0xFFFF);
     }
 
@@ -386,10 +386,10 @@ mod tests {
             m.sys.p.chip_flash_store(&m.sys, 0x1FFF_F800 + a, 2, v, &[]);
             run(&mut m, 430);
         }
-        assert_eq!(m.sys.p.f4.f0.option_read(0x1FFF_F804, 2), Some(0xA55A));
+        assert_eq!(m.sys.p.soc.core.option_read(0x1FFF_F804, 2), Some(0xA55A));
         assert_eq!(r(&m, F + 0x20), 0xFFFF_FFFF);
         w(&m, F + 0x10, 1 << 13 | 1 << 9);
-        assert_eq!(m.sys.p.f4.reset_request.take(), Some("OBL_LAUNCH"));
+        assert_eq!(m.sys.p.soc.reset_request.take(), Some("OBL_LAUNCH"));
         m.system_reset(crate::f0::rcc::CSR_OBLRSTF, Some(0x0800_0000));
         assert_eq!(r(&m, F + 0x20), 0xFFFF_FFFE, "first sector protected");
         assert_eq!(r(&m, F + 0x1C) >> 16 & 0xFF, 0x5A);

@@ -3,6 +3,8 @@
 //! It checks the emulator against its own description; no silicon has
 //! confirmed either.
 
+#![cfg(feature = "rtl8762c")]
+
 #[allow(dead_code)]
 #[path = "../../../probes/rtl8762c-app/src/plan.rs"]
 mod plan;
@@ -152,7 +154,7 @@ fn messages_on_the_wire_are_echoed_with_real_timing() {
     assert_eq!(get(&a, DMA_BLOCKS), 1);
     assert_eq!(get(&a, REFUSED_WAIT), 0);
     assert_eq!(get(&a, FLOAT_ERRORS), 0);
-    assert_eq!(*a.mcu.sys.p.f4.rtl.handshakes.borrow(), [(1, cortexsim_core::rtl8762c::Req::Uart0Rx)]);
+    assert_eq!(*a.mcu.sys.p.rtl.handshakes.borrow(), [(1, cortexsim_core::rtl8762c::Req::Uart0Rx)]);
 }
 
 #[test]

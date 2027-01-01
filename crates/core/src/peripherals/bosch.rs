@@ -348,7 +348,7 @@ impl ExtDevice<(), u8> for Bosch {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "stm32f1"))]
 mod tests {
     use super::*;
     use crate::test_util::with_sys;

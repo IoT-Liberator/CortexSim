@@ -1,9 +1,11 @@
-//! STM32F4/F0 GPIO port (RM0402 §7.4): MODER, OTYPER, OSPEEDR, PUPDR, IDR,
+//! GPIO port of the STM32F4 and F0 layout (RM0402 §7.4): MODER, OTYPER, OSPEEDR, PUPDR, IDR,
 //! ODR, BSRR, LCKR, AFRL/AFRH. The pin state lives in the hub, so the board
 //! can drive inputs and observe outputs while the bus is busy. Output level
 //! changes are logged as pin events and seen by EXTI.
 
-use super::{F4Hub, PinEvent, PortState, Wave, WaveEvent};
+use crate::soc::{PinEvent, Wave, WaveEvent};
+use crate::st::StHub;
+use crate::st::PortState;
 use crate::peripherals::Peripheral;
 use crate::system::System;
 
@@ -39,7 +41,7 @@ impl GpioPort {
     /// Apply `f` to the port state; report level changes (pin events,
     /// EXTI edges).
     pub(crate) fn change(&self, sys: &System, f: impl FnOnce(&mut PortState)) {
-        let hub: &F4Hub = &sys.p.f4;
+        let hub: &StHub = &sys.p.st;
         // Pins with a CH1-CH4 output always count as timer pins, those with
         // only a complementary output, ETR or BKIN while routed there.
         let tpins: Vec<(u8, bool, Wave)> = hub
@@ -56,7 +58,7 @@ impl GpioPort {
             f(st);
             (before, st.idr())
         };
-        let now = F4Hub::now(sys);
+        let now = crate::soc::Soc::now(sys);
         let mut seen = 0u32;
         for (pin, counts, old) in tpins {
             if seen & (1 << pin) != 0 || !(counts || hub.pin_timer(self.port, pin).is_some()) {
@@ -65,7 +67,7 @@ impl GpioPort {
             seen |= 1 << pin;
             let new = hub.pin_wave(self.port, pin);
             if new != old {
-                hub.wave_events.borrow_mut().push(WaveEvent { cycle: now, port: self.port, pin, wave: new });
+                sys.p.soc.wave_events.borrow_mut().push(WaveEvent { cycle: now, port: self.port, pin, wave: new });
             }
         }
         let diff = before ^ after;
@@ -75,7 +77,7 @@ impl GpioPort {
         for pin in 0..16u8 {
             if diff & (1 << pin) != 0 {
                 let level = after & (1 << pin) != 0;
-                hub.pin_events.borrow_mut().push(PinEvent { cycle: now, port: self.port, pin, level });
+                sys.p.soc.pin_events.borrow_mut().push(PinEvent { cycle: now, port: self.port, pin, level });
                 hub.pin_changed(sys, self.port, pin, !level, level);
             }
         }
@@ -91,7 +93,7 @@ impl Peripheral for GpioPort {
     }
 
     fn read(&mut self, sys: &System, offset: u32) -> u32 {
-        let ports = sys.p.f4.ports.borrow();
+        let ports = sys.p.st.ports.borrow();
         let s = &ports[self.port as usize];
         match offset {
             0x00 => s.moder,
@@ -113,8 +115,8 @@ impl Peripheral for GpioPort {
     }
 
     fn write(&mut self, sys: &System, offset: u32, v: u32) {
-        let locked = sys.p.f4.ports.borrow()[self.port as usize].lckr & (1 << 16) != 0;
-        let lck = if locked { sys.p.f4.ports.borrow()[self.port as usize].lckr & 0xFFFF } else { 0 };
+        let locked = sys.p.st.ports.borrow()[self.port as usize].lckr & (1 << 16) != 0;
+        let lck = if locked { sys.p.st.ports.borrow()[self.port as usize].lckr & 0xFFFF } else { 0 };
         // Locked pins keep their configuration (RM0402 §7.4.8).
         let keep2 = |old: u32, new: u32| {
             let mut m = 0u32;
@@ -145,7 +147,7 @@ impl Peripheral for GpioPort {
                 // The key sequence (RM0402 §7.4.8): LCKK 1, 0, 1 with the
                 // same LCK bits, then a read. LCKK reads 1 and the pins are
                 // locked from the last write on; the read only confirms.
-                let mut ports = sys.p.f4.ports.borrow_mut();
+                let mut ports = sys.p.st.ports.borrow_mut();
                 let s = &mut ports[self.port as usize];
                 if s.lckr & (1 << 16) != 0 {
                     return;
@@ -181,7 +183,7 @@ impl Peripheral for GpioPort {
             return self.write(sys, 0x18, (value << shift) & lane);
         }
         let cur = {
-            let ports = sys.p.f4.ports.borrow();
+            let ports = sys.p.st.ports.borrow();
             let s = &ports[self.port as usize];
             match woff {
                 0x00 => s.moder, 0x04 => s.otyper, 0x08 => s.ospeedr, 0x0C => s.pupdr,

@@ -7,6 +7,7 @@ use crate::product::{Display, Product, ProductBoard, ProductOptions, MB4, MB4A, 
 use cortexsim_core::chip::Family;
 use cortexsim_core::mcu::{Mcu, Stop};
 pub use cortexsim_host::cosim::{cut_power, BoardEntry, CosimBoard, MemoryCounts, PersistentMemory, Setup};
+use cortexsim_core::soc::Context as _;
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -327,7 +328,7 @@ impl CosimBoard for ProductBoard {
             "meb1" => &[("plasma", 2, 11), ("uv", 1, 3)],
             _ => &[],
         };
-        v.extend(outputs.iter().map(|&(name, port, pin)| (name, self.mcu.sys.p.f4.level(port, pin) as i64)));
+        v.extend(outputs.iter().map(|&(name, port, pin)| (name, self.mcu.sys.pin_level(port, pin) as i64)));
         v
     }
     fn describe(&self, addr: u32) -> String {

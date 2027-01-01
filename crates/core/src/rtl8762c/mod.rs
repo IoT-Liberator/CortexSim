@@ -18,6 +18,7 @@
 //! New code of this repository.
 
 pub mod app;
+mod family;
 pub mod gdma;
 pub mod gpio;
 pub mod i2c;
@@ -33,12 +34,25 @@ pub mod uart;
 #[cfg(test)]
 mod tests;
 
+pub(crate) use family::Rtl8762c;
+
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use crate::chip::{ChipDesc, Family, PeriphDesc, RegionKind};
+use crate::chip::{ChipDesc, Family, PeriphDesc};
 use crate::peripherals::Peripheral;
 use crate::system::System;
+
+/// The clock lines this family's blocks count in.
+pub(crate) mod clock {
+    use crate::soc::Line;
+
+    pub const I2C: Line = Line(2);
+    pub const SPI: Line = Line(3);
+    pub const TIMER: Line = Line(4);
+    /// No block counts in it; a board that reads it finds the timer clock.
+    pub const TIMER2: Line = Line(5);
+}
 
 /// "The interrupt line of this source is UNKNOWN."
 pub const NO_IRQ: u16 = 0xFFFF;
@@ -101,11 +115,6 @@ impl Req {
 /// State outside the bus borrow.
 #[derive(Default)]
 pub struct Shared {
-    /// The chip is of this family.
-    pub on: bool,
-    rom: Option<(u32, u32)>,
-    /// The core is about to fetch from the missing ROM.
-    pub(crate) rom_entry: Cell<Option<u32>>,
     pub gpio: RefCell<gpio::State>,
     /// FIFO entries of SPI0/1 and I2C0/1. UNKNOWN (F5, F6), so None: then
     /// whatever holds for every depth of two or more works, and what
@@ -126,39 +135,24 @@ pub struct Shared {
     pub(crate) req: Rc<Cell<u32>>,
 }
 
-/// In `F4Hub::dma_requests`: a request of this family is up.
+/// In `Soc::dma_requests`: a request of this family is up.
 const REQ_FLAG: u32 = 1 << 29;
 
 impl Shared {
     pub fn new(chip: Option<&ChipDesc>) -> Self {
         let Some(c) = chip.filter(|c| c.family == Family::Rtl8762c) else { return Self::default() };
-        let rom = c.regions().iter().find(|r| r.kind == RegionKind::MissingRom).map(|r| (r.base, r.size));
-        Shared { on: true, rom, uart_hz: Cell::new(c.reset_clocks.hclk), handshakes: Rc::new(RefCell::new(vec![(1, Req::Uart0Rx)])), ..Self::default() }
+        Shared { uart_hz: Cell::new(c.reset_clocks.core_hz), handshakes: Rc::new(RefCell::new(vec![(1, Req::Uart0Rx)])), ..Self::default() }
     }
 
     pub(crate) fn uart0_clocked(&self) -> bool {
         self.uart0_on.get()
     }
 
-    pub fn in_rom(&self, addr: u32) -> bool {
-        self.rom.is_some_and(|(b, n)| addr.wrapping_sub(b) < n)
-    }
-
-    /// Called where a fetch found no mapped memory.
-    #[cold]
-    pub(crate) fn enters_rom(&self, pc: u32) -> bool {
-        let yes = self.in_rom(pc);
-        if yes {
-            self.rom_entry.set(Some(pc));
-        }
-        yes
-    }
-
     pub(crate) fn request(&self, sys: &System, r: Req, burst: bool, single: bool) {
         let v = self.req.get() & !(r.burst() | r.single());
         let n = v | if burst { r.burst() } else { 0 } | if single { r.single() } else { 0 };
         if n != self.req.replace(n) {
-            let f = &sys.p.f4.dma_requests;
+            let f = &sys.p.soc.dma_requests;
             f.set(if n != 0 { f.get() | REQ_FLAG } else { f.get() & !REQ_FLAG });
             sys.request_resched();
         }

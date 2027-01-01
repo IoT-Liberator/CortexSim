@@ -7,7 +7,6 @@ use super::{I2cDevice, SpiDevice, Wave};
 use crate::chip::STM32F412RE;
 use crate::cpu::Memory;
 use crate::mcu::{LowPower, Mcu, Stop};
-use crate::system::System;
 use std::cell::RefCell;
 use std::ops::{Deref, DerefMut};
 use std::rc::Rc;
@@ -104,10 +103,10 @@ impl Bench {
         self.w(g, self.r(g) & !(3 << (2 * pin)) | 2 << (2 * pin));
     }
     fn pin(&self, port: u8, pin: u8, level: bool) {
-        self.sys.p.f4.drive_pin(&self.sys, port, pin, Some(level));
+        self.sys.p.st.drive_pin(&self.sys, port, pin, Some(level));
     }
     fn wave(&self, port: u8, pin: u8) -> Wave {
-        self.sys.p.f4.pin_wave(port, pin)
+        self.sys.p.st.pin_wave(port, pin)
     }
     /// Period and high time in cycles of what a pin carries.
     fn pwm(&self, port: u8, pin: u8) -> (u64, u64) {
@@ -185,9 +184,9 @@ fn the_pll_ready_flag_interrupts_and_clears() {
     assert_eq!(b.r(RCC + 0x0C), 1 << 12);
     assert!(!b.pend(5));
     // 16 MHz / 16 * 192 / Q=4 for the 48 MHz domain; MCO2 = PLL (/2) / 5.
-    assert_eq!(b.sys.p.f4.sig.pll48_hz.get(), 48_000_000);
+    assert_eq!(b.sys.p.st.sig.pll48_hz.get(), 48_000_000);
     b.w(RCC + 0x08, 3 << 30 | 7 << 27);
-    assert_eq!(b.sys.p.f4.sig.mco_hz.get(), [16_000_000, 96_000_000 / 5]);
+    assert_eq!(b.sys.p.st.sig.mco_hz.get(), [16_000_000, 96_000_000 / 5]);
 }
 
 #[test]
@@ -210,7 +209,7 @@ fn timpre_raises_the_timer_clock() {
 #[test]
 fn clock_security_falls_back_to_the_hsi_and_raises_the_nmi() {
     let mut b = bench();
-    b.sys.p.f4.hse_hz.set(8_000_000);
+    b.sys.p.st.hse_hz.set(8_000_000);
     b.w(RCC, b.r(RCC) | 1 << 16);
     b.run(20_000);
     b.w(RCC + 0x08, 1);
@@ -287,7 +286,7 @@ fn stop_turns_the_hse_off_and_a_pending_line_refuses_it() {
     assert!(!b.cpu.sleeping);
 
     let mut b = sleeper(0xBF30);
-    b.sys.p.f4.hse_hz.set(8_000_000);
+    b.sys.p.st.hse_hz.set(8_000_000);
     b.w(RCC, b.r(RCC) | 1 << 16);
     b.w(EXTI, 1);
     b.w(EXTI + 8, 1);
@@ -393,14 +392,14 @@ struct Echo {
     reply: Vec<u8>,
 }
 impl SpiDevice for Echo {
-    fn transfer(&mut self, _sys: &System, mosi: u8) -> u8 {
+    fn transfer(&mut self, _ctx: &dyn crate::soc::Context, mosi: u8) -> u8 {
         self.got.push(mosi);
         if self.reply.is_empty() { 0xFF } else { self.reply.remove(0) }
     }
 }
 fn echo(b: &Bench, reply: &[u8]) -> Rc<RefCell<Echo>> {
     let d = Rc::new(RefCell::new(Echo { got: vec![], reply: reply.to_vec() }));
-    b.sys.p.f4.spi_devs.borrow_mut()[1] = Some(d.clone());
+    b.sys.p.soc.spi_devs.borrow_mut()[1] = Some(d.clone());
     d
 }
 /// SPE, SSM, SSI, MSTR at PCLK/2.
@@ -502,7 +501,7 @@ fn usart_parity_replaces_the_top_bit() {
     b.w(u + 8, 0x10);
     // Even parity in 8-bit words: seven data bits.
     b.w(u + 0x0C, 1 << 13 | 1 << 10 | 3 << 2);
-    b.sys.p.f4.uart_rx.borrow_mut()[1].extend([0x41u8, 0x43]);
+    b.sys.p.st.uart_rx.borrow_mut()[1].extend([0x41u8, 0x43]);
     b.sys.p.rx_byte(&b.sys, u, 0);
     b.run(161);
     assert_eq!(b.r(u + 4), 0x41);
@@ -510,7 +509,7 @@ fn usart_parity_replaces_the_top_bit() {
     assert_eq!(b.r(u + 4), 0xC3, "three ones: parity 1");
     b.w(u + 4, 0xC3);
     b.run(200);
-    assert_eq!(b.sys.p.f4.uart_tx.borrow()[1][0].byte, 0x43);
+    assert_eq!(b.sys.p.st.uart_tx.borrow()[1][0].byte, 0x43);
     assert_eq!(b.strict(), 0);
 }
 
@@ -521,14 +520,14 @@ struct Eeprom {
     sent: Rc<RefCell<Vec<u8>>>,
 }
 impl I2cDevice for Eeprom {
-    fn start(&mut self, _: &System, _read: bool) -> bool {
+    fn start(&mut self, _: &dyn crate::soc::Context, _read: bool) -> bool {
         true
     }
-    fn write(&mut self, _: &System, b: u8) -> bool {
+    fn write(&mut self, _: &dyn crate::soc::Context, b: u8) -> bool {
         self.sent.borrow_mut().push(b);
         true
     }
-    fn read(&mut self, _: &System) -> u8 {
+    fn read(&mut self, _: &dyn crate::soc::Context) -> u8 {
         self.next += 1;
         self.sent.borrow_mut().push(self.next);
         self.next
@@ -538,7 +537,7 @@ impl I2cDevice for Eeprom {
 fn reading(cr2: u32) -> (Bench, Rc<RefCell<Vec<u8>>>) {
     let mut b = bench();
     let sent = Rc::new(RefCell::new(vec![]));
-    b.sys.p.f4.i2c_devs.borrow_mut()[1].push((0x50, Rc::new(RefCell::new(Eeprom { next: 0, sent: sent.clone() }))));
+    b.sys.p.soc.i2c_devs.borrow_mut()[1].push((0x50, Rc::new(RefCell::new(Eeprom { next: 0, sent: sent.clone() }))));
     b.w(I2C1 + 4, 16 | cr2);
     b.w(I2C1 + 0x1C, 80);
     b.w(I2C1 + 0x20, 17);
@@ -711,7 +710,7 @@ fn mass_erase_clears_everything() {
     b.w(FLASH + 0x10, 4 | 2 << 8 | 1 << 16);
     b.sys.p.service_due(&b.sys, b.now());
     assert_ne!(b.r(FLASH + 0x0C) & (1 << 16), 0);
-    let reqs = b.sys.p.f4.flash_erase_req.borrow().clone();
+    let reqs = b.sys.p.st.flash_erase_req.borrow().clone();
     assert_eq!((reqs[0].0, reqs[0].1), (0x0800_0000, 0x8_0000));
     assert_eq!(reqs[0].3 - reqs[0].2, 8 * 16_000_000, "8 s with x32");
     let _ = &mut b;
@@ -860,7 +859,7 @@ fn the_window_watchdog_times_out_and_watches_the_window() {
 fn the_random_source_is_repeatable_and_needs_its_clock() {
     let words = |seed: u64| {
         let mut b = bench();
-        b.sys.p.f4.sig.rng_seed.set(seed);
+        b.sys.p.st.sig.rng_seed.set(seed);
         b.w(RCC + 4, 16 | 192 << 6 | 4 << 24 | 2 << 28);
         b.w(RCC, b.r(RCC) | 1 << 24);
         b.run(16_000);
@@ -887,9 +886,9 @@ fn the_random_source_is_repeatable_and_needs_its_clock() {
 /// ADC on, channel i at 100*(i+1) mV with VREF 4096 mV (1 mV per step).
 fn adc(cr1: u32, cr2: u32) -> Bench {
     let b = bench();
-    b.sys.p.f4.sig.vref_mv.set(4096);
+    b.sys.p.st.sig.vref_mv.set(4096);
     for i in 0..16 {
-        b.sys.p.f4.sig.adc_mv.borrow_mut()[i] = 100 * (i as u32 + 1);
+        b.sys.p.st.sig.adc_mv.borrow_mut()[i] = 100 * (i as u32 + 1);
     }
     b.w(ADC + 4, cr1);
     b.w(ADC + 8, cr2 | 1);

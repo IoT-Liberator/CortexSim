@@ -164,7 +164,7 @@ impl Peripheral for ScsV6m {
                 nvic.borrow_mut().write(sys, 0x000, v);
                 // A line enabled while its level source is up pends.
                 for i in 0..32 {
-                    let up = sys.p.f4.irq_levels.borrow().iter().any(|&(l, _)| l == i);
+                    let up = sys.p.soc.irq_levels.borrow().iter().any(|&(l, _)| l == i);
                     if v & 1 << i != 0 && up && !nvic.borrow().is_pending(i as i32) && sys.vect_active.get() != 16 + i as u32 {
                         nvic.borrow_mut().set_intr_pending(i as i32);
                     }
@@ -196,7 +196,7 @@ impl Peripheral for ScsV6m {
             0xD0C => {
                 if v >> 16 == 0x05FA {
                     if v & 4 != 0 {
-                        sys.p.f4.reset_request.set(Some("SYSRESETREQ"));
+                        sys.p.soc.reset_request.set(Some("SYSRESETREQ"));
                         sys.request_resched();
                     }
                     if v & 2 != 0 {

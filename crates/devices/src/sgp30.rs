@@ -16,8 +16,7 @@
 
 use super::sht3x::crc8;
 use super::sht4x::words;
-use cortexsim_core::f4::{F4Hub, I2cDevice};
-use cortexsim_core::system::System;
+use cortexsim_core::soc::{Context, I2cDevice};
 
 /// The air quality answers while the sensor warms up (datasheet).
 const WARMUP_ECO2_PPM: u16 = 400;
@@ -61,10 +60,6 @@ pub struct Sgp30 {
     pub nacks: u64,
     pub crc_errors: u64,
     pub unknown_commands: u64,
-}
-
-fn now_ps(sys: &System) -> u64 {
-    sys.p.f4.ps(F4Hub::now(sys))
 }
 
 impl Sgp30 {
@@ -165,8 +160,8 @@ impl Default for Sgp30 {
 }
 
 impl I2cDevice for Sgp30 {
-    fn start(&mut self, sys: &System, read: bool) -> bool {
-        let now = now_ps(sys);
+    fn start(&mut self, ctx: &dyn Context, read: bool) -> bool {
+        let now = ctx.now_ps();
         self.command(now);
         if self.silent || now < self.busy_until_ps || (read && self.out.is_empty()) {
             self.nacks += 1;
@@ -174,17 +169,17 @@ impl I2cDevice for Sgp30 {
         }
         true
     }
-    fn write(&mut self, _sys: &System, byte: u8) -> bool {
+    fn write(&mut self, _ctx: &dyn Context, byte: u8) -> bool {
         self.cmd.push(byte);
         true
     }
-    fn read(&mut self, _sys: &System) -> u8 {
+    fn read(&mut self, _ctx: &dyn Context) -> u8 {
         let b = self.out.get(self.pos).copied().unwrap_or(0xFF);
         self.pos += 1;
         b
     }
-    fn stop(&mut self, sys: &System) {
-        self.command(now_ps(sys));
+    fn stop(&mut self, ctx: &dyn Context) {
+        self.command(ctx.now_ps());
         if self.pos > 0 {
             self.out.clear();
             self.pos = 0;

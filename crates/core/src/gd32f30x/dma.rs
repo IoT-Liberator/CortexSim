@@ -12,7 +12,8 @@
 //! here (the timer model reports their DMA enables).
 
 use super::{dma_line, req};
-use crate::f4::dma::{Beat, Request};
+use crate::st::dma::Request;
+use crate::soc::dma::Beat;
 use crate::peripherals::Peripheral;
 use crate::system::System;
 
@@ -78,16 +79,16 @@ impl Dma {
 
     fn update(&self, sys: &System, n: usize) {
         let c = &self.ch[n];
-        sys.p.f4.irq_level(sys, self.irqs[n], self.base + n as u32, c.flags & c.ctl & IE != 0);
-        let mut left = sys.p.f4.gd.dma_left.get();
+        sys.p.soc.irq_level(sys, self.irqs[n], self.base + n as u32, c.flags & c.ctl & IE != 0);
+        let mut left = sys.p.gd.dma_left.get();
         for (bit, l) in left.iter_mut().enumerate() {
             if requests(self.index, n) >> bit & 1 != 0 {
                 *l = if c.ctl & CHEN != 0 { c.cnt } else { 0 };
             }
         }
-        sys.p.f4.gd.dma_left.set(left);
+        sys.p.gd.dma_left.set(left);
         let m2m = self.ch.iter().any(|c| c.ctl & (CHEN | M2M) == CHEN | M2M && c.cnt != 0);
-        let all = &sys.p.f4.gd.m2m;
+        let all = &sys.p.gd.m2m;
         all[self.index as usize].set(m2m);
         dma_line(sys, req::M2M, all[0].get() || all[1].get());
     }
@@ -196,7 +197,7 @@ impl Peripheral for Dma {
         }
         if c.cnt == 0 {
             c.flags |= FTF;
-            *sys.p.f4.gd.dma_transfers.borrow_mut().entry((self.index, n as u8, c.total)).or_default() += 1;
+            *sys.p.gd.dma_transfers.borrow_mut().entry((self.index, n as u8, c.total)).or_default() += 1;
             if c.ctl & CMEN != 0 {
                 c.cnt = c.total;
                 c.done = 0;

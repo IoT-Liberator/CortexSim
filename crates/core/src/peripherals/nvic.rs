@@ -505,3 +505,26 @@ impl NvicWrapper {
         None // NVIC is handled by shortcut in Peripherals::read/write, not as a peripheral slot
     }
 }
+
+/// The NVIC half of `Soc`.
+impl crate::soc::Soc {
+    /// A level-sensitive interrupt source (`source` is a unique id, e.g. the
+    /// peripheral base plus a line index) asserting or releasing `irq`. The
+    /// NVIC pending bit follows the OR of all sources of that line: set
+    /// while any asserts, cleared when the last one releases. (On silicon a
+    /// line released before its handler starts still runs it once; here it
+    /// does not. Handlers check their flags, so this only drops spurious
+    /// entries.) A request nobody here made, one that software pended through
+    /// ISPR or STIR, stays: only a line that was up is released.
+    pub fn irq_level(&self, sys: &System, irq: u16, source: u32, level: bool) {
+        let (was, any) = crate::soc::irq::set_source(&mut self.irq_levels.borrow_mut(), irq, source, level);
+        let mut nvic = sys.p.nvic.borrow_mut();
+        if any {
+            if !nvic.is_pending(irq as i32) {
+                nvic.set_intr_pending(irq as i32);
+            }
+        } else if was {
+            nvic.clear_pending(irq as i32);
+        }
+    }
+}

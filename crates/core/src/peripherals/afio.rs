@@ -93,7 +93,7 @@ impl Peripheral for Afio {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "stm32f1"))]
 mod tests {
     use crate::test_util::with_sys;
 

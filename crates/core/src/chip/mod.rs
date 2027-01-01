@@ -5,20 +5,31 @@
 //! window size, interrupt lines). [`crate::peripherals::Peripherals::from_chip`]
 //! builds the bus from it; anything the table does not cover is unmapped and
 //! reported in strict mode. Adding a chip of a modelled family is adding a
-//! table; a new family adds the models its table names.
+//! table; a new family adds its block list and its descriptor (see
+//! [`crate::family`]).
 //!
 //! New code of this repository.
 
+#[cfg(feature = "gd32f30x")]
 mod gd32f303rc;
+#[cfg(feature = "stm32f4")]
 mod stm32f412;
+#[cfg(feature = "gd32f30x")]
 pub use gd32f303rc::{GD32F303RC, GD32F303RE};
+#[cfg(feature = "stm32f4")]
 pub use stm32f412::STM32F412RE;
+#[cfg(feature = "stm32f0")]
 mod stm32f030;
+#[cfg(feature = "stm32f0")]
 pub use stm32f030::STM32F030C8;
+#[cfg(feature = "rtl8762c")]
 mod rtl8762c;
+#[cfg(feature = "rtl8762c")]
 pub use rtl8762c::RTL8762CMF;
+#[cfg(feature = "rtl8762c")]
+pub(crate) use rtl8762c::REGIONS as RTL8762C_REGIONS;
 
-use crate::f4::Clocks;
+use crate::soc::Rates;
 
 /// The CPU core of a chip.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -33,69 +44,42 @@ pub enum CoreKind {
 
 /// Register-layout family of the peripherals (which model variants apply).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Family {
     /// STM32F4 (RM0090/RM0402): GPIO v2, RCC/FLASH of the F4, USART/I2C v1.
+    #[cfg(feature = "stm32f4")]
     Stm32F4,
     /// GigaDevice GD32F30x: the STM32F1 layout with GD32 RCU/FMC deltas.
+    #[cfg(feature = "gd32f30x")]
     Gd32F30x,
     /// STM32F0 (RM0360): GPIO v2, USART/I2C v2, F0 RCC.
+    #[cfg(feature = "stm32f0")]
     Stm32F0,
     /// Realtek RTL8762C: Synopsys DesignWare blocks on a Cortex-M4F.
+    #[cfg(feature = "rtl8762c")]
     Rtl8762c,
 }
 
-/// Which model serves a peripheral window.
+/// Which model serves a peripheral window: a block of the list it is from.
+/// [`crate::family`] builds it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Model {
-    F4Rcc,
-    F4Flash,
-    /// GPIO with MODER/OTYPER/OSPEEDR/PUPDR/IDR/ODR/BSRR/LCKR/AFR; port index.
-    GpioV2 { port: u8 },
-    F4Syscfg,
-    Exti { lines: u8 },
-    /// USART with SR/DR/BRR/CR1-3/GTPR (STM32F1/F2/F4 layout).
-    UsartV1 { index: u8 },
-    /// I2C with CR1/CR2/OAR1/OAR2/DR/SR1/SR2/CCR/TRISE(/FLTR).
-    I2cV1 { index: u8, fltr: bool },
-    /// SPI with CR1/CR2/SR/DR/CRCPR/RXCRCR/TXCRCR(/I2SCFGR/I2SPR).
-    SpiV1 { index: u8 },
-    /// General-purpose or advanced timer; counter width in bits, channels.
-    Tim { index: u8, bits: u8, channels: u8, advanced: bool },
-    Iwdg,
-    F4Pwr,
-    /// RTC with calendar, alarms, wake-up timer and backup registers.
-    F4Rtc,
-    /// DMA controller with eight streams; controller number.
-    F4Dma { index: u8 },
-    F4Dbgmcu,
-    /// ADC1 with its common registers (F4 layout).
-    F4Adc,
-    F4Crc,
-    F4Wwdg,
-    /// Random number generator (deterministic).
-    F4Rng,
+    /// A register model the ST-lineage families share.
+    #[cfg(feature = "st")]
+    St(crate::st::Block),
+    /// A block only the STM32F4 has.
+    #[cfg(feature = "stm32f4")]
+    F4(crate::f4::Block),
     /// A peripheral of the STM32F0 family.
+    #[cfg(feature = "stm32f0")]
     F0(crate::f0::Kind),
     /// A block of the GD32F30x family with a model of its own.
+    #[cfg(feature = "gd32f30x")]
     Gd32F30x(crate::gd32f30x::Block),
     /// A block of the RTL8762C.
+    #[cfg(feature = "rtl8762c")]
     Rtl(crate::rtl8762c::Kind),
-}
-
-impl Model {
-    /// Order of a system reset: timers first, so their pins stop before the
-    /// GPIO ports return to inputs; the clock controller last, so the other
-    /// models see the reset clock tree only after their own reset.
-    pub fn reset_order(&self) -> u8 {
-        match self {
-            Model::Tim { .. } => 0,
-            Model::GpioV2 { .. } => 2,
-            Model::F4Rcc => 3,
-            Model::F0(k) => k.reset_order(),
-            Model::Gd32F30x(b) => b.reset_order(),
-            _ => 1,
-        }
-    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -172,7 +156,7 @@ pub struct ChipDesc {
     /// CCR reset value (STKALIGN on Cortex-M4).
     pub ccr_reset: u32,
     /// Bus clocks out of reset.
-    pub reset_clocks: Clocks,
+    pub reset_clocks: Rates,
     /// Reset and enable bits of the peripherals in the RCC.
     pub gates: &'static [Gate],
     /// EXTI vectors: (first line, last line, interrupt). A line in no entry
@@ -203,6 +187,23 @@ pub(crate) const fn p(name: &'static str, model: Model, base: u32, size: u32, ir
     PeriphDesc { name, model, base, size, irqs }
 }
 
+/// The described part called `name`.
+pub fn part(name: &str) -> Option<&'static ChipDesc> {
+    let parts: &[&'static ChipDesc] = &[
+        #[cfg(feature = "stm32f4")]
+        &STM32F412RE,
+        #[cfg(feature = "stm32f0")]
+        &STM32F030C8,
+        #[cfg(feature = "gd32f30x")]
+        &GD32F303RC,
+        #[cfg(feature = "gd32f30x")]
+        &GD32F303RE,
+        #[cfg(feature = "rtl8762c")]
+        &RTL8762CMF,
+    ];
+    parts.iter().copied().find(|c| c.name == name)
+}
+
 pub(crate) const fn g(name: &'static str, reg: u8, bit: u8) -> Gate {
     Gate { name, reg, bit }
 }
@@ -211,7 +212,7 @@ impl ChipDesc {
     /// Memory regions besides the main flash and RAM (by family, so chips
     /// without any need not say so).
     pub fn regions(&self) -> &'static [Region] {
-        if self.family == Family::Rtl8762c { rtl8762c::REGIONS } else { &[] }
+        crate::family::of(self.family).regions()
     }
 
     pub fn gate_of(&self, name: &str) -> Option<&Gate> {
@@ -228,14 +229,10 @@ impl ChipDesc {
 
     /// Names of the DMA controllers and of the flash controller.
     pub fn dma_names(&self) -> [&'static str; 2] {
-        match self.family {
-            Family::Gd32F30x => ["DMA0", "DMA1"],
-            Family::Rtl8762c => ["GDMA", ""],
-            _ => ["DMA1", "DMA2"],
-        }
+        crate::family::of(self.family).dma_names()
     }
     pub fn flash_name(&self) -> &'static str {
-        if self.family == Family::Gd32F30x { "FMC" } else { "FLASH" }
+        crate::family::of(self.family).flash_name()
     }
 
     pub fn find(&self, name: &str) -> Option<&PeriphDesc> {

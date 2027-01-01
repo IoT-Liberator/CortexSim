@@ -6,7 +6,7 @@
 
 use crate::cpu::{
     mem::{is_periph, FlatMemory, Memory},
-    Cpu,
+    Cpu, StillRounds,
 };
 use crate::system::WasmSystem;
 use crate::Mcu;
@@ -198,6 +198,12 @@ impl Mcu {
             (mem.ram_base, mem.ram.len() as u32),
         )));
         self.native = Some(NativeEmu { cpu, mem });
+    }
+
+    /// What the CPU does with rounds of a loop that change nothing, after
+    /// [`Mcu::rustcpu_init`]. `CORTEXSIM_STILL`, where set, wins.
+    pub fn rustcpu_still(&mut self, mode: StillRounds) {
+        self.emu_mut().cpu.still = mode.unless_env();
     }
 
     /// Load firmware bytes at a guest physical address (bypasses flash

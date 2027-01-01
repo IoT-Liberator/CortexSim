@@ -24,6 +24,8 @@ use cortexsim_core::chip::{ChipDesc, Model, GD32F303RC, GD32F303RE, STM32F030C8,
 use cortexsim_core::f0;
 use cortexsim_core::f4::rcc::{CSR_IWDGRSTF, CSR_PINRSTF, CSR_SFTRSTF};
 use cortexsim_core::mcu::{Mcu, Stop};
+use cortexsim_core::st;
+use cortexsim_core::board::Board as _;
 use cortexsim_core::system::System;
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -459,7 +461,7 @@ impl Product {
 
     /// Base address of a UART by its number.
     fn uart_base(&self, index: usize) -> u32 {
-        let found = self.chip.periphs.iter().find(|d| matches!(d.model, Model::UsartV1 { index: i } | Model::F0(f0::Kind::Usart { index: i }) if i as usize == index));
+        let found = self.chip.periphs.iter().find(|d| matches!(d.model, Model::St(st::Block::Usart { index: i }) | Model::F0(f0::Kind::Usart { index: i }) if i as usize == index));
         found.expect("a UART of the chip").base
     }
 }
@@ -638,7 +640,7 @@ impl ProductBoard {
             mcu.load(&s.data, s.paddr);
         }
         let sys = mcu.sys.clone();
-        let hub = &sys.p.f4;
+        let hub = &sys.p.st;
         hub.hse_hz.set(p.hse_hz);
 
         let mut memory = Ee24::new();
@@ -658,23 +660,21 @@ impl ProductBoard {
         let gas = p.gas.then(|| Rc::new(RefCell::new(gas_sensor())));
         let touch = p.touch.map(|irq| Rc::new(RefCell::new(TouchKeys::new(irq))));
         {
-            let mut i2c = hub.i2c_devs.borrow_mut();
-            i2c[p.storage].push((0x50, ee.clone()));
+            sys.attach_i2c(p.storage, 0x50, ee.clone());
             if let Some(d) = &rfid {
-                i2c[p.storage].push((clrc663::ADDRESS, d.clone()));
+                sys.attach_i2c(p.storage, clrc663::ADDRESS, d.clone());
             }
-            let bus = &mut i2c[p.climate_bus];
             if let Some(d) = &sht3x {
-                bus.push((0x44, d.clone()));
+                sys.attach_i2c(p.climate_bus, 0x44, d.clone());
             }
             if let Some(d) = &sht4x {
-                bus.push((0x44, d.clone()));
+                sys.attach_i2c(p.climate_bus, 0x44, d.clone());
             }
             if let Some(d) = &gas {
-                bus.push((0x58, d.clone()));
+                sys.attach_i2c(p.climate_bus, 0x58, d.clone());
             }
             if let Some(d) = &touch {
-                bus.push((touch_keys::ADDRESS, d.clone()));
+                sys.attach_i2c(p.climate_bus, touch_keys::ADDRESS, d.clone());
             }
         }
         for &(bus, scl, sda) in p.i2c_pins() {
@@ -683,12 +683,12 @@ impl ProductBoard {
         let display = match p.panel {
             Panel::Ssd1327 { dc, reset } => {
                 let d = Rc::new(RefCell::new(Ssd1327::new(OLED_CS, dc, reset)));
-                hub.spi_devs.borrow_mut()[2] = Some(d.clone());
+                sys.attach_spi(2, d.clone());
                 Display::Ssd1327(d)
             }
             Panel::Ssd1320 { dc, reset } => {
                 let d = Rc::new(RefCell::new(Ssd1320::new(OLED_CS, dc, reset)));
-                hub.spi_devs.borrow_mut()[2] = Some(d.clone());
+                sys.attach_spi(2, d.clone());
                 Display::Ssd1320(d)
             }
             Panel::Digits(wires) => Display::Digits(Rc::new(RefCell::new(LedDigits::new(wires)))),
@@ -713,7 +713,7 @@ impl ProductBoard {
                 io.drive(pin.0, pin.1, Some(level));
             }
         }
-        hub.pin_events.borrow_mut().clear();
+        sys.take_pin_events();
 
         let set = if opts.pms_control { p.particle_control } else { NONE };
         let pms = Rc::new(RefCell::new(Pms::new(p.particles, p.uart_base(p.particles), set, particle_sensor(0x44))));
@@ -785,7 +785,7 @@ impl ProductBoard {
     }
     /// Virtual time now (ps).
     pub fn now_ps(&self) -> u64 {
-        self.mcu.sys.p.f4.ps(self.mcu.now())
+        self.mcu.sys.ps(self.mcu.now())
     }
 
     /// Open (true) or close the filter door.
@@ -842,23 +842,21 @@ impl ProductBoard {
             let until = self.mcu.cycle_at_ns(target_ns);
             let mut hook = |sys: &System, now: u64| -> Result<Option<u64>, ()> {
                 deliver(sys, link, &self.devices, &mut self.serial, &mut self.trace, &mut self.host_rx);
-                let hub = &sys.p.f4;
-                let now_ps = hub.ps(now);
+                let now_ps = sys.ps(now);
                 let ms_now = now_ps / 1_000_000_000;
                 let mut wish = self.devices.act(sys, now_ps);
                 if step != 0 {
                     if ms_now >= self.next_pump_ms {
                         let reply = self.host.pump(ms_now, &std::mem::take(&mut self.host_rx));
                         if !reply.is_empty() {
-                            hub.uart_rx.borrow_mut()[link].extend(reply);
-                            sys.p.rx_byte(sys, link_base, 0);
+                            sys.uart_send(link, link_base, &reply).expect("ST USARTs");
                         }
                         self.next_pump_ms = ms_now - ms_now % step + step;
                     }
                     let t = self.next_pump_ms * 1_000_000_000;
                     wish = Some(wish.map_or(t, |w| w.min(t)));
                 }
-                Ok(wish.map(|t| hub.clocks.borrow().cycle_at_ps(u128::from(t)).max(now + 1)))
+                Ok(wish.map(|t| sys.cycle_at_ps(u128::from(t)).max(now + 1)))
             };
             let st = self.mcu.run_until(until, &mut hook);
             if let Stop::ResetRequest(why) = st {

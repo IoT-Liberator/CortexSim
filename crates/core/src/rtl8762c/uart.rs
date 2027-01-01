@@ -22,7 +22,6 @@
 //! nothing. New code of this repository.
 
 use super::{narrow, Req};
-use crate::f4::F4Hub;
 use crate::peripherals::Peripheral;
 use crate::system::System;
 use std::collections::VecDeque;
@@ -101,8 +100,8 @@ impl Uart {
         bits * u64::from(self.s.divisor) * per_bit
     }
     fn cycles(&self, sys: &System, bits: u64) -> u64 {
-        let hclk = u64::from(sys.p.f4.clocks.borrow().current().hclk);
-        let hz = u64::from(sys.p.f4.rtl.uart_hz.get());
+        let hclk = u64::from(sys.p.soc.clocks.borrow().current().core_hz);
+        let hz = u64::from(sys.p.rtl.uart_hz.get());
         (self.clocks_x11(bits) * hclk).div_ceil(11 * hz)
     }
     /// Frames can be sent and received.
@@ -119,7 +118,7 @@ impl Uart {
         }
         let frame = self.cycles(sys, 10);
         let quiet = self.cycles(sys, IDLE_BITS);
-        let mut line = sys.p.f4.rtl.uart.borrow_mut();
+        let mut line = sys.p.rtl.uart.borrow_mut();
         loop {
             if self.s.arriving.is_none() {
                 // Taken from the wire only once its start bit is due.
@@ -181,10 +180,10 @@ impl Uart {
 
     fn update(&self, sys: &System, now: u64) {
         let up = self.identity(sys, now) != 1 || self.s.idle && self.s.idle_ctl & IDLE_ENABLE != 0;
-        sys.p.f4.irq_level(sys, self.irq, self.base, up);
+        sys.p.soc.irq_level(sys, self.irq, self.base, up);
         let n = self.s.rx.len() as u32;
         let on = self.s.dma & RX_DMA != 0;
-        sys.p.f4.rtl.request(sys, Req::Uart0Rx, on && n >= (self.s.dma >> 8 & 0x3F).max(1), on && n > 0);
+        sys.p.rtl.request(sys, Req::Uart0Rx, on && n >= (self.s.dma >> 8 & 0x3F).max(1), on && n > 0);
     }
 
     fn store(&mut self, sys: &System, offset: u32, v: u32, now: u64) -> bool {
@@ -222,7 +221,7 @@ impl Uart {
                 let start = self.s.tx.back().copied().unwrap_or(now).max(now);
                 let end = start + self.cycles(sys, 10);
                 self.s.tx.push_back(end);
-                sys.p.f4.rtl.uart.borrow_mut().from_chip.push(WireByte { start, end, byte: v as u8 });
+                sys.p.rtl.uart.borrow_mut().from_chip.push(WireByte { start, end, byte: v as u8 });
             }
             // Bit 0 has no known meaning; bit 1 asks for transmit DMA,
             // which nothing known uses.
@@ -276,9 +275,9 @@ impl Uart {
 
 impl Peripheral for Uart {
     fn read(&mut self, sys: &System, offset: u32) -> u32 {
-        let now = F4Hub::now(sys);
+        let now = crate::soc::Soc::now(sys);
         self.sync(sys, now);
-        let v = if sys.p.f4.rtl.uart0_clocked() { self.load(sys, offset, now) } else { None };
+        let v = if sys.p.rtl.uart0_clocked() { self.load(sys, offset, now) } else { None };
         self.update(sys, now);
         v.unwrap_or_else(|| {
             sys.strict_unmodelled(self.base + offset, false);
@@ -286,14 +285,14 @@ impl Peripheral for Uart {
         })
     }
     fn write(&mut self, sys: &System, offset: u32, v: u32) {
-        let now = F4Hub::now(sys);
+        let now = crate::soc::Soc::now(sys);
         self.sync(sys, now);
-        if !sys.p.f4.rtl.uart0_clocked() || !self.store(sys, offset, v, now) {
+        if !sys.p.rtl.uart0_clocked() || !self.store(sys, offset, v, now) {
             return sys.strict_unmodelled(self.base + offset, true);
         }
         let ticks = self.clocks_x11(1);
-        let baud = if ticks == 0 { 0 } else { (11 * u64::from(sys.p.f4.rtl.uart_hz.get()) / ticks) as u32 };
-        sys.p.f4.rtl.uart.borrow_mut().baud = baud;
+        let baud = if ticks == 0 { 0 } else { (11 * u64::from(sys.p.rtl.uart_hz.get()) / ticks) as u32 };
+        sys.p.rtl.uart.borrow_mut().baud = baud;
         self.update(sys, now);
         sys.request_resched();
     }
@@ -306,12 +305,12 @@ impl Peripheral for Uart {
         if !self.ready() {
             return None;
         }
-        let line = sys.p.f4.rtl.uart.borrow();
+        let line = sys.p.rtl.uart.borrow();
         let arrival = self.s.arriving.map(|a| a.0);
         let start = line.to_chip.front().filter(|_| arrival.is_none()).map(|b| b.0.max(self.s.last_rx_end));
         let idle = self.s.quiet_since.filter(|_| arrival.is_none()).map(|q| q + self.cycles(sys, IDLE_BITS));
         // A time-out already signalled is no event.
-        let now = F4Hub::now(sys);
+        let now = crate::soc::Soc::now(sys);
         let timeout = self.timeout_at(sys).filter(|t| *t > now);
         [arrival, start, idle, timeout].into_iter().flatten().min()
     }
@@ -324,7 +323,7 @@ impl Peripheral for Uart {
     }
     fn reset_model(&mut self, sys: &System) {
         self.s = State::default();
-        sys.p.f4.rtl.uart.borrow_mut().baud = 0;
-        self.update(sys, F4Hub::now(sys));
+        sys.p.rtl.uart.borrow_mut().baud = 0;
+        self.update(sys, crate::soc::Soc::now(sys));
     }
 }

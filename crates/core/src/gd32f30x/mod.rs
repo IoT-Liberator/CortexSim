@@ -2,7 +2,7 @@
 //! Manual and the GD32F303xx datasheet (sources per register in
 //! docs/chips/GD32F303RC.md). The layout follows the STM32F1 family; the
 //! blocks whose register semantics match reuse the event-driven models of
-//! [`crate::f4`] (USART, TIMER, EXTI) behind a [`Slot`], the others are
+//! [`crate::st`] (USART, TIMER, EXTI) behind a [`Slot`], the others are
 //! written here.
 //!
 //! Every block sits in a [`Slot`], which reports what the register models
@@ -14,6 +14,7 @@
 pub mod adc;
 pub mod bkp;
 pub mod dma;
+mod family;
 pub mod fmc;
 pub mod gpio;
 pub mod i2c;
@@ -27,12 +28,14 @@ pub mod wdg;
 #[cfg(test)]
 mod tests;
 
+pub(crate) use family::Gd32F30x;
+
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 
 use crate::chip::{ChipDesc, Model, PeriphDesc};
-use crate::f4::dma::Beat;
-use crate::f4::F4Hub;
+use crate::soc::dma::Beat;
+use crate::st::Block as St;
 use crate::peripherals::Peripheral;
 use crate::system::System;
 
@@ -72,7 +75,7 @@ impl Block {
 }
 
 /// DMA request lines raised by the models of this module, as bits of
-/// `F4Hub::dma_requests` (the USARTs use `f4::dma::Request`, bits 0-9; bit
+/// `Soc::dma_requests` (the USARTs use `st::dma::Request`, bits 0-9; bit
 /// 31 is "a memory-to-memory channel is running").
 pub mod req {
     pub const SPI: u8 = 16;
@@ -89,13 +92,13 @@ pub mod req {
     }
 }
 
-/// State the GD32F30x models share, kept in the hub.
+/// State the GD32F30x models share (`sys.p.gd`).
 #[derive(Debug)]
 pub struct Shared {
     /// RCU enable registers by index (`rcu::AHB`, `APB1`, `APB2`, `ADDAPB1`).
     pub en: [Cell<u32>; 4],
     /// GPIO control registers (CTL0, CTL1) by port.
-    pub ctl: RefCell<[[u32; 2]; crate::f4::PORTS]>,
+    pub ctl: RefCell<[[u32; 2]; crate::st::PORTS]>,
     /// AFIO_PCF0 without SWJ_CFG, and the debug-port setting last written.
     pub pcf0: Cell<u32>,
     pub swj: Cell<u32>,
@@ -129,7 +132,7 @@ impl Default for Shared {
         analog[17] = 1489;
         Shared {
             en: Default::default(),
-            ctl: RefCell::new([gpio::CTL_RESET; crate::f4::PORTS]),
+            ctl: RefCell::new([gpio::CTL_RESET; crate::st::PORTS]),
             pcf0: Cell::new(0),
             swj: Cell::new(0),
             timer_out: Cell::new([0; 16]),
@@ -147,11 +150,11 @@ impl Default for Shared {
 
 /// A DMA request line goes to `level`.
 pub(crate) fn dma_line(sys: &System, bit: u8, level: bool) {
-    let hub = &sys.p.f4;
-    let v = hub.dma_requests.get();
+    let soc = &sys.p.soc;
+    let v = soc.dma_requests.get();
     let n = if level { v | 1 << bit } else { v & !(1 << bit) };
     if n != v {
-        hub.dma_requests.set(n);
+        soc.dma_requests.set(n);
         if level {
             sys.request_resched();
         }
@@ -160,11 +163,11 @@ pub(crate) fn dma_line(sys: &System, bit: u8, level: bool) {
 
 /// Virtual time now, in picoseconds.
 pub(crate) fn now_ps(sys: &System) -> u128 {
-    sys.p.f4.clocks.borrow().ps(F4Hub::now(sys))
+    sys.p.soc.clocks.borrow().ps(crate::soc::Soc::now(sys))
 }
 /// First cycle at which virtual time reaches `ps`.
 pub(crate) fn cycle_at(sys: &System, ps: u128) -> u64 {
-    sys.p.f4.clocks.borrow().cycle_at_ps(ps)
+    sys.p.soc.clocks.borrow().cycle_at_ps(ps)
 }
 pub(crate) const US: u128 = 1_000_000;
 pub(crate) const PS: u128 = 1_000_000_000_000;
@@ -241,9 +244,9 @@ pub fn build(block: Block, d: &PeriphDesc, chip: &'static ChipDesc) -> Box<dyn P
 /// Put a model of a GD32F30x chip behind its clock gate.
 pub fn adapt(d: &PeriphDesc, chip: &'static ChipDesc, inner: Box<dyn Peripheral>) -> Box<dyn Peripheral> {
     let (extra, narrow): (Extra, fn(u32, u8) -> bool) = match d.model {
-        Model::UsartV1 { index } => (Extra::Usart { index }, data_at_4),
-        Model::Tim { index, channels, advanced, .. } => (Extra::Timer { index, channels, advanced }, half),
-        Model::Exti { .. } => (Extra::Exti, word_only),
+        Model::St(St::Usart { index }) => (Extra::Usart { index }, data_at_4),
+        Model::St(St::Tim { index, channels, advanced, .. }) => (Extra::Timer { index, channels, advanced }, half),
+        Model::St(St::Exti { .. }) => (Extra::Exti, word_only),
         Model::Gd32F30x(b) => (
             Extra::None,
             match b {
@@ -267,7 +270,7 @@ impl Slot {
     /// give 0 and writes are dropped, and either is a strict error.
     fn clocked(&self, sys: &System, offset: u32, write: bool) -> bool {
         match self.gate {
-            Some((r, bit)) if sys.p.f4.gd.en[r].get() & bit == 0 => {
+            Some((r, bit)) if sys.p.gd.en[r].get() & bit == 0 => {
                 sys.strict_unmodelled(self.base + offset, write);
                 false
             }
@@ -332,7 +335,7 @@ impl Slot {
     }
 
     fn timer_write(&mut self, sys: &System, index: u8, channels: u8, advanced: bool, offset: u32, v: u32) {
-        // The reused F4 timer does more than was checked or wired up for
+        // The shared ST timer does more than was checked or wired up for
         // this family (its trigger and DMA signals do not reach here):
         // such settings are reported.
         let unmodelled = match offset {
@@ -370,7 +373,7 @@ impl Slot {
                 out |= 1 << c;
             }
         }
-        let gd = &sys.p.f4.gd;
+        let gd = &sys.p.gd;
         let mut t = gd.timer_out.get();
         if t[index as usize] != out {
             t[index as usize] = out;
@@ -396,7 +399,7 @@ impl Peripheral for Slot {
                 0
             }
             // A software event reads back until the line's PD is cleared.
-            Extra::Exti if offset == 0x10 => self.regs[0] & sys.p.f4.exti.borrow().pr,
+            Extra::Exti if offset == 0x10 => self.regs[0] & sys.p.st.exti.borrow().pr,
             _ => self.inner.read(sys, offset),
         }
     }
@@ -420,7 +423,7 @@ impl Peripheral for Slot {
                     sys.strict_unmodelled(self.base + offset, true);
                 }
                 if offset == 0x10 {
-                    self.regs[0] = (self.regs[0] & sys.p.f4.exti.borrow().pr) | v & 0x7_FFFF;
+                    self.regs[0] = (self.regs[0] & sys.p.st.exti.borrow().pr) | v & 0x7_FFFF;
                 }
                 self.inner.write(sys, offset, v);
                 // The RTC alarm needs an event only while line 17 listens.

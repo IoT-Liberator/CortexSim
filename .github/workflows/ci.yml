@@ -37,6 +37,23 @@ jobs:
       # installed above, as the protocol tests of cortexsim-run do.
       - run: cargo test --locked --release --no-fail-fast -p cortexsim-purifier --test cosim
 
+  # cortexsim-core in each configuration its features promise; the job above
+  # covers the default one.
+  features:
+    name: Core feature configurations
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: |
+          rustup toolchain install "$RUST_VERSION" --profile minimal --target thumbv7em-none-eabihf --target thumbv6m-none-eabi
+          rustup default "$RUST_VERSION"
+          test "$(rustup target list --installed | grep -c '^thumbv\(7em-none-eabihf\|6m-none-eabi\)$')" = 2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: tools/test-features.sh
+
   # The scenarios of all purifiers on the public firmware at a fixed
   # revision. The update test with the ESP32's side and the stock images are
   # not available here: their tests are marked ignored and reported so. With

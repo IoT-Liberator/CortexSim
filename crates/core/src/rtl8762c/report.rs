@@ -101,7 +101,7 @@ fn kernel(m: &Mcu, os: &Os, s: &mut String) {
     let fired: u64 = os.timers.values().map(|t| t.fired).sum();
     _ = writeln!(s, "timers: {}, ran out {fired} times  services: {}  calls into the application: {}", os.timers.len(), os.services, os.calls_made);
     _ = writeln!(s, "stored data: {} reads, {} writes  flash writes: {}", os.nv_reads, os.nv_writes, os.flash_writes);
-    let rtl = &m.sys.p.f4.rtl;
+    let rtl = &m.sys.p.rtl;
     let line = rtl.uart.borrow();
     _ = writeln!(s, "UART0: {} Bd, {} bytes sent, {} overruns", line.baud, line.from_chip.len(), line.overruns);
 }
@@ -154,7 +154,7 @@ fn describe(m: &Mcu, stop: &Stop, s: &mut String) {
 
     let errors = m.sys.strict.errors.borrow();
     let mut by: BTreeMap<(u32, bool), (StrictKind, u64, u64)> = BTreeMap::new();
-    for e in errors.iter().filter(|e| !m.sys.p.f4.rtl.in_rom(e.addr)) {
+    for e in errors.iter().filter(|e| !m.sys.p.in_host_rom(e.addr)) {
         by.entry((e.addr, e.write)).or_insert((e.kind, 0, e.at)).1 += 1;
     }
     _ = writeln!(s, "addresses without a model: {}", by.len());

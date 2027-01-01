@@ -11,7 +11,7 @@
 
 use super::{Device, Io};
 use cortexsim_core::f4::{PinEvent, SpiDevice};
-use cortexsim_core::system::System;
+use cortexsim_core::soc::Context;
 
 pub const COLUMNS: usize = 80;
 pub const ROWS: usize = 160;
@@ -173,11 +173,10 @@ impl Ssd1320 {
 }
 
 impl SpiDevice for Ssd1320 {
-    fn transfer(&mut self, sys: &System, mosi: u8) -> u8 {
-        let f4 = &sys.p.f4;
-        if self.in_reset || f4.level(self.cs.0, self.cs.1) {
+    fn transfer(&mut self, ctx: &dyn Context, mosi: u8) -> u8 {
+        if self.in_reset || ctx.pin_level(self.cs.0, self.cs.1) {
             self.ignored_bytes += 1;
-        } else if f4.level(self.dc.0, self.dc.1) {
+        } else if ctx.pin_level(self.dc.0, self.dc.1) {
             self.data(mosi);
         } else {
             self.command(mosi);

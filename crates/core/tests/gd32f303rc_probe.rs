@@ -6,12 +6,13 @@
 //! GD32F303xx datasheet (DS) and the ARMv7-M architecture manual, not from
 //! what the models give. Nothing here was checked on silicon.
 
+#![cfg(feature = "gd32f30x")]
+
 use cortexsim_core::chip::GD32F303RC;
 use cortexsim_core::cpu::mem::Memory;
-use cortexsim_core::f4::{I2cDevice, SpiDevice, Wave};
+use cortexsim_core::soc::{I2cDevice, SpiDevice, Wave};
 use cortexsim_core::gd32f30x::rcu;
 use cortexsim_core::mcu::{Mcu, Stop};
-use cortexsim_core::system::System;
 use std::cell::RefCell;
 use std::path::PathBuf;
 use std::process::Command;
@@ -63,11 +64,11 @@ struct Regs {
     first: bool,
 }
 impl I2cDevice for Regs {
-    fn start(&mut self, _: &System, read: bool) -> bool {
+    fn start(&mut self, _: &dyn cortexsim_core::soc::Context, read: bool) -> bool {
         self.first = !read;
         true
     }
-    fn write(&mut self, _: &System, b: u8) -> bool {
+    fn write(&mut self, _: &dyn cortexsim_core::soc::Context, b: u8) -> bool {
         if std::mem::take(&mut self.first) {
             self.ptr = b as usize;
         } else {
@@ -76,17 +77,17 @@ impl I2cDevice for Regs {
         }
         true
     }
-    fn read(&mut self, _: &System) -> u8 {
+    fn read(&mut self, _: &dyn cortexsim_core::soc::Context) -> u8 {
         self.ptr += 1;
         self.mem[self.ptr - 1]
     }
-    fn stop(&mut self, _: &System) {}
+    fn stop(&mut self, _: &dyn cortexsim_core::soc::Context) {}
 }
 
 /// Answers each byte with its complement.
 struct Not(Vec<u8>);
 impl SpiDevice for Not {
-    fn transfer(&mut self, _: &System, mosi: u8) -> u8 {
+    fn transfer(&mut self, _: &dyn cortexsim_core::soc::Context, mosi: u8) -> u8 {
         self.0.push(mosi);
         !mosi
     }
@@ -103,16 +104,16 @@ fn the_probe_observes_what_the_manual_says() {
     let Some(elf) = build(FULL) else { return };
     let mut m = Mcu::new(&GD32F303RC);
     let hub = &m.sys.clone().p;
-    let hub = &hub.f4;
+    let (soc, hub) = (&hub.soc, &hub.st);
     hub.hse_hz.set(8_000_000);
     let regs = Rc::new(RefCell::new(Regs { mem: std::array::from_fn(|i| 0x10 + i as u8), ptr: 0, first: false }));
-    hub.i2c_devs.borrow_mut()[1].push((0x50, regs.clone()));
+    soc.i2c_devs.borrow_mut()[1].push((0x50, regs.clone()));
     let spi = Rc::new(RefCell::new(Not(Vec::new())));
-    hub.spi_devs.borrow_mut()[2] = Some(spi.clone());
+    soc.spi_devs.borrow_mut()[2] = Some(spi.clone());
     hub.uart_rx.borrow_mut()[1].extend(*b"ping");
     hub.uart_rx.borrow_mut()[3].extend(*b"idle!");
     {
-        let mut a = hub.gd.analog.borrow_mut();
+        let mut a = m.sys.p.gd.analog.borrow_mut();
         (a[1], a[10], a[17]) = (0x123, 0xFED, 0x5D1);
     }
     for (a, d) in segments(&elf) {
@@ -216,8 +217,8 @@ fn the_probe_observes_what_the_manual_says() {
 fn the_shared_part_gives_the_same_results() {
     let Some(elf) = build(SHARED) else { return };
     let mut m = Mcu::new(&GD32F303RC);
-    m.sys.p.f4.uart_rx.borrow_mut()[1].extend(*b"ping");
-    m.sys.p.f4.spi_devs.borrow_mut()[2] = Some(Rc::new(RefCell::new(Not(Vec::new()))));
+    m.sys.p.st.uart_rx.borrow_mut()[1].extend(*b"ping");
+    m.sys.p.soc.spi_devs.borrow_mut()[2] = Some(Rc::new(RefCell::new(Not(Vec::new()))));
     for (a, d) in segments(&elf) {
         m.load(d, a);
     }

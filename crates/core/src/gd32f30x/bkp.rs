@@ -29,7 +29,7 @@ impl Bkp {
     }
 
     fn sync(&mut self, sys: &System) {
-        let e = sys.p.f4.backup_resets.get();
+        let e = sys.p.st.backup_resets.get();
         if e != self.epoch {
             *self = Bkp { epoch: e, ..Bkp::new(self.base) };
         }
@@ -54,7 +54,7 @@ impl Peripheral for Bkp {
 
     fn write(&mut self, sys: &System, offset: u32, v: u32) {
         self.sync(sys);
-        if !sys.p.f4.backup_writable.get() {
+        if !sys.p.st.backup_writable.get() {
             return;
         }
         match (offset, slot(offset)) {

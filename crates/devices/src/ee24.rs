@@ -18,8 +18,8 @@
 //! read transfer from now, `noisy` changes the first byte of every read
 //! transfer.
 
-use cortexsim_core::f4::{F4Hub, I2cDevice};
-use cortexsim_core::system::System;
+use cortexsim_core::f4::I2cDevice;
+use cortexsim_core::soc::Context;
 
 pub struct Ee24 {
     pub memory: Vec<u8>,
@@ -43,10 +43,6 @@ pub struct Ee24 {
     pub write_cycles: u64,
     pub busy_nacks: u64,
     pub aborted_writes: u64,
-}
-
-fn now_ps(sys: &System) -> u64 {
-    sys.p.f4.ps(F4Hub::now(sys))
 }
 
 impl Ee24 {
@@ -115,7 +111,7 @@ impl Ee24 {
 
     /// End of a write transfer: `stop` true for STOP, false for a repeated
     /// START.
-    fn end_write(&mut self, sys: &System, stop: bool) {
+    fn end_write(&mut self, ctx: &dyn Context, stop: bool) {
         if !self.in_write {
             return;
         }
@@ -146,7 +142,7 @@ impl Ee24 {
         self.write_log.push((addr, data));
         self.ptr = base + col;
         self.write_cycles += 1;
-        self.busy_until_ps = now_ps(sys) + self.t_wr_us * 1_000_000;
+        self.busy_until_ps = ctx.now_ps() + self.t_wr_us * 1_000_000;
     }
 }
 
@@ -157,9 +153,9 @@ impl Default for Ee24 {
 }
 
 impl I2cDevice for Ee24 {
-    fn start(&mut self, sys: &System, read: bool) -> bool {
-        self.end_write(sys, false);
-        if self.busy(now_ps(sys)) {
+    fn start(&mut self, ctx: &dyn Context, read: bool) -> bool {
+        self.end_write(ctx, false);
+        if self.busy(ctx.now_ps()) {
             self.busy_nacks += 1;
             return false;
         }
@@ -172,13 +168,13 @@ impl I2cDevice for Ee24 {
         }
         true
     }
-    fn write(&mut self, _sys: &System, byte: u8) -> bool {
+    fn write(&mut self, _ctx: &dyn Context, byte: u8) -> bool {
         if self.in_write {
             self.rx.push(byte);
         }
         true
     }
-    fn read(&mut self, _sys: &System) -> u8 {
+    fn read(&mut self, _ctx: &dyn Context) -> u8 {
         let mut b = self.memory[self.ptr];
         self.ptr = (self.ptr + 1) & self.mask();
         self.read_bytes += 1;
@@ -196,14 +192,15 @@ impl I2cDevice for Ee24 {
         }
         b
     }
-    fn stop(&mut self, sys: &System) {
-        self.end_write(sys, true);
+    fn stop(&mut self, ctx: &dyn Context) {
+        self.end_write(ctx, true);
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use cortexsim_core::system::System;
     use cortexsim_core::chip::STM32F412RE;
     use cortexsim_core::mcu::Mcu;
 

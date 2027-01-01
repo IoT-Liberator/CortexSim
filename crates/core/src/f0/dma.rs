@@ -9,7 +9,7 @@
 
 use super::Req;
 use crate::chip::ChipDesc;
-use crate::f4::dma::Beat;
+use crate::soc::dma::Beat;
 use crate::peripherals::Peripheral;
 use crate::system::System;
 use std::cell::Cell;
@@ -111,10 +111,10 @@ impl Dma {
 
     fn update(&mut self, sys: &System) {
         for (i, c) in self.ch.iter().enumerate() {
-            sys.p.f4.irq_level(sys, self.irqs[i], self.base + 1 + i as u32, c.flags & c.ccr & 0xE != 0);
+            sys.p.soc.irq_level(sys, self.irqs[i], self.base + 1 + i as u32, c.flags & c.ccr & 0xE != 0);
         }
         let any = self.ch.iter().any(|c| c.enabled() && c.ccr & 1 << 14 != 0 && c.cndtr != 0);
-        let f = &sys.p.f4.dma_requests;
+        let f = &sys.p.soc.dma_requests;
         f.set(if any { f.get() | M2M } else { f.get() & !M2M });
     }
 
@@ -153,7 +153,7 @@ impl Peripheral for Dma {
 
     fn write(&mut self, sys: &System, offset: u32, v: u32) {
         if self.req.is_none() {
-            self.req = Some((sys.p.f4.f0.req.clone(), sys.p.f4.f0.cfgr1.clone()));
+            self.req = Some((sys.p.f0.req.clone(), sys.p.f0.cfgr1.clone()));
         }
         match offset {
             0x04 => {
@@ -262,7 +262,7 @@ impl Peripheral for Dma {
             }
         }
         if c.ccr & 1 << 14 == 0 {
-            sys.p.f4.f0.dma_served(sys, self.serving[i]);
+            sys.p.f0.dma_served(sys, self.serving[i]);
         }
         self.update(sys);
     }
@@ -273,9 +273,9 @@ impl Peripheral for Dma {
         let left = self.ch.iter().any(|c| c.enabled() && c.ccr & 1 << 14 != 0 && c.cndtr != 0);
         let err = (0..5).any(|i| {
             let s = (self.irqs[i], self.base + 1 + i as u32);
-            self.ch[i].flags & self.ch[i].ccr & 8 != 0 && !sys.p.f4.irq_levels.borrow().contains(&s)
+            self.ch[i].flags & self.ch[i].ccr & 8 != 0 && !sys.p.soc.irq_levels.borrow().contains(&s)
         });
-        (left || err).then(|| crate::f4::F4Hub::now(sys))
+        (left || err).then(|| crate::soc::Soc::now(sys))
     }
     fn service(&mut self, sys: &System, _now: u64) {
         self.update(sys);
@@ -355,7 +355,7 @@ mod tests {
             w(&m, 0x4001_3808, 1 << 7);
             w(&m, 0x4001_3800, 1 << 3 | 1);
             run(&mut m, 2000);
-            assert_eq!(m.sys.p.f4.uart_tx.borrow()[1].len(), 1);
+            assert_eq!(m.sys.p.st.uart_tx.borrow()[1].len(), 1);
             assert_clean(&m);
         }
     }

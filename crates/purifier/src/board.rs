@@ -14,6 +14,8 @@ use cortexsim_devices::record;
 pub use cortexsim_host::reset::AfterReset;
 use cortexsim_core::chip::STM32F412RE;
 use cortexsim_core::mcu::{Mcu, Stop};
+use cortexsim_core::board::Board as _;
+use cortexsim_core::soc::Context as _;
 use cortexsim_core::system::System;
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -135,7 +137,7 @@ impl Board {
         for s in &elf.segments {
             mcu.load(&s.data, s.paddr);
         }
-        let hub = &mcu.sys.p.f4;
+        let hub = &mcu.sys.p.st;
         if opts.instant_log_uart {
             hub.uart_instant_tx.set(1 << 2);
         }
@@ -153,12 +155,11 @@ impl Board {
         // OLED: CS PB12, D/C PB14, RES# PC6.
         let oled = Rc::new(RefCell::new(Ssd1327::new((1, 12), (1, 14), (2, 6))));
         {
-            let mut i2c = hub.i2c_devs.borrow_mut();
-            i2c[1].push((0x44, sht.clone()));
-            i2c[1].push((0x50, ee.clone()));
-            i2c[1].push((crate::devices::clrc663::ADDRESS, rfid.clone()));
-            i2c[3].push((0x10, touch.clone()));
-            hub.spi_devs.borrow_mut()[2] = Some(oled.clone());
+            mcu.sys.attach_i2c(1, 0x44, sht.clone());
+            mcu.sys.attach_i2c(1, 0x50, ee.clone());
+            mcu.sys.attach_i2c(1, crate::devices::clrc663::ADDRESS, rfid.clone());
+            mcu.sys.attach_i2c(3, 0x10, touch.clone());
+            mcu.sys.attach_spi(2, oled.clone());
         }
         hub.i2c_wire(&mcu.sys, 1, (1, 6), (1, 7));
         hub.i2c_wire(&mcu.sys, 3, (0, 8), (2, 9));
@@ -177,9 +178,9 @@ impl Board {
             door.borrow_mut().changes = 0;
             button.borrow_mut().changes = 0;
         }
-        hub.drive_pin(&sys, 2, 7, Some(false));
-        hub.drive_pin(&sys, 0, 0, Some(false));
-        hub.pin_events.borrow_mut().clear();
+        sys.drive_pin(2, 7, Some(false));
+        sys.drive_pin(0, 0, Some(false));
+        sys.take_pin_events();
         // PM sensor on USART6, SET line PA15.
         let pms = Rc::new(RefCell::new(Pms::new(6, USART6, (0, 15), particle_sensor(0x42))));
         pms.borrow_mut().period_ms = opts.pms_period_ms;
@@ -234,7 +235,7 @@ impl Board {
 
     /// Virtual time now (ps).
     pub fn now_ps(&self) -> u64 {
-        self.mcu.sys.p.f4.ps(self.mcu.now())
+        self.mcu.sys.ps(self.mcu.now())
     }
     /// Virtual time now (us), as the Renode models report it.
     pub fn now_us(&self) -> u64 {
@@ -298,9 +299,7 @@ impl Board {
         let devices = self.devices.clone();
         let stop = {
             let mut hook = |sys: &System, now: u64| -> Result<Option<u64>, ()> {
-                let clocks = sys.p.f4.clocks.borrow();
-                let ms_now = clocks.ns(now) / 1_000_000;
-                drop(clocks);
+                let ms_now = sys.ps(now) / 1_000_000_000;
                 // Serial output and pin changes into the trace.
                 devices.deliver(sys, |o| {
                     record(&mut trace, &mut serial, &o);
@@ -309,14 +308,13 @@ impl Board {
                     }
                 });
                 // Devices due now act; the earliest next action bounds the slice.
-                let now_ps = sys.p.f4.ps(now);
+                let now_ps = sys.ps(now);
                 let next_dev = devices.act(sys, now_ps);
                 if step != 0 && ms_now >= next_pump {
                     let reply = host.pump(ms_now, &pending_rx);
                     pending_rx.clear();
                     if !reply.is_empty() {
-                        sys.p.f4.uart_rx.borrow_mut()[1].extend(reply);
-                        sys.p.rx_byte(sys, USART1, 0);
+                        sys.uart_send(1, USART1, &reply).expect("ST USARTs");
                     }
                     next_pump = ms_now - ms_now % step + step;
                 }
@@ -328,7 +326,7 @@ impl Board {
                 if wish_ps == u128::MAX {
                     return Ok(None);
                 }
-                Ok(Some(sys.p.f4.clocks.borrow().cycle_at_ps(wish_ps).max(now + 1)))
+                Ok(Some(sys.cycle_at_ps(wish_ps).max(now + 1)))
             };
             // The clock tree can change while running: aim at the target
             // time under the current clocks and go again until reached.

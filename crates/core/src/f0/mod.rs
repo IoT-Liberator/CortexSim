@@ -15,6 +15,7 @@ pub mod adc;
 pub mod dma;
 pub mod exti;
 pub mod flash;
+mod family;
 pub mod gpio;
 pub mod i2c;
 pub mod misc;
@@ -26,12 +27,13 @@ pub mod usart;
 #[cfg(test)]
 pub(crate) mod testkit;
 
+pub(crate) use family::Stm32F0;
+
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use crate::chip::{ChipDesc, PeriphDesc};
-use crate::f4::Clocks;
-use crate::f4::F4Hub;
+use crate::st::{Clocks, Hooks};
 use crate::peripherals::Peripheral;
 use crate::system::System;
 
@@ -149,24 +151,18 @@ pub const CHN: u8 = 4;
 /// `TimPin::channel` of a break input.
 pub const BKIN: u8 = 7;
 
+/// The shared pins and EXTI lines as the F0 hears them.
+pub(crate) const HOOKS: Hooks = Hooks {
+    pin_edge: |sys, port, pin, level| sys.p.f0.pin_edge(sys, port, pin, level),
+    event: |sys| sys.p.soc.core.event.set(true),
+};
+
 /// F0 state outside the bus borrow.
 pub struct F0Hub {
-    /// The chip is of this family.
-    pub on: bool,
     /// Per-machine assumptions about reserved timer word probes.
     pub timer_bus: tim::TimerBus,
-    /// SYSCFG_CFGR1.MEM_MODE: what address 0 shows.
-    pub mem_mode: Cell<u8>,
-    /// Cycle until which the flash stalls accesses.
-    pub flash_busy_until: Cell<u64>,
     /// FLASH_ACR.LATENCY.
     pub latency: Cell<u32>,
-    /// The access in progress ends in a bus error (HardFault).
-    pub bus_error: Cell<bool>,
-    /// An EXTI event line pulsed (wakes WFE).
-    pub event: Cell<bool>,
-    /// Option bytes at 0x1FFF_F800 (value, complement pairs).
-    pub options: Cell<Option<[u8; 12]>>,
     /// RCC enable registers: AHB, APB2, APB1.
     pub enr: Cell<[u32; 3]>,
     /// SYSCFG_CFGR1 (DMA remap bits), shared with the DMA model.
@@ -199,18 +195,17 @@ pub struct F0Hub {
     pub hsi14_auto: Cell<bool>,
 }
 
+impl Default for F0Hub {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl F0Hub {
-    pub fn new(chip: Option<&ChipDesc>) -> Self {
-        let on = chip.is_some_and(|c| c.family == crate::chip::Family::Stm32F0);
+    pub fn new() -> Self {
         F0Hub {
-            on,
             timer_bus: tim::TimerBus::default(),
-            mem_mode: Cell::new(0),
-            flash_busy_until: Cell::new(0),
             latency: Cell::new(0),
-            bus_error: Cell::new(false),
-            event: Cell::new(false),
-            options: Cell::new(on.then_some(flash::OPTIONS_FACTORY)),
             enr: Cell::new(rcc::ENR_RESET),
             cfgr1: Rc::default(),
             req: Rc::default(),
@@ -226,13 +221,6 @@ impl F0Hub {
             hsi14: Cell::new(false),
             hsi14_auto: Cell::new(true),
         }
-    }
-
-    /// Option byte area read (None: `a` is outside it).
-    pub fn option_read(&self, a: u32, size: u8) -> Option<u32> {
-        let o = a.wrapping_sub(flash::OPTIONS_BASE) as usize;
-        let b = self.options.get()?;
-        (o < b.len()).then(|| (0..size as usize).fold(0, |v, i| v | u32::from(b[o + i]) << (8 * i)))
     }
 
     /// Request line `r` goes to `level` (peripherals with level requests).
@@ -273,15 +261,15 @@ impl F0Hub {
 
     /// Tell the runner whether the DMA has anything to look at.
     fn sync_flag(&self, sys: &System) {
-        let f = &sys.p.f4.dma_requests;
+        let f = &sys.p.soc.dma_requests;
         f.set(if self.req.get() != 0 { f.get() | 1 << 30 } else { f.get() & !(1 << 30) });
     }
 
     /// A pin changed its level: tell the timer whose input it is.
     pub fn pin_edge(&self, sys: &System, port: u8, pin: u8, level: bool) {
-        if let Some((timer, channel)) = sys.p.f4.pin_timer(port, pin) {
+        if let Some((timer, channel)) = sys.p.st.pin_timer(port, pin) {
             if channel < CHN || channel == BKIN {
-                self.edges.borrow_mut().push(Edge { timer, channel, level, cycle: F4Hub::now(sys) });
+                self.edges.borrow_mut().push(Edge { timer, channel, level, cycle: crate::soc::Soc::now(sys) });
                 sys.request_resched();
             }
         }
@@ -290,16 +278,16 @@ impl F0Hub {
 
 /// Virtual time now, in ps.
 pub fn now_ps(sys: &System) -> u128 {
-    ps_at(sys, F4Hub::now(sys))
+    ps_at(sys, crate::soc::Soc::now(sys))
 }
 pub fn ps_at(sys: &System, cycle: u64) -> u128 {
-    sys.p.f4.clocks.borrow().ps(cycle)
+    sys.p.soc.clocks.borrow().ps(cycle)
 }
 pub fn cycle_of(sys: &System, ps: u128) -> u64 {
-    sys.p.f4.clocks.borrow().cycle_at_ps(ps)
+    sys.p.soc.clocks.borrow().cycle_at_ps(ps)
 }
 pub fn clocks(sys: &System) -> Clocks {
-    sys.p.f4.clocks.borrow().current()
+    Clocks::from(sys.p.soc.clocks.borrow().current())
 }
 pub fn min_event(a: Option<u64>, b: Option<u64>) -> Option<u64> {
     match (a, b) {
@@ -346,7 +334,7 @@ struct Gated {
 
 impl Gated {
     fn enabled(&self, sys: &System) -> bool {
-        self.gate.map_or(true, |(r, bit)| sys.p.f4.f0.enr.get()[r] & bit != 0)
+        self.gate.map_or(true, |(r, bit)| sys.p.f0.enr.get()[r] & bit != 0)
     }
     fn clocked(&self, sys: &System, offset: u32, write: bool) -> bool {
         let on = self.enabled(sys);
@@ -368,7 +356,7 @@ impl Peripheral for Gated {
         // Only aligned word transactions reach this path. Never extend an
         // assumption about a reserved word to byte or halfword accesses.
         if self.timer {
-            if let Some(value) = sys.p.f4.f0.timer_bus.read(self.base + offset) {
+            if let Some(value) = sys.p.f0.timer_bus.read(self.base + offset) {
                 return value;
             }
         }
@@ -378,7 +366,7 @@ impl Peripheral for Gated {
         if !self.clocked(sys, offset, true) {
             return;
         }
-        if self.timer && sys.p.f4.f0.timer_bus.write(self.base + offset, v) {
+        if self.timer && sys.p.f0.timer_bus.write(self.base + offset, v) {
             return;
         }
         self.inner.write(sys, offset, v)
@@ -450,7 +438,7 @@ impl Peripheral for Gated {
     fn system_reset(&mut self, sys: &System) {
         self.inner.system_reset(sys)
     }
-    fn dma_next(&mut self, requests: u32) -> Option<crate::f4::dma::Beat> {
+    fn dma_next(&mut self, requests: u32) -> Option<crate::soc::dma::Beat> {
         self.inner.dma_next(requests)
     }
     fn dma_done(&mut self, sys: &System, stream: usize) {

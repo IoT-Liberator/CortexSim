@@ -2,12 +2,15 @@
 //! event-driven models. New code of this repository.
 
 use super::{fpu_regs::FpuRegs, scb::Scb, Peripheral, Peripherals};
-use crate::chip::{ChipDesc, Model};
+use crate::chip::ChipDesc;
 use crate::ext_devices::ExtDevices;
-use crate::f4;
-use crate::bus::Bus;
 use crate::system::System;
 use std::cell::RefCell;
+
+// What this bus takes from the shared ST layer, or nothing in its place.
+#[cfg_attr(feature = "st", path = "chip_bus/with_st.rs")]
+#[cfg_attr(not(feature = "st"), path = "chip_bus/without_st.rs")]
+mod st_side;
 
 impl Peripherals {
     /// The bus of a described chip: the Cortex-M core peripherals (NVIC,
@@ -15,38 +18,19 @@ impl Peripherals {
     /// M4F) plus one model per table entry. Every other address is
     /// unmapped and reported in strict mode.
     pub fn from_chip(chip: &'static ChipDesc, gpio: super::gpio::GpioPorts, ext: &ExtDevices) -> Self {
-        let mut ps = Peripherals {
-            bus: RefCell::new(Bus::new()),
-            nvic: RefCell::new({
-                let mut n = super::nvic::Nvic::default();
-                n.strict_order = true;
-                n
-            }),
-            gpio: RefCell::new(gpio),
-            rcc_enrs: RefCell::new((0, 0, 0)),
-            backup: RefCell::default(),
-            flash: RefCell::default(),
-            flash_ready: core::cell::Cell::new(0),
-            dbp: core::cell::Cell::new(false),
-            board_hz: core::cell::Cell::new(None),
-            actrl: core::cell::Cell::new(0),
-            f4: f4::F4Hub::new(Some(chip)),
-            chip: Some(chip),
-            fpexc: core::cell::Cell::new(true),
-        };
-        ps.f4.timer_pins.set(chip.timer_pins);
+        let family = crate::family::of(chip.family);
+        debug_assert_eq!(family.identity(), chip.family);
+        let policies = family.policies();
+        let mut ps = Peripherals::blank(gpio, crate::soc::Soc::new(chip.reset_clocks));
+        ps.nvic.get_mut().strict_order = true;
+        #[cfg(feature = "rtl8762c")]
         {
-            let mut ports = ps.f4.ports.borrow_mut();
-            for (i, port) in ports.iter_mut().enumerate() {
-                *port = if ps.f4.f0.on { crate::f0::gpio::reset_state(i as u8) } else { f4::gpio::reset_state(i as u8) };
-            }
+            ps.rtl = crate::rtl8762c::Shared::new(Some(chip));
         }
-        if ps.f4.f0.on {
-            ps.f4.exti.borrow_mut().imr = crate::f0::exti::IMR_RESET;
-        }
-        if chip.family == crate::chip::Family::Gd32F30x {
-            crate::gd32f30x::gpio::init(&ps.f4);
-        }
+        ps.policies = policies;
+        ps.chip = Some(chip);
+        ps.set_up_st(chip, family);
+        family.power_on(&ps);
         ps.nvic.get_mut().set_chip_rules(chip);
         let bus = ps.bus.get_mut();
         let core: [(&str, u32, u32); 4] = [
@@ -75,51 +59,12 @@ impl Peripherals {
             bus.register(0xE000_EF30, 0xE000_EF50, false, Box::new(FpuRegs::default()));
         }
         for d in chip.periphs {
-            let irq = |i: usize| d.irqs.get(i).copied().unwrap_or(0xFFFF);
-            let p: Box<dyn Peripheral> = match d.model {
-                Model::F4Rcc => Box::new(f4::rcc::Rcc::new()),
-                Model::F4Flash => Box::new(f4::flash::Flash::new()),
-                Model::GpioV2 { port } => Box::new(f4::gpio::GpioPort::new(port, d.base)),
-                Model::F4Syscfg => Box::new(f4::exti::Syscfg::new(d.base)),
-                Model::Exti { lines } => Box::new(f4::exti::Exti::new(d.base, lines)),
-                Model::UsartV1 { index } => Box::new(f4::usart::Usart::new(index, d.base, irq(0))),
-                Model::I2cV1 { index, .. } => Box::new(f4::i2c::I2c::new(index, d.base, irq(0), irq(1))),
-                Model::SpiV1 { index } => Box::new(f4::spi::Spi::new(index, d.base, irq(0))),
-                Model::Tim { index, bits, channels, advanced } => {
-                    let up = irq(0);
-                    let cc = if d.irqs.len() > 1 { irq(1) } else { up };
-                    let mut t = f4::tim::Tim::new(index, d.base, bits == 32, channels, advanced, up, cc);
-                    // Advanced timers: break, then trigger and commutation.
-                    t.set_break_irqs(irq(2), irq(3));
-                    t.run_at_zero(chip.family == crate::chip::Family::Gd32F30x);
-                    Box::new(t)
-                }
-                Model::Iwdg => Box::new(f4::misc::Iwdg::new(d.base)),
-                Model::F4Pwr => Box::new(f4::misc::Pwr::new(d.base)),
-                Model::F4Rtc => Box::new(f4::rtc::Rtc::new(d.base, irq(0), irq(1))),
-                Model::F4Dma { index } => Box::new(f4::dma::Dma::new(index, d.base, d.irqs)),
-                Model::F4Adc => Box::new(f4::adc::Adc::new(d.base, irq(0))),
-                Model::F4Crc => Box::new(f4::extra::Crc::new(d.base)),
-                Model::F4Wwdg => Box::new(f4::extra::Wwdg::new(d.base, irq(0))),
-                Model::F4Rng => Box::new(f4::extra::Rng::new(d.base, irq(0))),
-                Model::F0(k) => crate::f0::build(k, d, chip),
-                Model::F4Dbgmcu => Box::new(f4::misc::Dbgmcu::new(d.base, chip.idcode)),
-                Model::Gd32F30x(b) => crate::gd32f30x::build(b, d, chip),
-                Model::Rtl(k) => crate::rtl8762c::build(k, d, &ps.f4.rtl),
-            };
-            let p = match chip.family {
-                crate::chip::Family::Gd32F30x => crate::gd32f30x::adapt(d, chip, p),
-                _ => p,
-            };
-            bus.register(d.base, d.base + d.size, false, p);
+            let p = d.model.build(d, chip, &ps);
+            let p = family.adapt(d, chip, p);
+            ps.bus.get_mut().register(d.base, d.base + d.size, false, p);
         }
-        bus.finish_assert_no_overlap();
-        if chip.family == crate::chip::Family::Stm32F4 {
-            let enr = f4::rcc::Rcc::new();
-            for i in 0..5 {
-                ps.chip_gates(0, i, enr.enr(i as usize));
-            }
-        }
+        ps.bus.get_mut().finish_assert_no_overlap();
+        family.bus_built(&ps);
         ps
     }
 
@@ -128,7 +73,7 @@ impl Peripherals {
     /// every peripheral clocked. A model without its clock stands still.
     pub fn chip_gates(&self, now: u64, idx: u8, enr: u32) {
         let Some(chip) = self.chip else { return };
-        self.f4.sig.scheduled.borrow_mut().clear();
+        self.soc.scheduled.borrow_mut().clear();
         let bus = self.bus.borrow();
         for g in chip.gates.iter().filter(|g| g.reg == idx) {
             if let Some(s) = chip.find(g.name).and_then(|d| bus.get(d.base)) {
@@ -154,10 +99,10 @@ impl Peripherals {
     }
 
     /// Bring one model of the chip to now.
-    pub fn f4_service(&self, sys: &System, name: &str) {
+    pub fn service_model(&self, sys: &System, name: &str) {
         if let Some(raw) = self.slot_by_name(name) {
             if let Ok(mut p) = unsafe { &*raw }.try_borrow_mut() {
-                p.service(sys, f4::F4Hub::now(sys));
+                p.service(sys, crate::soc::Soc::now(sys));
             }
         }
     }
@@ -179,7 +124,7 @@ impl Peripherals {
                 }
             }
         }
-        self.f4.sig.discard();
+        self.discard_signals();
     }
 
     /// PWR_CSR as software would read it.
@@ -214,7 +159,7 @@ impl Peripherals {
 
     /// Run `f` on every slot that may have events (see `Signals::scheduled`).
     fn each_scheduled(&self, mut f: impl FnMut(&RefCell<Box<dyn Peripheral>>)) {
-        if self.f4.sig.scheduled.borrow().is_empty() {
+        if self.soc.scheduled.borrow().is_empty() {
             let bus = self.bus.borrow();
             // The core models have no events, but the ARMv6-M system space
             // includes its SysTick.
@@ -223,12 +168,12 @@ impl Peripherals {
                 let s = bus.slot_at(*i);
                 self.is_running(s) && (s.start < 0xE000_0000 || m0) && s.peripheral.borrow().schedules()
             };
-            *self.f4.sig.scheduled.borrow_mut() = (0..bus.len()).filter(on).collect();
+            *self.soc.scheduled.borrow_mut() = (0..bus.len()).filter(on).collect();
         }
         let mut k = 0;
         loop {
             // Not held across `f`: a model may change a clock gate.
-            let raw: *const RefCell<Box<dyn Peripheral>> = match self.f4.sig.scheduled.borrow().get(k) {
+            let raw: *const RefCell<Box<dyn Peripheral>> = match self.soc.scheduled.borrow().get(k) {
                 Some(&i) => &self.bus.borrow().slot_at(i).peripheral,
                 None => return,
             };
@@ -257,7 +202,7 @@ impl Peripherals {
         }
     }
 
-    fn slot_by_name(&self, name: &str) -> Option<*const RefCell<Box<dyn Peripheral>>> {
+    pub(crate) fn slot_by_name(&self, name: &str) -> Option<*const RefCell<Box<dyn Peripheral>>> {
         let d = self.chip?.find(name)?;
         let bus = self.bus.borrow();
         bus.get(d.base).map(|s| &s.peripheral as *const _)
@@ -293,37 +238,14 @@ impl Peripherals {
         self.nvic.borrow_mut().maybe_set_systick_intr_pending(now);
     }
 
-    /// Hand queued signals (`f4::signals`) to the models listening.
-    fn deliver_signals(&self, sys: &System) {
-        // A ring of timers triggering each other within a cycle would never
-        // end; the bound only cuts such a ring.
-        for _ in 0..10_000 {
-            let Some((cycle, ev)) = self.f4.sig.pop() else { return };
-            let mut i = 0;
-            while let Some((base, bits)) = self.f4.sig.listener(i) {
-                i += 1;
-                if bits & ev.bit() == 0 {
-                    continue;
-                }
-                let raw = self.bus.borrow().get(base).filter(|s| self.is_running(s)).map(|s| &s.peripheral as *const RefCell<Box<dyn Peripheral>>);
-                if let Some(raw) = raw {
-                    // SAFETY: as in `each_slot`.
-                    if let Ok(mut p) = unsafe { &*raw }.try_borrow_mut() {
-                        p.hw_event(sys, cycle, ev);
-                    }
-                }
-            }
-        }
-    }
-
     /// RCC reset bits rising in register `idx` (AHB1/AHB2/AHB3/APB1/APB2).
-    pub fn f4_reset_gated(&self, sys: &System, idx: usize, bits: u32) {
+    pub fn reset_gated(&self, sys: &System, idx: usize, bits: u32) {
         let Some(chip) = self.chip else { return };
         for g in chip.gates.iter().filter(|g| usize::from(g.reg) == idx && bits & (1 << g.bit) != 0) {
             if let Some(raw) = self.slot_by_name(g.name) {
                 if let Ok(mut p) = unsafe { &*raw }.try_borrow_mut() {
                     p.reset_model(sys);
-                    self.restart_off_time(g.name, f4::F4Hub::now(sys));
+                    self.restart_off_time(g.name, crate::soc::Soc::now(sys));
                 }
             }
         }
@@ -336,11 +258,27 @@ impl Peripherals {
         chip.gates.iter().filter(|g| usize::from(g.reg) == idx && bits & (1 << g.bit) != 0).any(|g| {
             self.slot_by_name(g.name)
                 .and_then(|raw| unsafe { &*raw }.try_borrow().ok().map(|p| {
-                    let usart = chip.find(g.name).is_some_and(|d| matches!(d.model, Model::UsartV1 { .. }));
+                    let usart = chip.find(g.name).is_some_and(|d| Self::is_usart(d));
                     p.is_enabled() || (usart && p.next_event(sys).is_some())
                 }))
                 .unwrap_or(false)
         })
+    }
+
+    /// `addr` is in a mask ROM without content, which the host stands in for.
+    pub fn in_host_rom(&self, addr: u32) -> bool {
+        self.policies.host_rom.is_some_and(|(base, size)| addr.wrapping_sub(base) < size)
+    }
+
+    /// Called where a fetch found no mapped memory: a fetch from the host's
+    /// ROM enters the host.
+    #[cold]
+    pub(crate) fn enters_host_rom(&self, pc: u32) -> bool {
+        let yes = self.in_host_rom(pc);
+        if yes {
+            self.soc.rom_entry.set(Some(pc));
+        }
+        yes
     }
 
     /// A CPU store into flash on a family with its own programming rules.
@@ -383,23 +321,6 @@ impl Peripherals {
 }
 
 impl Peripherals {
-    /// Bring every timer that is not currently borrowed to `now` (before a
-    /// master timer changes its TRGO level).
-    pub fn f4_sync_timers(&self, sys: &System, now: u64) {
-        let Some(chip) = self.chip else { return };
-        for d in chip.periphs {
-            if let Model::Tim { .. } = d.model {
-                if let Some(raw) = self.slot_by_name(d.name) {
-                    if let Ok(mut p) = unsafe { &*raw }.try_borrow_mut() {
-                        p.service(sys, now);
-                    }
-                }
-            }
-        }
-    }
-}
-
-impl Peripherals {
     /// A system reset of the chip (RM0402 §6.1.2): every model goes back
     /// to its reset state, except those in another reset domain (DBGMCU,
     /// the debug blocks ITM/DWT, the backup domain). `flags` are the RCC_CSR
@@ -407,17 +328,22 @@ impl Peripherals {
     /// GPIO ports return to inputs; RCC goes last so models see the reset
     /// clock tree from then on. The NVIC, SysTick, SCB and FPU registers
     /// return to their reset values; the core registers are the caller's.
-    pub fn f4_system_reset(&self, sys: &System, flags: u32) {
+    pub fn system_reset(&self, sys: &System, flags: u32) {
         let Some(chip) = self.chip else { return };
-        sys.p.f4.reset_flags.set(flags);
+        sys.p.set_reset_flags(flags);
         let mut ds: Vec<_> = chip.periphs.iter().collect();
         ds.sort_by_key(|d| d.model.reset_order());
         for d in ds {
             if let Some(raw) = self.slot_by_name(d.name) {
                 if let Ok(mut p) = unsafe { &*raw }.try_borrow_mut() {
                     p.system_reset(sys);
-                    self.restart_off_time(d.name, f4::F4Hub::now(sys));
+                    self.restart_off_time(d.name, crate::soc::Soc::now(sys));
                 }
+            }
+        }
+        for &base in self.mapped.borrow().iter() {
+            if let Some(s) = self.bus.borrow().get(base) {
+                s.peripheral.borrow_mut().system_reset(sys);
             }
         }
         {
@@ -457,8 +383,8 @@ impl Peripherals {
 impl Peripherals {
     /// The next DMA access any controller can make now: (controller slot
     /// name, access).
-    pub fn f4_dma_next(&self, sys: &System) -> Option<(&'static str, f4::dma::Step)> {
-        let req = sys.p.f4.dma_requests.get();
+    pub fn dma_next(&self, sys: &System) -> Option<(&'static str, crate::soc::dma::Step)> {
+        let req = sys.p.soc.dma_requests.get();
         for name in self.chip?.dma_names() {
             if let Some(raw) = self.slot_by_name(name) {
                 if let Ok(mut p) = unsafe { &*raw }.try_borrow_mut() {
@@ -472,7 +398,7 @@ impl Peripherals {
     }
 
     /// A FIFO access of controller `name` finished.
-    pub fn f4_dma_fifo_done(&self, sys: &System, name: &str, op: f4::dma::FifoOp, value: u32) {
+    pub fn dma_fifo_done(&self, sys: &System, name: &str, op: crate::soc::dma::FifoOp, value: u32) {
         if let Some(raw) = self.slot_by_name(name) {
             if let Ok(mut p) = unsafe { &*raw }.try_borrow_mut() {
                 p.dma_fifo_done(sys, op, value);
@@ -481,7 +407,7 @@ impl Peripherals {
     }
 
     /// An item of `stream` on controller `name` moved.
-    pub fn f4_dma_done(&self, sys: &System, name: &str, stream: u8) {
+    pub fn dma_done(&self, sys: &System, name: &str, stream: u8) {
         if let Some(raw) = self.slot_by_name(name) {
             if let Ok(mut p) = unsafe { &*raw }.try_borrow_mut() {
                 p.dma_done(sys, stream as usize);

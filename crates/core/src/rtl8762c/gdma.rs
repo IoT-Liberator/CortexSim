@@ -22,7 +22,7 @@
 //! New code of this repository.
 
 use super::{narrow, Req};
-use crate::f4::dma::Beat;
+use crate::soc::dma::Beat;
 use crate::peripherals::Peripheral;
 use crate::system::System;
 use std::cell::{Cell, RefCell};
@@ -34,7 +34,7 @@ const STRIDE: u32 = 0x58;
 const INT_EN: u32 = 1;
 const DONE: u32 = 1 << 12;
 const SUSPEND: u32 = 1 << 8;
-/// Memory-to-memory work pending, in `F4Hub::dma_requests`.
+/// Memory-to-memory work pending, in `Soc::dma_requests`.
 const M2M_FLAG: u32 = 1 << 31;
 
 // Interrupt kinds, in register order.
@@ -120,9 +120,9 @@ impl Gdma {
     fn update(&self, sys: &System) {
         for (n, c) in self.ch.iter().enumerate() {
             let up = c.ctl & INT_EN != 0 && (0..5).any(|k| self.raw[k] & self.mask[k] & 1 << n != 0);
-            sys.p.f4.irq_level(sys, self.irqs[n], self.base + n as u32, up);
+            sys.p.soc.irq_level(sys, self.irqs[n], self.base + n as u32, up);
         }
-        let f = &sys.p.f4.dma_requests;
+        let f = &sys.p.soc.dma_requests;
         f.set(if self.copying() { f.get() | M2M_FLAG } else { f.get() & !M2M_FLAG });
     }
 

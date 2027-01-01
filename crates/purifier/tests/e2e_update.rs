@@ -235,7 +235,7 @@ impl E2e {
         // The stand-ins poll RXNE once per 1 ms tick and lose bytes on the
         // part's single receive register, so this test queues them
         // (docs/SCENARIO_TIMING.md).
-        b.mcu.sys.p.f4.uart_rx_fifo.set(1 << 1);
+        b.mcu.sys.p.st.uart_rx_fifo.set(1 << 1);
         E2e { im, b, host, stdin, stdout, scratch, now_ms: 0, seen: 0, sent: Vec::new(), st: Status::default(), flowing: false, trap: None, trapped: 0, last_status: String::new(), copy_pending: None, offered: Img::App }
     }
 
@@ -284,7 +284,7 @@ impl E2e {
         if out != "-" {
             let bytes: Vec<u8> = (0..out.len()).step_by(2).map(|i| u8::from_str_radix(&out[i..i + 2], 16).unwrap()).collect();
             let sys = self.b.mcu.sys.clone();
-            sys.p.f4.uart_rx.borrow_mut()[1].extend(bytes);
+            sys.p.st.uart_rx.borrow_mut()[1].extend(bytes);
             sys.p.rx_byte(&sys, 0x4001_1000, 0);
         }
         let mut st = Status::default();
@@ -393,7 +393,7 @@ impl E2e {
             sys.swd.remove_watch(slot as u32);
             self.b.mcu.resume_watch();
         }
-        sys.p.f4.uart_rx.borrow_mut()[1].clear();
+        sys.p.st.uart_rx.borrow_mut()[1].clear();
         // PORRSTF | PINRSTF | BORRSTF.
         self.b.mcu.system_reset(0x0E00_0000, Some(FLASH_BASE));
         self.b.mcu.load(&vec![0; RAM_BYTES], RAM);
