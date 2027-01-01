@@ -26,6 +26,7 @@ pub mod sht4x;
 pub mod ssd1320;
 pub mod ssd1327;
 pub mod switch;
+pub mod trace;
 pub mod uart_peer;
 
 pub use clrc663::Clrc663;
@@ -40,6 +41,7 @@ pub use sht3x::Sht3x;
 pub use sht4x::Sht4x;
 pub use ssd1320::Ssd1320;
 pub use ssd1327::Ssd1327;
+pub use trace::{record, wave_words, Trace};
 pub use uart_peer::UartPeer;
 
 /// What a device can do to the chip.

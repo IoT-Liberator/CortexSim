@@ -9,6 +9,8 @@ use crate::devices::switch::Switch;
 use crate::devices::{Clrc663, climate_sht3x, filter_tag, particle_sensor, Device, Devices, Ee24, Io, Output, Ntag, Password, Pms, PwmOut, Ssd1327, Sht3x, Touch};
 use crate::elf::Elf;
 use crate::miio::MiioHost;
+pub use cortexsim_devices::Trace;
+use cortexsim_devices::record;
 pub use cortexsim_host::reset::AfterReset;
 use cortexsim_core::chip::STM32F412RE;
 use cortexsim_core::mcu::{Mcu, Stop};
@@ -57,28 +59,6 @@ impl Default for Options {
     }
 }
 
-/// Deterministic run fingerprint: FNV-1a over every serial byte (port,
-/// cycle, value) and every pin change (cycle, port, pin, level).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Trace {
-    pub hash: u64,
-    pub events: u64,
-}
-
-impl Trace {
-    pub(crate) fn new() -> Self {
-        Trace { hash: 0xCBF2_9CE4_8422_2325, events: 0 }
-    }
-    pub(crate) fn add(&mut self, words: &[u64]) {
-        for w in words {
-            for b in w.to_le_bytes() {
-                self.hash = (self.hash ^ b as u64).wrapping_mul(0x0000_0100_0000_01B3);
-            }
-        }
-        self.events += 1;
-    }
-}
-
 /// The 3H's EEPROM before any image is loaded: erased, with the ASCII model
 /// marker at 0x20 (what the firmware repository's Renode model holds after
 /// reset).
@@ -122,27 +102,6 @@ pub struct Board {
     next_pump_ms: u64,
     /// MCU bytes on the MIIO line not yet seen by the host.
     host_rx: Vec<u8>,
-}
-
-/// Put what the chip did into the trace, and its serial bytes by port.
-pub(crate) fn record(trace: &mut Trace, serial: &mut [Vec<(u64, u8)>; 7], o: &Output) {
-    match *o {
-        Output::Uart { port, byte } => {
-            trace.add(&[port as u64, byte.cycle, byte.byte as u64]);
-            serial[port].push((byte.cycle, byte.byte));
-        }
-        Output::Pin(e) => trace.add(&[0x100 | e.port as u64, e.cycle, e.pin as u64, e.level as u64]),
-        Output::Wave(e) => trace.add(&wave_words(e)),
-    }
-}
-
-fn wave_words(e: &cortexsim_core::f4::WaveEvent) -> [u64; 5] {
-    use cortexsim_core::f4::Wave;
-    let (a, b, c) = match e.wave {
-        Wave::Level(l) => (u64::from(l), 0, 0),
-        Wave::Periodic { rise_ps, period_ps, high_ps } => (rise_ps, period_ps, high_ps),
-    };
-    [0x200 | (e.port as u64) << 4 | e.pin as u64, e.cycle, a, b, c]
 }
 
 impl Board {

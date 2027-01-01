@@ -9,7 +9,8 @@
 //! Peripheral names are the STM32 ones the firmware uses: USART1, I2C1 and
 //! TIM2 are USART0, I2C0 and TIMER1 of the GD32.
 
-use crate::board::{record, AfterReset, Trace, SYNTHETIC_TAG_UID};
+use crate::board::{AfterReset, Trace, SYNTHETIC_TAG_UID};
+use cortexsim_devices::record;
 use crate::devices::fan::{Fan, FanParams};
 use crate::devices::led_digits::Wires;
 use crate::devices::switch::Switch;

@@ -42,7 +42,7 @@ The RTL8762CMF has a chip model but no board.
 | Path | What |
 |---|---|
 | `crates/core` (`cortexsim-core`) | Thumb-2 interpreter (M0, M3, M4F), FPv4-SP, DSP, NVIC, SCB, SysTick; chip descriptions (`chip/`) and their peripheral models; the `Mcu` API (`mcu.rs`) with an event scheduler and idle fast-forward |
-| `crates/devices` (`cortexsim-devices`) | component models and instruments, connected and configured by the board that uses them, and the driver that serves them (`Devices`) |
+| `crates/devices` (`cortexsim-devices`) | component models and instruments, connected and configured by the board that uses them, the driver that serves them (`Devices`) and the fingerprint of a run (`Trace`) |
 | `crates/host` (`cortexsim-host`) | what a program needs to host a board: ELF loader, defmt decoder, PNG helpers, reset semantics and the co-simulation interface and server |
 | `crates/runner` (`cortexsim-run`) | programs: `cortexsim-run` (a chip booted from an ELF), `cortexsim-cosim` (a synthetic test board driven by another program, [docs/COSIM.md](docs/COSIM.md)), `cortexsim-rtl8762c` (an RTL8762C application, with a report of where it stopped) |
 | `crates/purifier` (`cortexsim-purifier`) | leaving: the 3H board (`board.rs`), the others (`product.rs`), their appliance devices and the MIIO host on the other end of the serial line; the programs `purifier-run` (a 3H firmware image, or another board with `--board`) and `purifier-cosim` |
