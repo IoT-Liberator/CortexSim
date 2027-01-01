@@ -325,3 +325,83 @@ fn v6m_is_left_out() {
     let m0 = |m: &mut Machine| m.cpu.v6m = true;
     assert_eq!(same(&[0xE7FE], &[128; 3], &m0), 0);
 }
+
+/// Vectors and a firmware that waits on a RAM word the SysTick handler sets.
+fn waiting_firmware() -> Vec<u8> {
+    let mut img = vec![0u8; 0x200];
+    let mut put = |at: usize, hw: &[u16]| {
+        for (i, h) in hw.iter().enumerate() {
+            img[at + 2 * i..at + 2 * i + 2].copy_from_slice(&h.to_le_bytes());
+        }
+    };
+    put(0, &[0x1000, 0x2000, 0x0101, 0x0800]);
+    put(4 * 15, &[0x0141, 0x0800]);
+    // ldr r0,[r1]; cmp r0,#0; beq; movs r0,#0; str r0,[r1]; adds r4,#1; b
+    put(0x100, &[0x6808, 0x2800, 0xD0FC, 0x2000, 0x6008, 0x3401, 0xE7F8]);
+    // str r2,[r1]; bx lr
+    put(0x140, &[0x600A, 0x4770]);
+    img
+}
+
+const SYSTICK_CTRL: u32 = 0xE000_E010;
+const SYSTICK_LOAD: u32 = 0xE000_E014;
+
+#[test]
+fn run_until_ends_a_still_wait_as_executing_it_does() {
+    let run = |mode| {
+        let mut m = crate::mcu::Mcu::new(&crate::chip::STM32F412RE);
+        m.load(&waiting_firmware(), CODE);
+        m.start_at_vector_table(CODE);
+        m.sys.p.write(&m.sys, SYSTICK_LOAD, 4, 999);
+        m.sys.p.write(&m.sys, SYSTICK_CTRL, 4, 7);
+        m.cpu.regs.r[1] = WORD;
+        m.cpu.regs.r[2] = 1;
+        m.cpu.still = mode;
+        m.cpu.exc_log = Some(Vec::new());
+        // Odd ends, so that slices stop inside a round.
+        for until in [1_003, 5_000, 20_001] {
+            m.run_until(until, &mut |_, _| Ok(None));
+        }
+        assert!(m.cpu.regs.r[4] > 5);
+        let s = (m.now(), m.stats.executed, m.stats.slept, m.stats.slices, m.cpu.regs.r, m.cpu.regs.xpsr);
+        (s, m.cpu.exc_log.take(), m.mem.ram.clone(), m.cpu.still_rounds)
+    };
+    let off = run(StillRounds::Off);
+    for mode in [StillRounds::Check, StillRounds::Skip] {
+        let on = run(mode);
+        assert_eq!((&off.0, &off.1, &off.2), (&on.0, &on.1, &on.2), "{mode:?}");
+        assert!(on.3 > 0, "{mode:?}");
+    }
+}
+
+#[test]
+fn batches_of_128_end_a_still_wait_as_executing_it_does() {
+    let run = |mode| {
+        let mut m = crate::Mcu::new();
+        m.init();
+        m.rustcpu_init(0x2000_1000, CODE + 0x100, 0x1000, 0x1000);
+        m.rustcpu_load(&waiting_firmware(), CODE);
+        m.periph_write(SYSTICK_LOAD, 4, 999);
+        m.periph_write(SYSTICK_CTRL, 4, 7);
+        let cpu = &mut m.native.as_mut().unwrap().cpu;
+        cpu.regs.r[1] = WORD;
+        cpu.regs.r[2] = 1;
+        cpu.still = mode;
+        let mut ran = Vec::new();
+        for _ in 0..200 {
+            let n = m.rustcpu_run(128);
+            m.process_batch(n);
+            m.rustcpu_dispatch();
+            ran.push((n, m.instruction_count_now(), m.rustcpu_regs()));
+        }
+        let e = m.native.as_ref().unwrap();
+        assert!(e.cpu.regs.r[4] > 5);
+        (ran, e.mem.ram.clone(), e.cpu.still_rounds)
+    };
+    let off = run(StillRounds::Off);
+    for mode in [StillRounds::Check, StillRounds::Skip] {
+        let on = run(mode);
+        assert_eq!((&off.0, &off.1), (&on.0, &on.1), "{mode:?}");
+        assert!(on.2 > 0, "{mode:?}");
+    }
+}
