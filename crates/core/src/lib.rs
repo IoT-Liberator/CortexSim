@@ -11,6 +11,7 @@ pub mod f0;
 pub mod f4;
 pub mod gd32f30x;
 pub mod rtl8762c;
+pub mod soc;
 pub mod mcu;
 pub mod system;
 pub mod bus;
