@@ -8,3 +8,4 @@ description = "Purifier boards for cortexsim-core: device models, board wiring, 
 
 [dependencies]
 cortexsim-core = { path = "../core" }
+cortexsim-devices = { path = "../devices" }

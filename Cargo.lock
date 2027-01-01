@@ -26,10 +26,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "cortexsim-devices"
+version = "0.2.0"
+dependencies = [
+ "cortexsim-core",
+]
+
+[[package]]
 name = "cortexsim-purifier"
 version = "0.2.0"
 dependencies = [
  "cortexsim-core",
+ "cortexsim-devices",
 ]
 
 [[package]]

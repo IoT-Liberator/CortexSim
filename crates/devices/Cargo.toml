@@ -1,0 +1,10 @@
+[package]
+name = "cortexsim-devices"
+version = "0.2.0"
+edition = "2021"
+license = "MIT"
+publish = false
+description = "Component models for cortexsim-core: sensors, memories, displays and instruments"
+
+[dependencies]
+cortexsim-core = { path = "../core" }
