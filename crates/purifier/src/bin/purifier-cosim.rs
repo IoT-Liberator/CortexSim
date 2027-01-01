@@ -1,4 +1,4 @@
-//! cortexsim-cosim: one of the purifier boards in the hands of another
+//! purifier-cosim: one of the purifier boards in the hands of another
 //! program (docs/COSIM.md).
 
 use std::process::ExitCode;

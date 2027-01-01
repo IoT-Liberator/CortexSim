@@ -53,6 +53,8 @@ name = "cortexsim-run"
 version = "0.2.0"
 dependencies = [
  "cortexsim-core",
+ "cortexsim-devices",
+ "cortexsim-host",
 ]
 
 [[package]]

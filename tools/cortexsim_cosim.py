@@ -1,13 +1,14 @@
-"""Client of `cortexsim-cosim` (docs/COSIM.md): a purifier board in the hands of a Python harness.
+"""Client of the co-simulation protocol (docs/COSIM.md): an emulated board in the hands of a Python harness.
 
 Standard library only. One `Cosim` is one emulator process and one board:
 
     with Cosim('target/release/cortexsim-cosim') as mcu:
-        mcu.open('3h', [elf('app-3h')])
+        mcu.open('synthetic', [elf('probe-cosim')])
         mcu.run_ms(20)
-        for line in mcu.take(1).split(b'\\r'):
-            ...
-        mcu.send(1, b'down none\\r')
+        answer = mcu.take(1)
+        mcu.send(1, b'hello')
+
+`cortexsim-cosim` serves a test board; a program with boards of its own serves the same protocol.
 
 Every refusal and every stop of the core raises `CosimError`; nothing is dropped in silence. What the
 MCU sent before a stop is kept and can still be taken.
@@ -53,7 +54,7 @@ def data(content, at):
 
 
 class Cosim:
-    """`command`: the path of `cortexsim-cosim`, or a list with arguments. `address`: instead, the (host, port) of one
+    """`command`: the path of the server (`cortexsim-cosim` or one of your own), or a list with arguments. `address`: instead, the (host, port) of one
     started with `--tcp`."""
 
     def __init__(self, command=None, address=None):
@@ -241,7 +242,7 @@ class Cosim:
         self.call('set', name=name, value=value)
 
     def get(self):
-        """What the fan, display, LEDs and buzzer do."""
+        """What the board's devices and outputs do: a value by name."""
         return self.call('get')['values']
 
     def status(self):

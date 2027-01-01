@@ -6,7 +6,7 @@
 //! answers each byte: `F` erases sector 4 and programs 16 bytes there, then
 //! sends `f`; `P` sends the first of them; `X` reads an address no model
 //! covers; `U` branches to an even address (ARM state, which the core has
-//! not); `R` resets the chip; `D` sends the level of PB4 (the 3H's door) as
+//! not); `R` resets the chip; `D` sends the level of PB4 (a contact) as
 //! `0` or `1`; `L` puts `log` on USART2; any other byte comes back as it is.
 #![no_std]
 #![no_main]

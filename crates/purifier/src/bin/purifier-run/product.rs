@@ -1,4 +1,4 @@
-//! `cortexsim-run --board <meb1|mb4|mb4a|mb5|mb5a|rmb1|vb4|za1> <elf | transfer file>`: the
+//! `purifier-run --board <meb1|mb4|mb4a|mb5|mb5a|rmb1|vb4|za1> <elf | transfer file>`: the
 //! boards of the other purifiers. An ELF is loaded as such, anything else
 //! is taken for a transfer file.
 //!

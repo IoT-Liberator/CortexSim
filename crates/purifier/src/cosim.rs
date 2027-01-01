@@ -1,4 +1,4 @@
-//! The boards as `cortexsim-cosim` sees them (docs/COSIM.md): each one
+//! The boards as `purifier-cosim` sees them (docs/COSIM.md): each one
 //! implements [`CosimBoard`] and has its line in [`BOARDS`].
 
 use crate::board::{Board, Options, SLOT_VTOR, SYNTHETIC_TAG_UID};

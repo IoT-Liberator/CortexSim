@@ -1,8 +1,8 @@
-//! cortexsim-run: boot app-3h on the AC-M6-B01 board model and report.
+//! purifier-run: boot app-3h on the AC-M6-B01 board model and report.
 //!
-//! cortexsim-run <elf | --flash-image bin> [--ms N] [--eeprom FILE] [--no-stop-on-strict] [--no-host]
+//! purifier-run <elf | --flash-image bin> [--ms N] [--eeprom FILE] [--no-stop-on-strict] [--no-host]
 //!          [--log-usart2 FILE] [--watch HEXADDR]
-//! cortexsim-run --board <meb1|mb4|mb4a|mb5|mb5a|rmb1|vb4|za1> <elf | transfer file> ...: see product.rs
+//! purifier-run --board <meb1|mb4|mb4a|mb5|mb5a|rmb1|vb4|za1> <elf | transfer file> ...: see product.rs
 
 mod product;
 
@@ -53,7 +53,7 @@ fn main() {
         }
         i += 1;
     }
-    let elf = elf.expect("usage: cortexsim-run <elf> [--ms N]");
+    let elf = elf.expect("usage: purifier-run <elf> [--ms N]");
     let bytes = std::fs::read(&elf).expect("read elf");
     let mut b = if flash_image { Board::from_flash_image(&bytes, opts) } else { Board::new(&bytes, opts) }.expect("board");
     b.mcu.stop_on_strict = stop_on_strict;

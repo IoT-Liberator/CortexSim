@@ -1,5 +1,6 @@
-//! The co-simulation server on the wire, then the Python client's own
-//! tests against it (docs/COSIM.md). The probe firmware is built here from
+//! The purifier boards behind `purifier-cosim`: on the wire, then through
+//! the Python client (docs/COSIM.md). The protocol itself is tested in
+//! `crates/runner/tests/cosim.rs`. The probe firmware is built here from
 //! `probes/cosim`; without its target the tests that need it are skipped.
 
 use std::io::Write;
@@ -7,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::OnceLock;
 
-const SERVER: &str = env!("CARGO_BIN_EXE_cortexsim-cosim");
+const SERVER: &str = env!("CARGO_BIN_EXE_purifier-cosim");
 const TARGET: &str = "thumbv7em-none-eabihf";
 
 fn root() -> PathBuf {
@@ -50,39 +51,6 @@ fn talk(lines: &[&str]) -> (Vec<String>, bool) {
     // The server may have ended (`quit`) before the last line.
     let _ = w.join().unwrap();
     (String::from_utf8(out.stdout).unwrap().lines().map(String::from).collect(), out.status.success())
-}
-
-#[test]
-fn a_line_that_is_no_request_gets_an_error_and_the_next_one_an_answer() {
-    let (r, ok) = talk(&[
-        "nonsense",
-        "[1]",
-        r#"{"id":4}"#,
-        r#"{"id":5,"op":"fly"}"#,
-        r#"{"id":"six","op":"run","ms":1}"#,
-        r#"{"id":7,"op":"open","board":"3h","image":[],"imagee":1}"#,
-        "",
-        r#"{"id":8,"op":"hello"}"#,
-    ]);
-    assert!(ok, "the end of the input is a normal end");
-    assert_eq!(r.len(), 7, "one reply per request: {r:#?}");
-    for (reply, start) in r.iter().zip([
-        r#"{"ok":false,"error":{"kind":"request","message":"not JSON"#,
-        r#"{"ok":false,"error":{"kind":"request""#,
-        r#"{"id":4,"ok":false,"error":{"kind":"request","message":"field \"op\" is missing"#,
-        r#"{"id":5,"ok":false,"error":{"kind":"request","message":"unknown op"#,
-        r#"{"id":"six","ok":false,"error":{"kind":"state","message":"no board is open"#,
-        r#"{"id":7,"ok":false,"error":{"kind":"request","message":"unknown field \"imagee"#,
-        r#"{"id":8,"ok":true,"protocol":1,"#,
-    ]) {
-        assert!(reply.starts_with(start), "{reply}\nshould start with\n{start}");
-    }
-}
-
-#[test]
-fn quit_ends_the_conversation() {
-    let (r, ok) = talk(&[r#"{"op":"quit"}"#, r#"{"op":"hello"}"#]);
-    assert_eq!((r, ok), (vec![r#"{"ok":true}"#.to_string()], true));
 }
 
 #[test]
@@ -145,7 +113,7 @@ fn python(test: &str, envs: &[(&str, &Path)]) {
 #[test]
 fn the_python_client() {
     let Some(p) = probe() else { return };
-    python("test_cortexsim_cosim", &[("CORTEXSIM_COSIM_PROBE", p)]);
+    python("test_purifier_cosim", &[("CORTEXSIM_COSIM_PROBE", p)]);
 }
 
 /// Needs the images e2e_update.rs names (`PEMU_E2E_*`); skipped without.

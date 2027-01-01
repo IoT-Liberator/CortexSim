@@ -4,7 +4,9 @@ version = "0.2.0"
 edition = "2021"
 license = "MIT"
 publish = false
-description = "Headless runner: boot an RTL8762C application and report where it stopped"
+description = "Programs on cortexsim-core: boot a chip from an ELF, serve a test board to a co-simulation, run an RTL8762C application"
 
 [dependencies]
 cortexsim-core = { path = "../core" }
+cortexsim-devices = { path = "../devices" }
+cortexsim-host = { path = "../host" }
