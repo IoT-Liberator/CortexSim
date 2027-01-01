@@ -515,3 +515,21 @@ fn rounds_with_an_fp_load_or_store_are_not_skipped() {
         }
     }
 }
+
+#[test]
+fn the_host_sets_the_rule_on_the_old_road() {
+    let mut m = crate::Mcu::new();
+    m.init();
+    m.rustcpu_init(0x2000_1000, CODE + 0x100, 0x1000, 0x1000);
+    for mode in [StillRounds::Skip, StillRounds::Check, StillRounds::Off] {
+        m.rustcpu_still(mode);
+        let env = std::env::var("CORTEXSIM_STILL").ok();
+        let want = match env.as_deref() {
+            None => mode,
+            Some("off") => StillRounds::Off,
+            Some("check") => StillRounds::Check,
+            _ => StillRounds::Skip,
+        };
+        assert_eq!(m.native.as_ref().unwrap().cpu.still, want);
+    }
+}

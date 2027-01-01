@@ -30,13 +30,20 @@ pub enum StillRounds {
 
 impl StillRounds {
     pub(super) fn from_env() -> Self {
-        static MODE: OnceLock<StillRounds> = OnceLock::new();
-        *MODE.get_or_init(|| match std::env::var("CORTEXSIM_STILL").as_deref() {
-            Err(_) | Ok("off") => Self::Off,
-            Ok("check") => Self::Check,
-            Ok("skip") => Self::Skip,
+        Self::Off.unless_env()
+    }
+
+    /// `self`, unless `CORTEXSIM_STILL` says otherwise.
+    pub(crate) fn unless_env(self) -> Self {
+        static MODE: OnceLock<Option<StillRounds>> = OnceLock::new();
+        MODE.get_or_init(|| match std::env::var("CORTEXSIM_STILL").as_deref() {
+            Err(_) => None,
+            Ok("off") => Some(Self::Off),
+            Ok("check") => Some(Self::Check),
+            Ok("skip") => Some(Self::Skip),
             Ok(other) => panic!("CORTEXSIM_STILL={other}: use off, check or skip"),
         })
+        .unwrap_or(self)
     }
 }
 
