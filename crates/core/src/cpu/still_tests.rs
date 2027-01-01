@@ -754,7 +754,7 @@ fn budgets_that_end_at_the_anchor_and_inside_a_round() {
 }
 
 #[test]
-#[should_panic(expected = "read set changed")]
+#[should_panic(expected = "was not still")]
 fn check_sees_an_outside_write_the_proof_does_not() {
     let mut m = machine(POLL, CODE, StillRounds::Check);
     for k in 0..10 {
@@ -894,4 +894,142 @@ fn dma_on_the_chip_road_into_the_read_set_drops_the_proof() {
             }
         }
     }
+}
+
+const EXTRA: u32 = 0x1000_0000;
+
+/// movs r4,#1; b . ; T: b H; C: cmp r0,#0; bne 0; b T; H: ldr r0,[r1]; b.w C
+/// Eighteen bytes, so the second half of `b.w C` is in a word the region only
+/// half covers. With `next`, a second region begins right after it.
+fn odd_region(next: bool) -> impl Fn(&mut Machine) {
+    move |m| {
+        let code: [u16; 9] = [0x2401, 0xE7FE, 0xE002, 0x2800, 0xD1FA, 0xE7FB, 0x6808, 0xF7FF, 0xBFFA];
+        let bytes: Vec<u8> = code.iter().flat_map(|w| w.to_le_bytes()).collect();
+        m.mem.map_extra(EXTRA, bytes.len());
+        if next {
+            m.mem.map_extra(EXTRA + bytes.len() as u32, 14);
+        }
+        m.mem.load(&bytes, EXTRA);
+        m.cpu.regs.r[15] = (EXTRA + 6) | 1;
+    }
+}
+
+/// Before slice `at`, `b.w C` is made to leave the loop.
+fn leave_at(at: usize) -> impl Fn(&mut Machine, usize) {
+    move |m, k| {
+        if k == at {
+            m.mem.load(&0xBFF7u16.to_le_bytes(), EXTRA + 16);
+        }
+    }
+}
+
+/// Slices of 126 end in different places of the round.
+fn patched_code_is_seen(next: bool) {
+    for at in 3..10 {
+        same_with(&[0xE7FE], CODE, &[126; 12], &odd_region(next), &leave_at(at));
+    }
+}
+
+#[test]
+fn code_in_a_word_its_region_half_covers_is_compared() {
+    patched_code_is_seen(false);
+}
+
+#[test]
+fn code_in_a_word_across_two_regions_is_compared() {
+    patched_code_is_seen(true);
+    let m = skipping(&[0xE7FE], &odd_region(true), &[126; 12], &|_, _| {});
+    assert!(m.cpu.holds_proof());
+}
+
+#[test]
+fn an_instruction_across_two_words_is_compared() {
+    // movs r4,#1; b . ; L: ldr r0,[r1]; b.w L
+    let code: &[u16] = &[0x2401, 0xE7FE, 0x6808, 0xF7FF, 0xBFFD];
+    let setup = |m: &mut Machine| m.cpu.regs.r[15] = (CODE + 4) | 1;
+    // The second halfword, in the next word: b.w to the movs.
+    left_the_loop(&written(code, &setup, &|m| m.mem.load(&0xBFFBu16.to_le_bytes(), CODE + 8)));
+}
+
+#[test]
+#[should_panic(expected = "was not still")]
+fn check_sees_code_the_proof_does_not_hold() {
+    let mut m = machine(&[0xE7FE], CODE, StillRounds::Check);
+    odd_region(true)(&mut m);
+    m.mem.holed.set(true);
+    for k in 0..12 {
+        leave_at(5)(&mut m, k);
+        slice(&mut m, 126);
+    }
+}
+
+/// `pairs` times ldrd r2,r3, then ldr.w r0 for one more word if `odd`, all of
+/// different words; cmp r0,#0; beq.
+fn many_words(pairs: u16, odd: bool) -> Vec<u16> {
+    let mut code: Vec<u16> = (0..pairs).flat_map(|k| [0xE9D1, 0x2300 | (2 * k)]).collect();
+    if odd {
+        code.extend([0xF8D1, 8 * pairs]);
+    }
+    code.push(0x2800);
+    let back = -(code.len() as i32 + 2);
+    code.push(0xD000 | (back as u16 & 0xFF));
+    code
+}
+
+#[test]
+fn a_round_with_more_than_sixty_four_words_is_not_carried() {
+    let flash = |m: &mut Machine| {
+        m.mem.load(&[0; 0x120], CODE + 0x200);
+        m.cpu.regs.r[1] = CODE + 0x200;
+    };
+    for (odd, proofs) in [(false, 1), (true, 0)] {
+        let code = many_words(32, odd);
+        assert!(same(&code, &[128; 10], &flash) > 0, "{odd}");
+        assert_eq!(skipping(&code, &flash, &[128; 10], &|_, _| {}).cpu.still_proofs, proofs, "{odd}");
+    }
+}
+
+/// Recordings of loads in 300 slices, the polled word written before the sixth.
+fn recordings(code: &[u16]) -> u32 {
+    let write = |m: &mut Machine, k: usize| {
+        if k == 5 {
+            m.mem.write8_raw(WORD, 1);
+        }
+    };
+    same_with(code, CODE, &[128; 300], &none, &write);
+    skipping(code, &none, &[128; 300], &write).mem.recordings.get()
+}
+
+#[test]
+fn a_wait_woken_again_and_again_is_still_recorded() {
+    let mut m = crate::mcu::Mcu::new(&crate::chip::STM32F412RE);
+    m.load(&waiting_firmware(), CODE);
+    m.start_at_vector_table(CODE);
+    m.sys.p.write(&m.sys, SYSTICK_LOAD, 4, 999);
+    m.sys.p.write(&m.sys, SYSTICK_CTRL, 4, 7);
+    m.cpu.regs.r[1] = WORD;
+    m.cpu.regs.r[2] = 1;
+    m.cpu.still = StillRounds::Skip;
+    m.run_until(100_000, &mut |_, _| Ok(None));
+    // One proof for each of most of the hundred waits.
+    assert!(m.cpu.still_proofs > 50, "{}", m.cpu.still_proofs);
+}
+
+#[test]
+fn a_loop_that_cannot_be_proven_is_seldom_recorded() {
+    // Too many words to carry.
+    let m = skipping(&loads(17), &none, &[128; 300], &|_, _| {});
+    assert!(m.mem.recordings.get() <= 10, "{}", m.mem.recordings.get());
+    // A wait that turns into a loop that counts: ldr; cmp; beq; adds r4,#1; b
+    let counts = recordings(&[0x6808, 0x2800, 0xD0FC, 0x3401, 0xE7FA]);
+    assert!(counts <= 10, "{counts}");
+    // One that stores: ldr; cmp; beq; str r0,[r1,#8]; b
+    let stores = recordings(&[0x6808, 0x2800, 0xD0FC, 0x6088, 0xE7FA]);
+    assert!(stores <= 10, "{stores}");
+    // One with a round too long to be looked for: ... 70 nops; b
+    let mut long = vec![0x6808, 0x2800, 0xD0FC];
+    long.extend([0xBF00; 70]);
+    long.push(0xE000 | (-(long.len() as i32 + 2) as u16 & 0x7FF));
+    let long = recordings(&long);
+    assert!(long <= 10, "{long}");
 }

@@ -127,9 +127,8 @@ pub struct Cpu {
     pub still_proofs: u64,
     /// The proof that does, if one is held.
     carried: Option<Box<still::Carried>>,
-    /// Where the last proof was made without its reads noted: the next round
-    /// looked for there notes them.
-    still_hot: u32,
+    /// Where loads are worth noting for the next such proof.
+    still_notes: still::Notes,
 }
 
 /// Effective privilege for MPU checks: handlers always run privileged;
@@ -186,7 +185,7 @@ impl Cpu {
             still_stretches: 0,
             still_proofs: 0,
             carried: None,
-            still_hot: 0,
+            still_notes: Default::default(),
         }
     }
     pub fn reset(&mut self, sys: &WasmSystem, sp: u32, pc: u32) {
@@ -206,7 +205,7 @@ impl Cpu {
         self.it_suppress = false;
         self.exclusive = None;
         self.carried = None;
-        self.still_hot = 0;
+        self.still_notes = Default::default();
         if self.v6m {
             // B1.5.5: SP is word aligned and EPSR.T is bit 0 of the vector.
             self.regs.r[13] = sp & !3;
