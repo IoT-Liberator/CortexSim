@@ -1,13 +1,12 @@
 //! The requests of the protocol, on one board (docs/COSIM.md).
 
-use crate::json::{obj, Json};
+use super::json::{obj, Json};
+use super::{BoardEntry, CosimBoard, Setup};
+use crate::elf::{Elf, Segment};
+use crate::reset::AfterReset;
 use cortexsim_core::chip::ChipDesc;
 use cortexsim_core::cpu::Memory;
 use cortexsim_core::mcu::{Mcu, Stop};
-use cortexsim_host::cosim::{CosimBoard, Setup};
-use cortexsim_host::elf::{Elf, Segment};
-use cortexsim_host::reset::AfterReset;
-use cortexsim_purifier::cosim::BOARDS;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
 /// Counts up when a request or a reply changes in a way an old client
@@ -140,14 +139,19 @@ struct Unit {
     told_strict: usize,
 }
 
-#[derive(Default)]
-pub struct Session {
+pub struct Session<'a> {
+    /// The boards `open` chooses from.
+    boards: &'a [BoardEntry],
     unit: Option<Unit>,
     /// The emulator failed inside; the process ends.
     pub broken: bool,
 }
 
-impl Session {
+impl<'a> Session<'a> {
+    pub fn new(boards: &'a [BoardEntry]) -> Self {
+        Session { boards, unit: None, broken: false }
+    }
+
     /// One request line; the reply, and whether to go on.
     pub fn line(&mut self, text: &str) -> (Json, bool) {
         let mut id = None;
@@ -195,7 +199,7 @@ impl Session {
         match op.as_str() {
             "hello" => {
                 a.end().map_err(plain)?;
-                let boards = BOARDS.iter().map(|b| {
+                let boards = self.boards.iter().map(|b| {
                     obj(vec![("name", b.name.into()), ("about", b.about.into()), ("app_vectors", hex_addr(b.app_vectors))])
                 });
                 return Ok(vec![
@@ -205,7 +209,7 @@ impl Session {
                 ]);
             }
             "open" => {
-                let u = open(&mut a).map_err(plain)?;
+                let u = open(self.boards, &mut a).map_err(plain)?;
                 let r = u.about();
                 self.unit = Some(u);
                 return Ok(r);
@@ -243,10 +247,10 @@ fn read_file(path: &str) -> Result<Vec<u8>, Fail> {
     std::fs::read(path).or_else(|e| fail("load", format!("{path}: {e}")))
 }
 
-fn open(a: &mut Args) -> Result<Unit, Fail> {
+fn open(boards: &[BoardEntry], a: &mut Args) -> Result<Unit, Fail> {
     let name = a.text("board")?;
-    let Some(entry) = BOARDS.iter().find(|b| b.name == name) else {
-        let known: Vec<&str> = BOARDS.iter().map(|b| b.name).collect();
+    let Some(entry) = boards.iter().find(|b| b.name == name) else {
+        let known: Vec<&str> = boards.iter().map(|b| b.name).collect();
         return bad(format!("no board {name:?}; there are {}", known.join(", ")));
     };
     let Json::Arr(parts) = a.need("image")? else { return bad("\"image\" is not a list") };

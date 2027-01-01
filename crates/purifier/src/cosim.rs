@@ -6,18 +6,9 @@ use crate::devices::{filter_tag, Ee24, Ntag, Password};
 use crate::product::{Display, Product, ProductBoard, ProductOptions, MB4, MB4A, MB5, MB5A, MEB1, RMB1, VB4, ZA1};
 use cortexsim_core::chip::Family;
 use cortexsim_core::mcu::{Mcu, Stop};
-pub use cortexsim_host::cosim::{cut_power, CosimBoard, MemoryCounts, PersistentMemory, Setup};
+pub use cortexsim_host::cosim::{cut_power, BoardEntry, CosimBoard, MemoryCounts, PersistentMemory, Setup};
 use std::cell::RefCell;
 use std::rc::Rc;
-
-pub struct BoardEntry {
-    pub name: &'static str,
-    pub about: &'static str,
-    /// Where the application's vector table is when a loader that is not
-    /// in the image hands over to it.
-    pub app_vectors: u32,
-    pub open: fn(Setup) -> Result<Box<dyn CosimBoard>, String>,
-}
 
 pub const BOARDS: &[BoardEntry] = &[
     BoardEntry { name: "3h", about: "AC-M6-B01, Air Purifier 3H, STM32F412RE", app_vectors: SLOT_VTOR, open: open_3h },

@@ -36,8 +36,10 @@ The RTL8762CMF has a chip model but no board.
 | Path | What |
 |---|---|
 | `crates/core` (`cortexsim-core`) | Thumb-2 interpreter (M0, M3, M4F), FPv4-SP, DSP, NVIC, SCB, SysTick; chip descriptions (`chip/`) and their peripheral models; the `Mcu` API (`mcu.rs`) with an event scheduler and idle fast-forward |
-| `crates/purifier` (`cortexsim-purifier`) | the 3H board (`board.rs`), the others (`product.rs`) and their devices: fan, SHT3x, SHT4x, gas sensor, EEPROM, touch keys, SSD1327, SSD1320, LED digits, laser PM sensor, filter RFID, buzzer and LEDs, and the MIIO host on the other end of the serial line |
-| `crates/runner` | `cortexsim-run` (a 3H firmware image, or another board with `--board`), `cortexsim-rtl8762c` (an RTL8762C application, with a report of where it stopped), `cortexsim-cosim` (a board driven by another program, [docs/COSIM.md](docs/COSIM.md)) |
+| `crates/devices` (`cortexsim-devices`) | component models and instruments, connected and configured by the board that uses them |
+| `crates/host` (`cortexsim-host`) | what a program needs to host a board: ELF loader, defmt decoder, PNG helpers, reset semantics and the co-simulation server |
+| `crates/purifier` (`cortexsim-purifier`) | the 3H board (`board.rs`), the others (`product.rs`) and their devices: fan, SHT3x, SHT4x, gas sensor, EEPROM, touch keys, SSD1327, SSD1320, LED digits, laser PM sensor, filter RFID, buzzer and LEDs, and the MIIO host on the other end of the serial line; the programs `cortexsim-run` (a 3H firmware image, or another board with `--board`) and `cortexsim-cosim` (a board driven by another program, [docs/COSIM.md](docs/COSIM.md)) |
+| `crates/runner` | `cortexsim-rtl8762c` (an RTL8762C application, with a report of where it stopped) |
 | `probes/` | small firmware of our own that measures a chip model |
 | `tools/cortexsim_cosim.py` | Python client of `cortexsim-cosim`, standard library only |
 | `tools/diffuzz` | differential fuzzing against Unicorn |
@@ -45,7 +47,7 @@ The RTL8762CMF has a chip model but no board.
 ## Use
 
 ```
-cargo build --release -p cortexsim-run
+cargo build --release -p cortexsim-purifier
 ./target/release/cortexsim-run path/to/app-3h --ms 60000
 ./target/release/cortexsim-run --board vb4 path/to/app-purifier --ms 60000
 ```

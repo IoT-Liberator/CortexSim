@@ -4,9 +4,7 @@ version = "0.2.0"
 edition = "2021"
 license = "MIT"
 publish = false
-description = "Headless runner: boot a purifier board, drive the MIIO host, time it"
+description = "Headless runner: boot an RTL8762C application and report where it stopped"
 
 [dependencies]
 cortexsim-core = { path = "../core" }
-cortexsim-purifier = { path = "../purifier" }
-cortexsim-host = { path = "../host" }

@@ -6,7 +6,7 @@ built from the module's sources) and moves the bytes and the time between the
 two. `tools/cortexsim_cosim.py` is its client for Python.
 
 ```
-cargo build --release -p cortexsim-run --bin cortexsim-cosim
+cargo build --release -p cortexsim-purifier --bin cortexsim-cosim
 target/release/cortexsim-cosim              # requests on stdin, replies on stdout
 target/release/cortexsim-cosim --tcp 0      # one connection on 127.0.0.1; prints "listening on 127.0.0.1:PORT"
 ```
@@ -200,8 +200,13 @@ filter with the door open, as on a unit. The tag has a made-up UID.
 
 ## Adding a board
 
-Implement `CosimBoard` (`crates/host/src/cosim.rs`) for it and add a line
+Implement `CosimBoard` (`crates/host/src/cosim/mod.rs`) for it and add a line
 to `BOARDS` (`crates/purifier/src/cosim.rs`). The trait asks for the run to an absolute time, the serial bytes
 with their cycles, the reset log, the EEPROM, the names of inputs and outputs
 and the devices that forget something in a power cut; `cut_power` does the
 chip's part. The protocol and the client need no change.
+
+A program with boards of its own needs none of this repository's: it lists
+them as `BoardEntry` values and calls
+`cortexsim_host::cosim::serve_command_line` with the list, as
+`crates/purifier/src/bin/cortexsim-cosim.rs` does.

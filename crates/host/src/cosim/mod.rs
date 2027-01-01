@@ -1,10 +1,31 @@
 //! What a co-simulation driver needs from a board (docs/COSIM.md): it works
-//! on [`CosimBoard`] only.
+//! on [`CosimBoard`] only. A program with boards of its own lists them as
+//! [`BoardEntry`] values and hands the list to [`serve_command_line`] (or
+//! to [`serve`] with its own transport).
+
+mod json;
+mod server;
+mod session;
+
+pub use server::{serve, serve_command_line};
+pub use session::PROTOCOL;
 
 use crate::elf::Elf;
 use crate::reset::AfterReset;
 use cortexsim_core::chip::Family;
 use cortexsim_core::mcu::{Mcu, Stop};
+
+/// One board of a registry.
+pub struct BoardEntry {
+    /// What `open` calls it.
+    pub name: &'static str,
+    /// What it is, for people.
+    pub about: &'static str,
+    /// Where the application's vector table is when a loader that is not
+    /// in the image hands over to it.
+    pub app_vectors: u32,
+    pub open: fn(Setup) -> Result<Box<dyn CosimBoard>, String>,
+}
 
 /// A memory that keeps its contents without power, as a co-simulation reads
 /// and writes it from outside the board: no bus transfer takes place.
