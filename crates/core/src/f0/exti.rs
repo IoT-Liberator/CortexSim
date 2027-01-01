@@ -92,7 +92,7 @@ impl Peripheral for Exti {
 
     fn reset_model(&mut self, sys: &System) {
         self.swier = 0;
-        *sys.p.f4.exti.borrow_mut() = crate::f4::ExtiState { imr: IMR_RESET, ..Default::default() };
+        *sys.p.f4.exti.borrow_mut() = crate::st::ExtiState { imr: IMR_RESET, ..Default::default() };
     }
 }
 

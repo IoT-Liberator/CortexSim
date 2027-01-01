@@ -94,7 +94,7 @@ pub struct Shared {
     /// RCU enable registers by index (`rcu::AHB`, `APB1`, `APB2`, `ADDAPB1`).
     pub en: [Cell<u32>; 4],
     /// GPIO control registers (CTL0, CTL1) by port.
-    pub ctl: RefCell<[[u32; 2]; crate::f4::PORTS]>,
+    pub ctl: RefCell<[[u32; 2]; crate::st::PORTS]>,
     /// AFIO_PCF0 without SWJ_CFG, and the debug-port setting last written.
     pub pcf0: Cell<u32>,
     pub swj: Cell<u32>,
@@ -128,7 +128,7 @@ impl Default for Shared {
         analog[17] = 1489;
         Shared {
             en: Default::default(),
-            ctl: RefCell::new([gpio::CTL_RESET; crate::f4::PORTS]),
+            ctl: RefCell::new([gpio::CTL_RESET; crate::st::PORTS]),
             pcf0: Cell::new(0),
             swj: Cell::new(0),
             timer_out: Cell::new([0; 16]),

@@ -9,7 +9,7 @@
 //! wake-up from stop are modelled. The LSE is ready at once; spread
 //! spectrum is reported.
 
-use super::{Clocks, Domain};
+use crate::st::{Clocks, Domain};
 use crate::peripherals::Peripheral;
 use crate::system::System;
 
@@ -141,7 +141,7 @@ impl Rcc {
     /// Reset flags after a reset of the given cause (the flags of the
     /// previous run are kept until firmware clears them with RMVF).
     pub fn set_reset_cause(&mut self, flags: u32) {
-        self.csr_flags = super::flags_after(self.csr_flags, flags);
+        self.csr_flags = crate::st::flags_after(self.csr_flags, flags);
     }
 
     pub fn enr(&self, idx: usize) -> u32 {
@@ -432,7 +432,7 @@ impl Peripheral for Rcc {
     /// bits 24..31, cleared by RMVF or a power-on reset) are kept; the
     /// flags of this reset's cause are added.
     fn system_reset(&mut self, sys: &System) {
-        let flags = super::flags_after(self.csr_flags, sys.p.f4.reset_flags.take());
+        let flags = crate::st::flags_after(self.csr_flags, sys.p.f4.reset_flags.take());
         let bdcr = self.bdcr;
         *self = Rcc::new();
         self.csr_flags = flags;

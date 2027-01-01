@@ -6,7 +6,8 @@
 //! smartcard, IrDA and hardware flow control are not modelled: enabling
 //! them is reported.
 
-use super::{Domain, UartByte};
+use super::UartByte;
+use crate::st::Domain;
 use crate::peripherals::Peripheral;
 use crate::system::System;
 

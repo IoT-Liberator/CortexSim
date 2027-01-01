@@ -13,7 +13,8 @@
 //! USART, SPI or I2C goes unnoticed.
 
 use super::Shared;
-use crate::f4::{F4Hub, PortState, PORTS};
+use crate::f4::F4Hub;
+use crate::st::{PortState, PORTS};
 use crate::soc::{PinEvent, WaveEvent};
 use crate::peripherals::Peripheral;
 use crate::system::System;

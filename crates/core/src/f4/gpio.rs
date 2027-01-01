@@ -3,7 +3,8 @@
 //! can drive inputs and observe outputs while the bus is busy. Output level
 //! changes are logged as pin events and seen by EXTI.
 
-use super::{F4Hub, PinEvent, PortState, Wave, WaveEvent};
+use super::{F4Hub, PinEvent, Wave, WaveEvent};
+use crate::st::PortState;
 use crate::peripherals::Peripheral;
 use crate::system::System;
 

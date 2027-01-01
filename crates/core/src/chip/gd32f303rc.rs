@@ -5,7 +5,7 @@
 //!
 //! New code of this repository.
 
-use crate::f4::Clocks;
+use crate::st::Clocks;
 use super::*;
 use crate::gd32f30x::{rcu, Block};
 

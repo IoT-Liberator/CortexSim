@@ -218,7 +218,7 @@ fn the_pll_reaches_120_mhz_and_the_bus_clocks_follow() {
     let mut m = gated();
     m.sys.p.f4.hse_hz.set(8_000_000);
     to_120mhz(&mut m);
-    let c = crate::f4::Clocks::from(m.sys.p.soc.clocks.borrow().current());
+    let c = crate::st::Clocks::from(m.sys.p.soc.clocks.borrow().current());
     assert_eq!((c.sysclk, c.hclk, c.pclk1, c.pclk2), (120_000_000, 120_000_000, 60_000_000, 120_000_000));
     // UM: the timer clock is twice PCLK1 when APB1 is divided.
     assert_eq!((c.tim1, c.tim2), (120_000_000, 120_000_000));

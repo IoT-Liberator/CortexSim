@@ -13,7 +13,7 @@
 //! while the PLL runs, gating a running model without suspend support.
 
 use super::{now_ps, LSI_HZ};
-use crate::f4::Clocks;
+use crate::st::Clocks;
 use crate::peripherals::Peripheral;
 use crate::system::System;
 
@@ -380,7 +380,7 @@ impl Peripheral for Rcc {
         if new & CSR_PORRSTF != 0 {
             new |= CSR_V18PWRRSTF;
         }
-        let flags = crate::f4::flags_after(self.flags, new);
+        let flags = crate::st::flags_after(self.flags, new);
         let (bdcr, lse) = (self.bdcr, self.osc[LSE]);
         *self = Rcc { flags, bdcr, ..n };
         self.osc[LSE] = lse;
@@ -411,7 +411,7 @@ mod tests {
         assert_eq!(r(&m, RCC) >> 25 & 1, 1, "locked after 200 us");
         w(&m, RCC + 4, 10 << 18 | 2 | 4 << 8);
         assert_eq!(r(&m, RCC + 4) & 0xC, 8);
-        let c = crate::f4::Clocks::from(m.sys.p.soc.clocks.borrow().current());
+        let c = crate::st::Clocks::from(m.sys.p.soc.clocks.borrow().current());
         assert_eq!((c.sysclk, c.hclk, c.pclk1, c.tim1), (48_000_000, 48_000_000, 24_000_000, 48_000_000));
         assert_clean(&m);
     }

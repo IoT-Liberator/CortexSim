@@ -11,7 +11,7 @@
 //! frame in flight.
 
 use super::dma::Request;
-use super::Domain;
+use crate::st::Domain;
 use crate::peripherals::Peripheral;
 use crate::system::System;
 

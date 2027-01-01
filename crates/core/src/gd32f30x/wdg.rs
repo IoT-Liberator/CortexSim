@@ -3,7 +3,7 @@
 //! board or test carries it out with the RSTSCK flag of the cause.
 
 use super::{cycle_at, now_ps, rcu::IRC40K_HZ, PS};
-use crate::f4::Domain;
+use crate::st::Domain;
 use crate::peripherals::Peripheral;
 use crate::system::System;
 

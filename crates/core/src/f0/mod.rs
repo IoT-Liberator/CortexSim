@@ -30,8 +30,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use crate::chip::{ChipDesc, PeriphDesc};
-use crate::f4::Clocks;
-use crate::f4::F4Hub;
+use crate::st::Clocks;
 use crate::peripherals::Peripheral;
 use crate::system::System;
 

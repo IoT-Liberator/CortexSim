@@ -9,7 +9,8 @@
 //! ([`super::I2cFault`]).
 
 use super::dma::Request;
-use super::{Domain, I2cError};
+use super::I2cError;
+use crate::st::Domain;
 use crate::peripherals::Peripheral;
 use crate::system::System;
 

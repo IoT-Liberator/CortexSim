@@ -9,7 +9,7 @@
 //! taken as high.
 
 use super::{dma_line, req};
-use crate::f4::Domain;
+use crate::st::Domain;
 use crate::peripherals::Peripheral;
 use crate::system::System;
 

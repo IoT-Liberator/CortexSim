@@ -3,7 +3,7 @@
 //! ports A and B only on the F030x8.
 
 use crate::f4::gpio::GpioPort;
-use crate::f4::PortState;
+use crate::st::PortState;
 use crate::peripherals::Peripheral;
 use crate::system::System;
 
