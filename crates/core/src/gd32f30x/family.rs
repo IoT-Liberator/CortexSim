@@ -14,7 +14,7 @@ impl Descriptor for Gd32F30x {
     }
 
     fn policies(&self) -> Policies {
-        Policies { sysmem_stores_go_to_flash_controller: true, timers_run_with_zero_reload: true, ..Policies::PLAIN }
+        Policies { sysmem_stores_go_to_flash_controller: true, timers_run_with_zero_reload: true, board_uarts: true, ..Policies::PLAIN }
     }
 
     fn dma_names(&self) -> [&'static str; 2] {

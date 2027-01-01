@@ -14,7 +14,7 @@ impl Descriptor for Stm32F4 {
     }
 
     fn policies(&self) -> Policies {
-        Policies { merged_store_is_word: true, models_stop_mode: true, ..Policies::PLAIN }
+        Policies { merged_store_is_word: true, models_stop_mode: true, board_uarts: true, ..Policies::PLAIN }
     }
 
     /// The clock enable registers out of reset gate the models.

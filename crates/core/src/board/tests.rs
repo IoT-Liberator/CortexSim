@@ -2,7 +2,7 @@
 //!
 //! New code of this repository.
 
-use super::Board;
+use super::{Board, NoUarts};
 use crate::chip::{RTL8762CMF, STM32F412RE};
 use crate::soc::Context;
 use crate::system::System;
@@ -28,4 +28,13 @@ fn time_is_the_cycles_under_the_clocks() {
     assert_eq!(sys.now_ps(), 1_000_000_000, "1 ms at 16 MHz");
     assert_eq!(sys.ps(16_000), sys.now_ps());
     assert_eq!(sys.cycle_at_ps(1_000_000_000), 16_000);
+}
+
+#[test]
+fn uarts_the_board_cannot_reach_are_an_error_not_a_loss() {
+    let rtl = System::new_chip(&RTL8762CMF);
+    assert_eq!(rtl.uart_send(0, 0x4001_1000, b"x"), Err(NoUarts));
+    assert_eq!(rtl.uart_take_sent(), Err(NoUarts));
+    let st = System::new_chip(&STM32F412RE);
+    assert_eq!(st.uart_take_sent(), Ok(Vec::new()));
 }

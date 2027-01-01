@@ -55,6 +55,10 @@ pub struct Policies {
     /// How a board reaches the pins. The ST ports (default); RTL8762CMF has
     /// its own GPIO block.
     pub pins: &'static Pins,
+    /// The chip has the ST-lineage USARTs, which a board reaches. Off
+    /// (default): the F103 without a description and RTL8762CMF. On:
+    /// STM32F412, STM32F030, GD32F30x.
+    pub board_uarts: bool,
 }
 
 impl Policies {
@@ -71,6 +75,7 @@ impl Policies {
         core_refusal: None,
         host_rom: None,
         pins: &PORT_PINS,
+        board_uarts: false,
     };
 }
 

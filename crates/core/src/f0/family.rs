@@ -16,7 +16,7 @@ impl Descriptor for Stm32F0 {
 
     fn policies(&self) -> Policies {
         // The models' bridge knows what a narrow write does.
-        Policies { narrow_stores_reach_model: true, has_sram_bitband: false, ..Policies::PLAIN }
+        Policies { narrow_stores_reach_model: true, has_sram_bitband: false, board_uarts: true, ..Policies::PLAIN }
     }
 
     fn st_hooks(&self) -> Hooks {

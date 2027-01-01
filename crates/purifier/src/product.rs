@@ -578,7 +578,7 @@ pub struct ProductBoard {
 /// Hand what the chip sent and drove since the last time to the devices.
 fn deliver(sys: &System, link: usize, devices: &[Rc<RefCell<dyn Device>>], serial: &mut [Vec<(u64, u8)>; 7], trace: &mut Trace, host_rx: &mut Vec<u8>) {
     let io = Io::new(sys);
-    for (port, b) in sys.uart_take_sent() {
+    for (port, b) in sys.uart_take_sent().expect("ST USARTs") {
         trace.add(&[port as u64, b.cycle, b.byte as u64]);
         serial[port].push((b.cycle, b.byte));
         if port == link {
@@ -876,7 +876,7 @@ impl ProductBoard {
                     if ms_now >= self.next_pump_ms {
                         let reply = self.host.pump(ms_now, &std::mem::take(&mut self.host_rx));
                         if !reply.is_empty() {
-                            sys.uart_send(link, link_base, &reply);
+                            sys.uart_send(link, link_base, &reply).expect("ST USARTs");
                         }
                         self.next_pump_ms = ms_now - ms_now % step + step;
                     }

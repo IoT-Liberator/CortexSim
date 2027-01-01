@@ -251,7 +251,7 @@ impl Board {
     }
 
     fn collect(&mut self, sys: &System) {
-        let sent = sys.uart_take_sent();
+        let sent = sys.uart_take_sent().expect("ST USARTs");
         let io = Io::new(sys);
         for (port, b) in sent {
             self.trace.add(&[port as u64, b.cycle, b.byte as u64]);
@@ -348,7 +348,7 @@ impl Board {
                 let ms_now = sys.ps(now) / 1_000_000_000;
                 // Serial output and pin changes into the trace.
                 {
-                    let sent = sys.uart_take_sent();
+                    let sent = sys.uart_take_sent().expect("ST USARTs");
                     let io = Io::new(sys);
                     for (port, b) in sent {
                         trace.add(&[port as u64, b.cycle, b.byte as u64]);
@@ -395,7 +395,7 @@ impl Board {
                     let reply = host.pump(ms_now, &pending_rx);
                     pending_rx.clear();
                     if !reply.is_empty() {
-                        sys.uart_send(1, USART1, &reply);
+                        sys.uart_send(1, USART1, &reply).expect("ST USARTs");
                     }
                     next_pump = ms_now - ms_now % step + step;
                 }

@@ -69,7 +69,7 @@ impl<'a> Io<'a> {
     }
     /// Start sending a byte into USART `index`'s receiver.
     pub fn uart_send(&self, index: usize, base: u32, byte: u8) {
-        self.sys.uart_send(index, base, &[byte]);
+        self.sys.uart_send(index, base, &[byte]).expect("the purifier boards have ST USARTs");
     }
 }
 

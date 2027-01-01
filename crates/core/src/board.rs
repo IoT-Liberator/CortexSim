@@ -96,21 +96,40 @@ pub trait Board: Machine {
 
     /// Queue `bytes` for the receiver of the ST-lineage USART `index`, whose
     /// registers are at `base`, and start receiving.
-    fn uart_send(&self, index: usize, base: u32, bytes: &[u8]);
+    fn uart_send(&self, index: usize, base: u32, bytes: &[u8]) -> Result<(), NoUarts>;
 
     /// What the ST-lineage USARTs have finished sending since the last call:
     /// (USART index, byte), by USART and then in order.
-    fn uart_take_sent(&self) -> Vec<(usize, UartByte)>;
+    fn uart_take_sent(&self) -> Result<Vec<(usize, UartByte)>, NoUarts>;
 }
 
+/// The UARTs of this chip are not among those [`Board`] reaches.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NoUarts;
+
+impl std::fmt::Display for NoUarts {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the board interface reaches the ST-lineage USARTs only, and this chip's UARTs are not those")
+    }
+}
+
+impl std::error::Error for NoUarts {}
+
 impl Board for System {
-    fn uart_send(&self, index: usize, base: u32, bytes: &[u8]) {
+    fn uart_send(&self, index: usize, base: u32, bytes: &[u8]) -> Result<(), NoUarts> {
+        if !self.p.policies.board_uarts {
+            return Err(NoUarts);
+        }
         self.p.st.uart_rx.borrow_mut()[index].extend(bytes);
         self.p.rx_byte(self, base, 0);
+        Ok(())
     }
 
-    fn uart_take_sent(&self) -> Vec<(usize, UartByte)> {
+    fn uart_take_sent(&self) -> Result<Vec<(usize, UartByte)>, NoUarts> {
+        if !self.p.policies.board_uarts {
+            return Err(NoUarts);
+        }
         let mut sent = self.p.st.uart_tx.borrow_mut();
-        sent.iter_mut().enumerate().flat_map(|(index, bytes)| bytes.drain(..).map(move |b| (index, b))).collect()
+        Ok(sent.iter_mut().enumerate().flat_map(|(index, bytes)| bytes.drain(..).map(move |b| (index, b))).collect())
     }
 }
