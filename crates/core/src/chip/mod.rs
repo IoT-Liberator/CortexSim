@@ -5,7 +5,8 @@
 //! window size, interrupt lines). [`crate::peripherals::Peripherals::from_chip`]
 //! builds the bus from it; anything the table does not cover is unmapped and
 //! reported in strict mode. Adding a chip of a modelled family is adding a
-//! table; a new family adds the models its table names.
+//! table; a new family adds its block list and its descriptor (see
+//! [`crate::family`]).
 //!
 //! New code of this repository.
 

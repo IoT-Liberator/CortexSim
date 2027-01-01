@@ -260,7 +260,7 @@ impl Mcu {
         self.resets += 1;
     }
 
-    /// Move the DMA items whose requests are up (see `f4::dma`), at most
+    /// Move the DMA items whose requests are up (see `soc::dma`), at most
     /// a bounded number per slice boundary. Returns whether more may wait.
     fn apply_dma(&mut self) -> bool {
         let sys = self.sys.clone();
