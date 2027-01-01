@@ -10,7 +10,8 @@
 //! stored only.
 
 use super::{dma_line, req};
-use crate::f4::{Domain, F4Hub, I2cDevice, I2cError};
+use crate::f4::{Domain, F4Hub};
+use crate::soc::{I2cDevice, I2cError};
 use crate::peripherals::Peripheral;
 use crate::system::System;
 

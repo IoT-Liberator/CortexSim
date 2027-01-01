@@ -11,7 +11,8 @@
 //! New code of this repository.
 
 use super::narrow;
-use crate::f4::{F4Hub, PinEvent};
+use crate::f4::F4Hub;
+use crate::soc::PinEvent;
 use crate::peripherals::Peripheral;
 use crate::system::System;
 

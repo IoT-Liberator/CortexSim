@@ -4,7 +4,7 @@
 use super::*;
 use crate::chip::{GD32F303RC, GD32F303RE};
 use crate::cpu::mem::Memory;
-use crate::f4::{SpiDevice, Wave};
+use crate::soc::{SpiDevice, Wave};
 use crate::mcu::{Mcu, Stop};
 use std::rc::Rc;
 
@@ -704,7 +704,7 @@ impl I2cDev for Regs {
         self.stops += 1;
     }
 }
-use crate::f4::I2cDevice as I2cDev;
+use crate::soc::I2cDevice as I2cDev;
 
 fn i2c(m: &Mcu) -> Rc<RefCell<Regs>> {
     let mem = std::array::from_fn(|i| 0x30 + i as u8);
@@ -848,7 +848,7 @@ fn i2c_waits_for_a_held_line_and_a_stuck_controller() {
 
 #[test]
 fn i2c_loses_arbitration_and_sees_a_bus_error_once() {
-    use crate::f4::I2cError;
+    use crate::soc::I2cError;
     for (error, flag, master) in [(I2cError::Arbitration, 1 << 9, false), (I2cError::Misplaced, 1 << 8, true)] {
         let mut m = mcu();
         i2c(&m);

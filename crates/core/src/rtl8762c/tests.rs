@@ -6,7 +6,7 @@ use super::rom::*;
 use super::*;
 use crate::chip::RTL8762CMF;
 use crate::cpu::Memory;
-use crate::f4::{I2cDevice, SpiDevice};
+use crate::soc::{I2cDevice, SpiDevice};
 use crate::mcu::{Mcu, Stop};
 
 const FLASH: u32 = 0x0080_0000;

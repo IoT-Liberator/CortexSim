@@ -8,7 +8,7 @@
 
 use crate::chip::{ChipDesc, CoreKind, Family, RegionKind};
 use crate::cpu::{Cpu, FlatMemory, Memory};
-use crate::f4::dma::Step;
+use crate::soc::dma::Step;
 use crate::system::{StrictError, System};
 use std::rc::Rc;
 

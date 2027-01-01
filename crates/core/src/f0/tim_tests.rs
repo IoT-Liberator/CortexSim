@@ -3,7 +3,7 @@
 use super::TimerBusMode;
 use crate::cpu::Memory;
 use crate::f0::testkit::*;
-use crate::f4::Wave;
+use crate::soc::Wave;
 use crate::mcu::Mcu;
 
 const T1: u32 = 0x4001_2C00;

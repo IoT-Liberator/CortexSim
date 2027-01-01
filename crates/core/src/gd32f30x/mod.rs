@@ -31,7 +31,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 
 use crate::chip::{ChipDesc, Model, PeriphDesc};
-use crate::f4::dma::Beat;
+use crate::soc::dma::Beat;
 use crate::f4::F4Hub;
 use crate::peripherals::Peripheral;
 use crate::system::System;

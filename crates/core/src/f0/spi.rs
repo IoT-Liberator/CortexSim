@@ -264,7 +264,7 @@ impl Peripheral for Spi {
 #[cfg(test)]
 mod tests {
     use crate::f0::testkit::*;
-    use crate::f4::SpiDevice;
+    use crate::soc::SpiDevice;
     use crate::system::System;
     use std::cell::RefCell;
     use std::rc::Rc;

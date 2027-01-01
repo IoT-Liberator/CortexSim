@@ -22,7 +22,8 @@
 //! New code of this repository.
 
 use super::{narrow, Req};
-use crate::f4::{Domain, F4Hub, I2cRef};
+use crate::f4::{Domain, F4Hub};
+use crate::soc::I2cRef;
 use crate::peripherals::Peripheral;
 use crate::system::System;
 use std::collections::VecDeque;

@@ -14,7 +14,7 @@ mod target;
 use target::{Target, ADDR, NACK};
 
 use super::{cycle_of, now_ps, ps_at, Req, PS};
-use crate::f4::I2cRef;
+use crate::soc::I2cRef;
 use crate::peripherals::Peripheral;
 use crate::system::System;
 
@@ -371,7 +371,7 @@ impl Peripheral for I2c {
 #[cfg(test)]
 mod tests {
     use crate::f0::testkit::*;
-    use crate::f4::I2cDevice;
+    use crate::soc::I2cDevice;
     use crate::mcu::Mcu;
     use crate::system::System;
     use std::cell::RefCell;

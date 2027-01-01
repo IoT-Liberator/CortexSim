@@ -21,7 +21,8 @@
 use std::cell::Cell;
 
 use super::{min_event, Req, BKIN};
-use crate::f4::{Clocks, Domain, F4Hub, Wave};
+use crate::f4::{Clocks, Domain, F4Hub};
+use crate::soc::Wave;
 use crate::peripherals::Peripheral;
 use crate::system::System;
 

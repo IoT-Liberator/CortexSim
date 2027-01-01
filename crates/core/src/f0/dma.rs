@@ -9,7 +9,7 @@
 
 use super::Req;
 use crate::chip::ChipDesc;
-use crate::f4::dma::Beat;
+use crate::soc::dma::Beat;
 use crate::peripherals::Peripheral;
 use crate::system::System;
 use std::cell::Cell;

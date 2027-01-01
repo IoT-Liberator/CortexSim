@@ -14,7 +14,7 @@
 //! inversion and swapping, 0.5 and 1.5 stop bits.
 
 use super::{cycle_of, min_event, now_ps, ps_at, F4Hub, Req, PS};
-use crate::f4::UartByte;
+use crate::soc::UartByte;
 use crate::peripherals::Peripheral;
 use crate::system::System;
 

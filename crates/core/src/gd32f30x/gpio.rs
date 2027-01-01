@@ -12,7 +12,8 @@
 //! The serial blocks are not tied to pins: a wrong pin mode or remap for a
 //! USART, SPI or I2C goes unnoticed.
 
-use crate::f4::{F4Hub, PinEvent, PortState, WaveEvent, PORTS};
+use crate::f4::{F4Hub, PortState, PORTS};
+use crate::soc::{PinEvent, WaveEvent};
 use crate::peripherals::Peripheral;
 use crate::system::System;
 

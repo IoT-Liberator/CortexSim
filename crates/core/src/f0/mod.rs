@@ -450,7 +450,7 @@ impl Peripheral for Gated {
     fn system_reset(&mut self, sys: &System) {
         self.inner.system_reset(sys)
     }
-    fn dma_next(&mut self, requests: u32) -> Option<crate::f4::dma::Beat> {
+    fn dma_next(&mut self, requests: u32) -> Option<crate::soc::dma::Beat> {
         self.inner.dma_next(requests)
     }
     fn dma_done(&mut self, sys: &System, stream: usize) {

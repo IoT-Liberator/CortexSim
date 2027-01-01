@@ -22,7 +22,7 @@
 //! New code of this repository.
 
 use super::{narrow, Req};
-use crate::f4::dma::Beat;
+use crate::soc::dma::Beat;
 use crate::peripherals::Peripheral;
 use crate::system::System;
 use std::cell::{Cell, RefCell};
