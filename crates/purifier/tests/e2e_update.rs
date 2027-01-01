@@ -9,7 +9,8 @@
 //! USART1 sent with the time, put its answer on USART1.
 //!
 //! Inputs (all built from the firmware repository, none of them stock
-//! code; skipped when unset):
+//! code; the tests are ignored unless asked for with `--include-ignored`,
+//! and then fail when one is not set):
 //! - `PEMU_E2E_STANDIN_DIR`: the build directory of `sim/standin`
 //!   (`boot-standin`, `stock-app-standin`);
 //! - `PEMU_E2E_APP_SLOT`: `app-3h-sim.signed.slot.bin` (the sim build,
@@ -140,18 +141,12 @@ impl Images {
     }
 }
 
-fn inputs() -> Option<Images> {
-    let var = |n: &str| match std::env::var(n) {
-        Ok(v) => Some(v),
-        Err(_) => {
-            eprintln!("skipped: {n} is not set");
-            None
-        }
-    };
-    let dir = PathBuf::from(var("PEMU_E2E_STANDIN_DIR")?);
-    let app_path = var("PEMU_E2E_APP_SLOT")?;
-    let key = var("PEMU_E2E_APP_KEY")?;
-    let host = var("PEMU_E2E_HOST")?;
+fn inputs() -> Images {
+    let var = |n: &str| std::env::var(n).unwrap_or_else(|_| panic!("{n} is not set"));
+    let dir = PathBuf::from(var("PEMU_E2E_STANDIN_DIR"));
+    let app_path = var("PEMU_E2E_APP_SLOT");
+    let key = var("PEMU_E2E_APP_KEY");
+    let host = var("PEMU_E2E_HOST");
     let read = |p: &Path| std::fs::read(p).unwrap_or_else(|e| panic!("{}: {e}", p.display()));
     let key = if Path::new(&key).is_file() { String::from_utf8(read(Path::new(&key))).unwrap().trim().to_string() } else { key };
     let boot = flat(&read(&dir.join("boot-standin")), FLASH_BASE, 0x8000).0;
@@ -162,7 +157,7 @@ fn inputs() -> Option<Images> {
         assert_eq!(u32le(s, 0), crc(&s[8..]), "{name}: CRC");
     }
     assert_ne!(app, stock);
-    Some(Images { boot, stock, app, app_path, key, host })
+    Images { boot, stock, app, app_path, key, host }
 }
 
 // ---------------------------------------------------------------- the rig
@@ -220,8 +215,8 @@ impl E2e {
     /// Prepare Unit, then Power On With `image`: the primary slot holds
     /// it, the core starts from the reset vector and the bootloader
     /// verifies the slot and hands off.
-    fn power_on_with(image: Img, test: &str) -> Option<E2e> {
-        let im = inputs()?;
+    fn power_on_with(image: Img, test: &str) -> E2e {
+        let im = inputs();
         let scratch = std::env::temp_dir().join(format!("cortexsim-e2e-{}-{test}", std::process::id()));
         std::fs::create_dir_all(&scratch).unwrap();
         let stock_path = scratch.join("stock-standin.slot.bin");
@@ -241,7 +236,7 @@ impl E2e {
         // part's single receive register, so this test queues them
         // (docs/SCENARIO_TIMING.md).
         b.mcu.sys.p.f4.uart_rx_fifo.set(1 << 1);
-        Some(E2e { im, b, host, stdin, stdout, scratch, now_ms: 0, seen: 0, sent: Vec::new(), st: Status::default(), flowing: false, trap: None, trapped: 0, last_status: String::new(), copy_pending: None, offered: Img::App })
+        E2e { im, b, host, stdin, stdout, scratch, now_ms: 0, seen: 0, sent: Vec::new(), st: Status::default(), flowing: false, trap: None, trapped: 0, last_status: String::new(), copy_pending: None, offered: Img::App }
     }
 
     fn ask(&mut self, line: &str) -> String {
@@ -504,8 +499,9 @@ fn name(i: Img) -> &'static str {
 /// The ESP32 side must not count a probe that waited out the copy unsent
 /// as a silent MCU (docs/SCENARIO_TIMING.md, the update).
 #[test]
+#[ignore = "needs PEMU_E2E_STANDIN_DIR, _APP_SLOT, _APP_KEY, _HOST"]
 fn upgrade_from_the_stock_application_to_this_firmware() {
-    let Some(mut s) = E2e::power_on_with(Img::Stock, "upgrade") else { return };
+    let mut s = E2e::power_on_with(Img::Stock, "upgrade");
     s.stock_application_should_be_running();
     s.mark();
     s.request_install(Img::App);
@@ -522,8 +518,9 @@ fn upgrade_from_the_stock_application_to_this_firmware() {
 /// The way back: `down update_fw` answers a poll, the firmware stops the
 /// fan, writes the flag and resets, the bootloader takes the stock image.
 #[test]
+#[ignore = "needs PEMU_E2E_STANDIN_DIR, _APP_SLOT, _APP_KEY, _HOST"]
 fn downgrade_from_this_firmware_to_the_stock_application() {
-    let Some(mut s) = E2e::power_on_with(Img::App, "downgrade") else { return };
+    let mut s = E2e::power_on_with(Img::App, "downgrade");
     s.this_firmware_should_be_running();
     s.mark();
     s.request_install(Img::Stock);
@@ -540,8 +537,9 @@ fn downgrade_from_this_firmware_to_the_stock_application() {
 }
 
 #[test]
+#[ignore = "needs PEMU_E2E_STANDIN_DIR, _APP_SLOT, _APP_KEY, _HOST"]
 fn round_trip_without_a_power_cycle() {
-    let Some(mut s) = E2e::power_on_with(Img::Stock, "roundtrip") else { return };
+    let mut s = E2e::power_on_with(Img::Stock, "roundtrip");
     s.stock_application_should_be_running();
     s.request_install(Img::App);
     s.transfer_should_complete();
@@ -558,8 +556,9 @@ fn round_trip_without_a_power_cycle() {
 /// The ESP32 restarts with a firmware that trusts another key: nothing is
 /// offered, the bootloader opens no session, nothing is erased or written.
 #[test]
+#[ignore = "needs PEMU_E2E_STANDIN_DIR, _APP_SLOT, _APP_KEY, _HOST"]
 fn an_image_signed_with_another_key_is_refused_before_anything_is_erased() {
-    let Some(mut s) = E2e::power_on_with(Img::Stock, "rekey") else { return };
+    let mut s = E2e::power_on_with(Img::Stock, "rekey");
     s.stock_application_should_be_running();
     s.esp32_trusts_another_key();
     s.install_should_be_refused(Img::App);
@@ -574,8 +573,9 @@ fn an_image_signed_with_another_key_is_refused_before_anything_is_erased() {
 /// The sender runs out of retries, the bootloader's window reopens because
 /// the flag is still set, closes, and the old firmware starts.
 #[test]
+#[ignore = "needs PEMU_E2E_STANDIN_DIR, _APP_SLOT, _APP_KEY, _HOST"]
 fn mcu_power_cut_during_the_transfer_keeps_the_old_firmware_and_a_repeat_succeeds() {
-    let Some(mut s) = E2e::power_on_with(Img::App, "cut-transfer") else { return };
+    let mut s = E2e::power_on_with(Img::App, "cut-transfer");
     s.this_firmware_should_be_running();
     s.request_install(Img::Stock);
     s.run_until("transfer at 40 %", 30000, |s| s.link() == "transfer" && s.st.percent >= 40);
@@ -596,8 +596,9 @@ fn mcu_power_cut_during_the_transfer_keeps_the_old_firmware_and_a_repeat_succeed
 /// The copy from staging can be cut at any point; staging is not modified
 /// by it, so a later start finishes the job.
 #[test]
+#[ignore = "needs PEMU_E2E_STANDIN_DIR, _APP_SLOT, _APP_KEY, _HOST"]
 fn mcu_power_cut_during_the_copy_still_ends_with_the_new_firmware() {
-    let Some(mut s) = E2e::power_on_with(Img::Stock, "cut-copy") else { return };
+    let mut s = E2e::power_on_with(Img::Stock, "cut-copy");
     s.stock_application_should_be_running();
     s.request_install(Img::App);
     s.transfer_should_complete();
@@ -621,8 +622,9 @@ fn mcu_power_cut_during_the_copy_still_ends_with_the_new_firmware() {
 /// The receiver gives up after 32 waits, goes back to polling, its window
 /// closes and the old firmware starts. A second transfer waits for that.
 #[test]
+#[ignore = "needs PEMU_E2E_STANDIN_DIR, _APP_SLOT, _APP_KEY, _HOST"]
 fn esp32_restart_during_the_transfer_keeps_the_old_firmware_and_a_repeat_succeeds() {
-    let Some(mut s) = E2e::power_on_with(Img::Stock, "esp32-restart") else { return };
+    let mut s = E2e::power_on_with(Img::Stock, "esp32-restart");
     s.stock_application_should_be_running();
     s.request_install(Img::App);
     s.run_until("transfer at 30 %", 30000, |s| s.link() == "transfer" && s.st.percent >= 30);

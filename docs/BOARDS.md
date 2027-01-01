@@ -158,9 +158,10 @@ its own pace, a run per board through the co-simulation interface with a power
 cut, and the top Favorite level with and without a filter tag.
 
 `crates/purifier/tests/stock_products.rs` is optional and local. It takes
-private images through environment variables (`PEMU_MEB1_STOCK` and so on) and
-skips without them. It checks the start, the filter tag, the contacts and the keys. They are not part of this repository, and no CI job runs
-them.
+private images through environment variables (`PEMU_MEB1_STOCK` and so on);
+its tests are ignored unless asked for with `--include-ignored`. It checks the
+start, the filter tag, the contacts and the keys. The images are not part of
+this repository, and no CI job runs these tests.
 
 When an interrupt preempts another handler, the return to a thread on the
 process stack restores the main stack pointer. The unit test is

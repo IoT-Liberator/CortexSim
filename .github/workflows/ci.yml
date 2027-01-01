@@ -38,7 +38,8 @@ jobs:
 
   # The scenarios of all purifiers on the public firmware at a fixed
   # revision. The update test with the ESP32's side and the stock images are
-  # not available here and skip.
+  # not available here: their tests are marked ignored and reported so. With
+  # the inputs set, `cargo test ... -- --include-ignored` runs them.
   firmware:
     name: Firmware scenarios
     runs-on: ubuntu-24.04

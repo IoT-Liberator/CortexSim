@@ -60,8 +60,12 @@ PEMU_APP3H_SIM_ELF=.../sim/thumbv7em-none-eabihf/release/app-3h \
 cargo test --release --workspace
 ```
 
-Scenarios whose images are not named skip and say so. To build all of
-them from a checkout of Xiaomi-STM32-Embassy at `firmware-revision.txt`:
+Scenarios whose images are not named skip and say so. The tests that need
+an input no build of ours provides (private stock images, `PEMU_*_STOCK` and
+`PEMU_V17_FLASH`; the ESP32 side, `PEMU_E2E_*`) are reported as ignored; run
+them with `cargo test --release -p cortexsim-purifier -- --include-ignored`,
+which fails for an input that is not set. To build the firmware
+images from a checkout of Xiaomi-STM32-Embassy at `firmware-revision.txt`:
 
 ```
 tools/build-firmware.sh PATH/TO/Xiaomi-STM32-Embassy "$PWD/target/firmware.env"

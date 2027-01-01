@@ -1,6 +1,7 @@
 //! The stock v17 controller image (loader plus application) on the 3H
 //! board. The image is private and never vendored: PEMU_V17_FLASH names a
-//! full 512 KiB flash read-out; without it the tests are skipped.
+//! full 512 KiB flash read-out; without it the tests are ignored, and with
+//! `--include-ignored` they fail.
 //!
 //! These cover the models the stock image needs and the 3H application
 //! build does not: the boot alias at address 0, the DMA streams of the
@@ -29,8 +30,9 @@ fn tr_seconds(tr: u32) -> u32 {
 }
 
 #[test]
+#[ignore = "needs PEMU_V17_FLASH"]
 fn boots_through_its_loader_and_announces_itself_on_the_link() {
-    let Some(mut s) = prepare_flash(VAR) else { return };
+    let mut s = prepare_flash(VAR);
     s.run_ms(3000);
     let lines: Vec<&str> = s.b.host.lines.iter().map(|l| l.1.as_str()).collect();
     assert!(lines.contains(&"mcu_version 0017"), "link lines {lines:?}");
@@ -44,8 +46,9 @@ fn boots_through_its_loader_and_announces_itself_on_the_link() {
 }
 
 #[test]
+#[ignore = "needs PEMU_V17_FLASH"]
 fn powers_on_from_the_link_and_reads_the_particle_sensor_through_dma() {
-    let Some(mut s) = prepare_flash(VAR) else { return };
+    let mut s = prepare_flash(VAR);
     // A set during the display start-up is acknowledged and then lost
     // (docs/SCENARIO_TIMING.md); wait until the start-up is over.
     s.run_ms(12_000);
@@ -65,8 +68,9 @@ fn powers_on_from_the_link_and_reads_the_particle_sensor_through_dma() {
 }
 
 #[test]
+#[ignore = "needs PEMU_V17_FLASH"]
 fn feeds_the_watchdog_and_keeps_the_rtc_running() {
-    let Some(mut s) = prepare_flash(VAR) else { return };
+    let mut s = prepare_flash(VAR);
     s.run_ms(5000);
     let t0 = tr_seconds(s.read32(RTC_TR));
     s.run_ms(20_000);
@@ -80,8 +84,9 @@ fn feeds_the_watchdog_and_keeps_the_rtc_running() {
 }
 
 #[test]
+#[ignore = "needs PEMU_V17_FLASH"]
 fn reads_the_filter_tag_behind_its_password() {
-    let Some(mut s) = prepare_flash(VAR) else { return };
+    let mut s = prepare_flash(VAR);
     s.b.rfid.borrow_mut().tag = Some(cortexsim_purifier::devices::filter_tag([0x04, 0x31, 0x41, 0x59, 0x26, 0x53, 0x58], cortexsim_purifier::devices::Password::Any));
     s.run_ms(12_000);
     assert_eq!(s.host_set(2, 2, "true"), 0);

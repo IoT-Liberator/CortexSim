@@ -2,8 +2,8 @@
 //! other purifiers. The images are never vendored: `PEMU_MEB1_STOCK`,
 //! `PEMU_MB4_STOCK`, `PEMU_MB4A_STOCK`, `PEMU_MB5_STOCK`,
 //! `PEMU_MB5A_STOCK`, `PEMU_RMB1_STOCK`, `PEMU_VB4_STOCK` and
-//! `PEMU_ZA1_STOCK` name transfer files; without them the tests are
-//! skipped.
+//! `PEMU_ZA1_STOCK` name transfer files. The tests are ignored unless asked
+//! for (`--include-ignored`), and then fail without their file.
 //!
 //! What they check: the program behind good checksums starts, announces
 //! itself, polls the link, takes a power-on, clocks the fan and reads the
@@ -72,12 +72,9 @@ fn harmless(b: &ProductBoard, addr: u32, write: bool) -> bool {
 }
 
 /// The image of a board, 8 s after its start.
-fn begin(id: &str) -> Option<Sim> {
+fn begin(id: &str) -> Sim {
     let var = format!("PEMU_{}_STOCK", id.to_uppercase());
-    let Ok(path) = std::env::var(&var) else {
-        eprintln!("skipped: {var} is not set");
-        return None;
-    };
+    let path = std::env::var(&var).unwrap_or_else(|_| panic!("{var} is not set"));
     let file = std::fs::read(&path).unwrap_or_else(|e| panic!("{var}={path}: {e}"));
     // These raise the particle sensor's control line.
     let o = ProductOptions { pms_control: true, filter_tag: true, ..Default::default() };
@@ -87,11 +84,11 @@ fn begin(id: &str) -> Option<Sim> {
     // Locally administered, made up.
     s.0.host.mac = Some("020000000001".into());
     s.run(8000);
-    Some(s)
+    s
 }
 
 fn stock(id: &str) {
-    let Some(mut s) = begin(id) else { return };
+    let mut s = begin(id);
     let has = |s: &Sim, l: &str| s.0.host.lines.iter().any(|x| x.1.starts_with(l));
     for l in ["model ", "mcu_version ", "get_down"] {
         assert!(has(&s, l), "{id}: no {l:?} in {:?}", s.0.host.lines);
@@ -181,7 +178,7 @@ impl Sim {
 /// An open filter door or lid stops the fan, and closing it does not start
 /// the fan again.
 fn contacts(id: &str) {
-    let Some(mut s) = begin(id) else { return };
+    let mut s = begin(id);
     let lid = s.0.lid.is_some();
     for set in [ProductBoard::set_guard, ProductBoard::set_lid].into_iter().take(1 + usize::from(lid)) {
         s.on();
@@ -196,7 +193,7 @@ fn contacts(id: &str) {
 
 /// The power key, the mode key and, held, the child lock.
 fn keys(id: &str) {
-    let Some(mut s) = begin(id) else { return };
+    let mut s = begin(id);
     s.on();
     match id {
         // One key for power and mode: on, off when held for 2 s.
@@ -238,17 +235,20 @@ fn keys(id: &str) {
 }
 
 macro_rules! boards {
-    ($($board:ident $id:literal)*) => { $(
+    ($($board:ident $id:literal $needs:literal)*) => { $(
         mod $board {
             #[test]
+            #[ignore = $needs]
             fn image_runs() {
                 super::stock($id);
             }
             #[test]
+            #[ignore = $needs]
             fn contacts_stop_the_fan() {
                 super::contacts($id);
             }
             #[test]
+            #[ignore = $needs]
             fn keys_work() {
                 super::keys($id);
             }
@@ -256,12 +256,12 @@ macro_rules! boards {
     )* };
 }
 boards! {
-    elite "meb1"
-    three_c "mb4"
-    later_three_c "mb4a"
-    four_lite "rmb1"
-    four "mb5"
-    four_with_an_stm32 "mb5a"
-    four_pro "vb4"
-    smartmi "za1"
+    elite "meb1" "needs PEMU_MEB1_STOCK"
+    three_c "mb4" "needs PEMU_MB4_STOCK"
+    later_three_c "mb4a" "needs PEMU_MB4A_STOCK"
+    four_lite "rmb1" "needs PEMU_RMB1_STOCK"
+    four "mb5" "needs PEMU_MB5_STOCK"
+    four_with_an_stm32 "mb5a" "needs PEMU_MB5A_STOCK"
+    four_pro "vb4" "needs PEMU_VB4_STOCK"
+    smartmi "za1" "needs PEMU_ZA1_STOCK"
 }

@@ -5,7 +5,8 @@
 //!   PEMU_APP3H_SIM_ELF   sim build (the suites' default image)
 //!   PEMU_APP3H_ELF       hardware build
 //!   PEMU_APP3H_BRAKE_ELF sim build with the fan-brake feature
-//! A test whose image is not set is skipped with a note.
+//! A test whose image is not set is skipped with a note, except where the
+//! test is marked as ignored for want of it.
 #![allow(dead_code)]
 
 use cortexsim_core::mcu::Stop;
@@ -51,11 +52,12 @@ pub fn prepare_with(var: &str, f: impl FnOnce(&mut Options)) -> Option<Sim> {
 }
 
 /// A full flash image (loader and application) from `var`, booting
-/// through its own loader, with the MIIO host answering.
-pub fn prepare_flash(var: &str) -> Option<Sim> {
-    let flash = image(var)?;
+/// through its own loader, with the MIIO host answering. The image is an
+/// input a test cannot do without: it fails when `var` is not set.
+pub fn prepare_flash(var: &str) -> Sim {
+    let flash = image(var).unwrap_or_else(|| panic!("{var} is not set"));
     let b = Board::from_flash_image(&flash, Options::default()).expect("board");
-    Some(Sim { b, elf: Vec::new() })
+    Sim { b, elf: Vec::new() }
 }
 
 impl Sim {
