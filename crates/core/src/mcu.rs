@@ -45,6 +45,19 @@ pub struct Stats {
     pub slices: u64,
 }
 
+/// The host's side of [`Mcu::run_until`], called with the machine and the
+/// cycle it is at.
+///
+/// It is called at every slice boundary: at least at each event of a model,
+/// at a cycle the host asked for, and where a model asked for a new look. It
+/// answers with the next cycle it wants to be called at, no later than which
+/// it is called again (None: no wish), or with Err to stop the run
+/// ([`Stop::Host`]). What the chip did to its pins since the last call is in
+/// the event log, each change with its cycle
+/// ([`crate::board::Board::take_pin_events`]); a change alone does not end a
+/// slice.
+pub type HostFn<'a> = dyn FnMut(&System, u64) -> Result<Option<u64>, ()> + 'a;
+
 pub struct Mcu {
     pub chip: &'static ChipDesc,
     pub sys: Rc<System>,
@@ -404,14 +417,9 @@ impl Mcu {
         self.stats.slept += wait;
     }
 
-    /// Run until cycle `until`, a stop condition, or `host` returns false.
-    /// `host(mcu_now)` is called at every slice boundary and returns the
-    /// next cycle it wants to be called at (None: no wish) or Err to stop.
-    pub fn run_until(
-        &mut self,
-        until: u64,
-        host: &mut dyn FnMut(&System, u64) -> Result<Option<u64>, ()>,
-    ) -> Stop {
+    /// Run until cycle `until`, a stop condition, or `host` returns Err
+    /// (see [`HostFn`]).
+    pub fn run_until(&mut self, until: u64, host: &mut HostFn<'_>) -> Stop {
         let sys = self.sys.clone();
         loop {
             let now = sys.instruction_count();
@@ -656,6 +664,38 @@ mod tests {
         let n = m.cpu.regs.r[4];
         run_for(&mut m, 500);
         assert_eq!(m.cpu.regs.r[4], n);
+    }
+
+    #[test]
+    fn the_observer_sees_each_exception_entry_and_its_cycle() {
+        use crate::chip::STM32F030C8;
+        for chip in [&STM32F412RE, &STM32F030C8] {
+            let mut m = Mcu::new(chip);
+            let mut img = vec![0u8; 0x200];
+            let mut put = |at: usize, hw: &[u16]| {
+                for (i, h) in hw.iter().enumerate() {
+                    img[at + 2 * i..at + 2 * i + 2].copy_from_slice(&h.to_le_bytes());
+                }
+            };
+            put(0, &[0x1000, 0x2000, 0x0101, 0x0800]);
+            put(0x40 + 4 * 6, &[0x0141, 0x0800]); // IRQ 6 -> 0x140
+            put(0x100, &[0xE7FE]); // b .
+            put(0x140, &[0x4770]); // bx lr
+            m.load(&img, 0x0800_0000);
+            m.start_at_vector_table(0x0800_0000);
+            let seen = Rc::new(std::cell::RefCell::new(Vec::new()));
+            let log = seen.clone();
+            m.cpu.exception_observer = Some(Box::new(move |number, cycle| log.borrow_mut().push((number, cycle))));
+            w(&m, 0xE000_E100, 1 << 6);
+            run_for(&mut m, 100);
+            assert!(seen.borrow().is_empty(), "{}", chip.name);
+            w(&m, 0xE000_E200, 1 << 6);
+            run_for(&mut m, 100);
+            let seen = seen.borrow();
+            assert_eq!(seen.len(), 1, "{}", chip.name);
+            assert_eq!(seen[0].0, 16 + 6, "{}: the exception number", chip.name);
+            assert!((100..=200).contains(&seen[0].1), "{}: at cycle {}", chip.name, seen[0].1);
+        }
     }
 
     #[test]

@@ -187,6 +187,7 @@ impl Cpu {
         if let Some(l) = self.exc_log.as_mut() {
             l.push((n, ret, self.regs.r[13]));
         }
+        self.observe_entry(sys, vector);
         self.v6m_wake(sys);
         self.event = true;
         let was_psp = self.ipsr == 0 && self.regs.control & 2 != 0;

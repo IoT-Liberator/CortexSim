@@ -113,6 +113,8 @@ pub struct Cpu {
     /// Debug: when Some, every exception entry (irq, return pc, sp) and
     /// return (-1000 - irq, pc, sp) is appended (bounded by the caller).
     pub exc_log: Option<Vec<(i32, u32, u32)>>,
+    /// The host's observer of exception entry, off (None) by default.
+    pub exception_observer: Option<ExceptionObserver>,
     /// Rounds of a loop that change nothing: see [`StillRounds`].
     pub still: StillRounds,
     /// Rounds `Skip` left out, or `Check` verified, and their instructions.
@@ -136,7 +138,19 @@ pub(crate) fn sync_privilege(cpu: &Cpu, sys: &WasmSystem) {
     sys.set_privileged(current_privileged(cpu));
 }
 
+/// Called as an exception is entered, with its number (16 + IRQ number, as
+/// IPSR reads in the handler) and the core cycle.
+pub type ExceptionObserver = Box<dyn FnMut(u32, u64)>;
+
 impl Cpu {
+    /// Tell the observer, if the host set one.
+    #[inline]
+    fn observe_entry(&mut self, sys: &WasmSystem, number: u32) {
+        if let Some(observer) = self.exception_observer.as_mut() {
+            observer(number, sys.effective_instruction_count());
+        }
+    }
+
     pub fn new(sp: u32, pc: u32) -> Self {
         Self {
             regs: Regs::new(sp, pc),
@@ -158,6 +172,7 @@ impl Cpu {
             event: false,
             wfe_sleep: false,
             exc_log: None,
+            exception_observer: None,
             still: StillRounds::from_env(),
             still_rounds: 0,
             still_instructions: 0,
@@ -272,6 +287,7 @@ impl Cpu {
         if let Some(l) = self.exc_log.as_mut() {
             l.push((irq, self.regs.r[15], self.regs.r[13]));
         }
+        self.observe_entry(sys, vector);
         let xpsr = self.live_xpsr() | 0x0100_0000;
         self.restore_it(0);
         self.wake(sys);
