@@ -156,7 +156,7 @@ impl Cpu {
             event: false,
             wfe_sleep: false,
             exc_log: None,
-            still: StillRounds::Off,
+            still: StillRounds::from_env(),
             still_rounds: 0,
             still_instructions: 0,
         }

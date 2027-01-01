@@ -103,6 +103,10 @@ fn main() {
     }
     println!("virtual: {} ms   wall: {:.3} s   ratio: {:.2}x real time", b.now_ms(), wall.as_secs_f64(), b.now_ms() as f64 / 1000.0 / wall.as_secs_f64());
     println!("cycles: executed {} slept {} slices {}  MIPS {:.1}", st.executed, st.slept, st.slices, st.executed as f64 / wall.as_secs_f64() / 1e6);
+    let cpu = &b.mcu.cpu;
+    if cpu.still != cortexsim_core::cpu::StillRounds::Off {
+        println!("still rounds: {} ({} instructions)", cpu.still_rounds, cpu.still_instructions);
+    }
     let errs = b.mcu.sys.strict.errors.borrow();
     println!("pc: {}  lr: {}  sp: {:#x}", b.describe(b.mcu.cpu.regs.r[15] & !1), b.describe(b.mcu.cpu.regs.r[14] & !1), b.mcu.cpu.regs.r[13]);
     if std::env::var("PEMU_DUMP_SP").is_ok() {

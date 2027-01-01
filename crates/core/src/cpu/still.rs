@@ -5,16 +5,30 @@
 
 use super::{Cpu, FlatMemory};
 use crate::system::WasmSystem;
+use std::sync::OnceLock;
 
 /// What `Cpu::run` does with rounds of a loop that change nothing. `Skip`
 /// counts them without executing them and must give byte-identical traces;
-/// `Check` executes them and panics if one is not as proven. Set `Cpu::still`.
+/// `Check` executes them and panics if one is not as proven. Set `Cpu::still`,
+/// or `CORTEXSIM_STILL=off|check|skip` for every CPU of a process.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum StillRounds {
     #[default]
     Off,
     Check,
     Skip,
+}
+
+impl StillRounds {
+    pub(super) fn from_env() -> Self {
+        static MODE: OnceLock<StillRounds> = OnceLock::new();
+        *MODE.get_or_init(|| match std::env::var("CORTEXSIM_STILL").as_deref() {
+            Err(_) | Ok("off") => Self::Off,
+            Ok("check") => Self::Check,
+            Ok("skip") => Self::Skip,
+            Ok(other) => panic!("CORTEXSIM_STILL={other}: use off, check or skip"),
+        })
+    }
 }
 
 /// The longest round looked for, in counted instructions. A call in a loop
