@@ -18,8 +18,7 @@
 //! read transfer from now, `noisy` changes the first byte of every read
 //! transfer.
 
-use cortexsim_core::f4::I2cDevice;
-use cortexsim_core::soc::Context;
+use cortexsim_core::soc::{Context, I2cDevice};
 
 pub struct Ee24 {
     pub memory: Vec<u8>,

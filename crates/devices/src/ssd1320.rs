@@ -10,8 +10,7 @@
 //! consumer's ([`Ssd1320::ram_frame`]).
 
 use super::{Device, Io};
-use cortexsim_core::f4::{PinEvent, SpiDevice};
-use cortexsim_core::soc::Context;
+use cortexsim_core::soc::{Context, PinEvent, SpiDevice};
 
 pub const COLUMNS: usize = 80;
 pub const ROWS: usize = 160;

@@ -16,8 +16,7 @@
 //! supply glitch). The consumer gives the bus address when it attaches
 //! the sensor, and what it measures; until then 25.0 degC and 50.0 %RH.
 
-use cortexsim_core::f4::I2cDevice;
-use cortexsim_core::soc::Context;
+use cortexsim_core::soc::{Context, I2cDevice};
 
 const PS_PER_MS: u64 = 1_000_000_000;
 

@@ -18,7 +18,7 @@
 //! checksum, garbage bytes, truncated frames, silence.
 
 use super::{Device, Io};
-use cortexsim_core::f4::PinEvent;
+use cortexsim_core::soc::PinEvent;
 use std::collections::VecDeque;
 
 const PS_PER_MS: u64 = 1_000_000_000;

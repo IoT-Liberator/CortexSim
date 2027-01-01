@@ -13,8 +13,7 @@
 //! multiplex to it.
 
 use super::{Device, Io};
-use cortexsim_core::f4::{PinEvent, SpiDevice};
-use cortexsim_core::soc::Context;
+use cortexsim_core::soc::{Context, PinEvent, SpiDevice};
 
 pub struct Ssd1327 {
     /// (port, pin) of chip select, data/command and reset.

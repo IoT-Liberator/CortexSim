@@ -3,7 +3,7 @@
 //! GPIO output (a level).
 
 use super::{Device, Io};
-use cortexsim_core::f4::{PinEvent, Wave, WaveEvent};
+use cortexsim_core::soc::{PinEvent, Wave, WaveEvent};
 
 pub struct PwmOut {
     pub port: u8,

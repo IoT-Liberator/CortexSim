@@ -13,8 +13,7 @@
 //! consumer says otherwise), `corrupt_crc`, `silent` (absent).
 
 use super::sht3x::crc8;
-use cortexsim_core::f4::I2cDevice;
-use cortexsim_core::soc::Context;
+use cortexsim_core::soc::{Context, I2cDevice};
 
 pub struct Sht4x {
     pub temp_deci_c: i32,

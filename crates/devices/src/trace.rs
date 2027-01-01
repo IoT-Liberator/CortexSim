@@ -2,7 +2,7 @@
 //! the serial bytes by USART, and a fingerprint two runs can be compared by.
 
 use crate::driver::Output;
-use cortexsim_core::f4::{Wave, WaveEvent};
+use cortexsim_core::soc::{Wave, WaveEvent};
 
 /// Deterministic run fingerprint: FNV-1a over every serial byte (port,
 /// cycle, value), every pin change (cycle, port, pin, level) and every
@@ -53,7 +53,7 @@ pub fn wave_words(e: &WaveEvent) -> [u64; 5] {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use cortexsim_core::f4::{PinEvent, UartByte};
+    use cortexsim_core::soc::{PinEvent, UartByte};
 
     #[test]
     fn a_trace_is_fnv_1a_over_the_words_of_each_event() {

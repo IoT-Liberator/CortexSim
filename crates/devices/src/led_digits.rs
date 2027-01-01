@@ -18,7 +18,7 @@
 //! command; what follows an address command is data.
 
 use super::{Device, Io};
-use cortexsim_core::f4::PinEvent;
+use cortexsim_core::soc::PinEvent;
 
 type Pin = (u8, u8);
 
