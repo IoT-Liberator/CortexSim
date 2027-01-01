@@ -4,7 +4,7 @@ the probe firmware of probes/cosim.
     CORTEXSIM_COSIM=target/release/cortexsim-cosim CORTEXSIM_COSIM_PROBE=.../probe-cosim \\
         python3 -m unittest tools/test_cortexsim_cosim.py
 
-`cargo test -p cortexsim-run` builds both and runs this file.
+`cargo test -p cortexsim-purifier --test cosim` builds both and runs this file.
 """
 import os
 import subprocess
