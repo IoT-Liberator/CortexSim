@@ -13,7 +13,7 @@
 //! USART, SPI or I2C goes unnoticed.
 
 use super::Shared;
-use crate::f4::F4Hub;
+use crate::st::StHub;
 use crate::st::{PortState, PORTS};
 use crate::soc::{PinEvent, WaveEvent};
 use crate::peripherals::Peripheral;
@@ -53,7 +53,7 @@ fn remap(timer: u8, pcf0: u32) -> u32 {
 }
 
 /// Translate the control registers of `port` into the hub's pin state.
-fn derive(hub: &F4Hub, gd: &Shared, port: u8, s: &mut PortState) -> bool {
+fn derive(hub: &StHub, gd: &Shared, port: u8, s: &mut PortState) -> bool {
     let ctl = gd.ctl.borrow()[port as usize];
     let (swj, pcf0, out) = (gd.swj.get(), gd.pcf0.get(), gd.timer_out.get());
     let mut clash = false;
@@ -102,7 +102,7 @@ fn derive(hub: &F4Hub, gd: &Shared, port: u8, s: &mut PortState) -> bool {
 }
 
 /// Pin state of a chip out of power-on reset.
-pub fn init(hub: &F4Hub, gd: &Shared) {
+pub fn init(hub: &StHub, gd: &Shared) {
     for (p, s) in hub.ports.borrow_mut().iter_mut().enumerate() {
         *s = PortState::default();
         derive(hub, gd, p as u8, s);
@@ -112,7 +112,7 @@ pub fn init(hub: &F4Hub, gd: &Shared) {
 /// Apply `f` to one port (or, for a routing change, re-derive all), then
 /// report level and waveform changes.
 pub(crate) fn change(sys: &System, only: Option<u8>, f: impl FnOnce(&mut PortState)) {
-    let hub = &sys.p.f4;
+    let hub = &sys.p.st;
     let ports = match only {
         Some(p) => p..p + 1,
         None => 0..7,
@@ -217,7 +217,7 @@ impl GpioPort {
 
 impl Peripheral for GpioPort {
     fn read(&mut self, sys: &System, offset: u32) -> u32 {
-        let st = sys.p.f4.ports.borrow()[self.port as usize];
+        let st = sys.p.st.ports.borrow()[self.port as usize];
         match offset {
             0x00 => self.ctl(sys, 0),
             0x04 => self.ctl(sys, 1),
@@ -299,7 +299,7 @@ impl Peripheral for Afio {
             0x00 => self.ec,
             // SWJ_CFG is write-only: it reads 0 here.
             0x04 => sys.p.gd.pcf0.get(),
-            0x08..=0x14 => sys.p.f4.exticr.borrow()[(offset as usize - 8) / 4],
+            0x08..=0x14 => sys.p.st.exticr.borrow()[(offset as usize - 8) / 4],
             0x1C => self.pcf1,
             // The compensation cell is ready at once.
             0x20 => self.cps | self.cps << 8,
@@ -338,7 +338,7 @@ impl Peripheral for Afio {
                 if v & !0xFFFF != 0 || (0..4).any(|i| v >> (4 * i) & 0xF > 6) {
                     report();
                 }
-                sys.p.f4.exticr.borrow_mut()[(offset as usize - 8) / 4] = v & 0xFFFF;
+                sys.p.st.exticr.borrow_mut()[(offset as usize - 8) / 4] = v & 0xFFFF;
             }
             0x1C => {
                 // Timers 8-13, EXMC_NADV, CTC: nothing modelled uses them.
@@ -354,7 +354,7 @@ impl Peripheral for Afio {
 
     fn reset_model(&mut self, sys: &System) {
         *self = Afio::new(self.base);
-        *sys.p.f4.exticr.borrow_mut() = [0; 4];
+        *sys.p.st.exticr.borrow_mut() = [0; 4];
         sys.p.gd.pcf0.set(0);
         sys.p.gd.swj.set(0);
         change(sys, None, |_| {});

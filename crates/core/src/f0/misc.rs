@@ -252,12 +252,12 @@ impl Peripheral for Pwr {
         }
         if offset == 0 {
             self.cr = v & 0x103;
-            sys.p.f4.backup_writable.set(v & 1 << 8 != 0);
+            sys.p.st.backup_writable.set(v & 1 << 8 != 0);
         }
     }
     fn reset_model(&mut self, sys: &System) {
         self.cr = 0;
-        sys.p.f4.backup_writable.set(false);
+        sys.p.st.backup_writable.set(false);
     }
 }
 

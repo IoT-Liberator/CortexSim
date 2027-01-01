@@ -17,7 +17,7 @@
 //! from now, `noisy` changes the first byte of every read transfer.
 //! [`Ee24::renode_default`] holds what that model holds after reset.
 
-use cortexsim_core::f4::{F4Hub, I2cDevice};
+use cortexsim_core::f4::I2cDevice;
 use cortexsim_core::system::System;
 
 pub struct Ee24 {

@@ -145,7 +145,7 @@ impl Rcu {
         if self.cfg0 & (1 << 16) == 0 {
             return IRC8M_HZ / 2;
         }
-        let f = if self.cfg1 & (1 << 30) != 0 { IRC48M_HZ } else { sys.p.f4.hse_hz.get() };
+        let f = if self.cfg1 & (1 << 30) != 0 { IRC48M_HZ } else { sys.p.st.hse_hz.get() };
         if self.cfg0 & (1 << 17) != 0 { f / 2 } else { f }
     }
 
@@ -167,7 +167,7 @@ impl Rcu {
     fn clocks(&self, sys: &System) -> Clocks {
         let sysclk = match self.scss {
             0 => IRC8M_HZ,
-            1 => sys.p.f4.hse_hz.get(),
+            1 => sys.p.st.hse_hz.get(),
             _ => self.pll_out(sys) as u32,
         };
         let h = (self.cfg0 >> 4) & 0xF;
@@ -218,7 +218,7 @@ impl Rcu {
             self.scss = scs;
             self.publish(sys, 0x04);
         }
-        let hub = &sys.p.f4;
+        let hub = &sys.p.st;
         let lsi = self.irc40k.ready(now) || sys.p.gd.fwdgt_on.get();
         sys.p.gd.irc40k.set(lsi);
         let rtc = if self.bdctl & (1 << 15) == 0 {
@@ -257,7 +257,7 @@ impl Rcu {
         self.irc8m.set(irc8m, now + IRC8M_START);
         let start = if self.bypass { 0 } else { HXTAL_START };
         // No crystal on the board: never stable.
-        self.hxtal.set(hxtal, if sys.p.f4.hse_hz.get() == 0 { u128::MAX } else { now + start });
+        self.hxtal.set(hxtal, if sys.p.st.hse_hz.get() == 0 { u128::MAX } else { now + start });
         let pll = v & CTL_PLLEN != 0 || pll_sys;
         if pll && !self.pll.on {
             let (i, o) = (self.pll_in(sys), self.pll_out(sys));
@@ -298,7 +298,7 @@ impl Rcu {
     }
 
     fn write_bdctl(&mut self, sys: &System, v: u32) {
-        let hub = &sys.p.f4;
+        let hub = &sys.p.st;
         if !hub.backup_writable.get() {
             return; // PMU_CTL.BKPWEN clear: write-protected
         }
@@ -324,7 +324,7 @@ impl Peripheral for Rcu {
     /// A system reset: IRC8M, every gate closed. The backup domain, LXTAL
     /// and the reset flags are kept; the flags of this cause are added.
     fn system_reset(&mut self, sys: &System) {
-        let flags = crate::st::flags_after(self.flags, sys.p.f4.reset_flags.take());
+        let flags = crate::st::flags_after(self.flags, sys.p.st.reset_flags.take());
         let (bdctl, lxtal) = (self.bdctl, self.lxtal);
         *self = Rcu::new(self.base);
         self.flags = flags;

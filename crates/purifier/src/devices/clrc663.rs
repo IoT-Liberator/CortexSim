@@ -580,7 +580,7 @@ impl Clrc663 {
 
 impl I2cDevice for Clrc663 {
     fn start(&mut self, sys: &System, read: bool) -> bool {
-        let in_reset = sys.p.f4.level(self.reset.0, self.reset.1);
+        let in_reset = sys.p.st.level(self.reset.0, self.reset.1);
         if in_reset {
             self.was_in_reset = true;
             self.nacked_starts += 1;
@@ -710,10 +710,10 @@ mod tests {
         let m = cortexsim_core::mcu::Mcu::new(&cortexsim_core::chip::STM32F412RE);
         let sys = &m.sys;
         let mut r = Clrc663::new((1, 8));
-        sys.p.f4.drive_pin(sys, 1, 8, Some(true));
+        sys.p.st.drive_pin(sys, 1, 8, Some(true));
         assert!(!r.start(sys, false));
         assert_eq!(r.nacked_starts, 1);
-        sys.p.f4.drive_pin(sys, 1, 8, Some(false));
+        sys.p.st.drive_pin(sys, 1, 8, Some(false));
         assert!(r.start(sys, false));
         assert!(r.write(sys, 0x7F));
         r.stop(sys);

@@ -355,7 +355,7 @@ mod tests {
             w(&m, 0x4001_3808, 1 << 7);
             w(&m, 0x4001_3800, 1 << 3 | 1);
             run(&mut m, 2000);
-            assert_eq!(m.sys.p.f4.uart_tx.borrow()[1].len(), 1);
+            assert_eq!(m.sys.p.st.uart_tx.borrow()[1].len(), 1);
             assert_clean(&m);
         }
     }

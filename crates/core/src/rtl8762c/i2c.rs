@@ -1,5 +1,5 @@
 //! I2C: a DesignWare controller (DW; SIBLING) as 7-bit master in standard
-//! and fast mode. Targets are the board's `F4Hub::i2c_devs[index]`.
+//! and fast mode. Targets are the board's `Soc::i2c_devs[index]`.
 //!
 //! The block works through a queue of commands (send a byte, receive a
 //! byte), each of which can ask for a STOP or a repeated START. When the

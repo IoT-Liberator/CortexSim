@@ -17,8 +17,8 @@
 //! on the part (and has an erratum, ES0305 §2.6.1): reported. The
 //! stabilisation time after ADON and a clock above 36 MHz are not checked.
 
-use super::dma::Request;
-use super::signals::{self, oc_bit, trgo_bit, HwEvent};
+use crate::st::dma::Request;
+use crate::st::signals::{self, oc_bit, trgo_bit, HwEvent};
 use crate::st::Domain;
 use crate::peripherals::Peripheral;
 use crate::system::System;
@@ -158,7 +158,7 @@ impl Adc {
     fn update_irq(&self, sys: &System) {
         let on = |ie: u32, f: u32| self.cr1 & (1 << ie) != 0 && self.sr & f != 0;
         sys.p.soc.irq_level(sys, self.irq, self.base, on(5, EOC) || on(6, AWD) || on(7, JEOC) || on(26, OVR));
-        sys.p.f4.dma_request(sys, Request::Adc1, self.request);
+        sys.p.st.dma_request(sys, Request::Adc1, self.request);
     }
 
     fn bits(&self) -> u32 {
@@ -201,7 +201,7 @@ impl Adc {
 
     /// Voltage at channel `ch` in microvolts.
     fn microvolts(&self, sys: &System, ch: u32) -> u64 {
-        let sig = &sys.p.f4.sig;
+        let sig = &sys.p.st.sig;
         let sensors = self.ccr & (1 << 23) != 0;
         match ch {
             0..=15 => sig.adc_mv.borrow()[ch as usize] as u64 * 1000,
@@ -214,7 +214,7 @@ impl Adc {
     }
 
     fn sample(&self, sys: &System, ch: u32) -> u32 {
-        let vref = sys.p.f4.sig.vref_mv.get().max(1) as u64 * 1000;
+        let vref = sys.p.st.sig.vref_mv.get().max(1) as u64 * 1000;
         let raw = (self.microvolts(sys, ch) * 4096 / vref).min(4095) as u32;
         raw >> (12 - self.bits())
     }
@@ -313,7 +313,7 @@ impl Adc {
             self.sr |= EOC;
         }
         if self.cr2 & CR2_DMA != 0 {
-            let done = &sys.p.f4.sig.dma_last;
+            let done = &sys.p.st.sig.dma_last;
             let bit = 1 << Request::Adc1 as u8;
             if done.get() & bit != 0 {
                 done.set(done.get() & !bit);
@@ -382,7 +382,7 @@ impl Adc {
                 bits |= JEXTSEL[(self.cr2 >> 16) as usize & 15].interest();
             }
         }
-        sys.p.f4.sig.listen(self.base, bits);
+        sys.p.st.sig.listen(self.base, bits);
     }
 
     fn write_cr2(&mut self, sys: &System, now: u64, v: u32) {
@@ -402,7 +402,7 @@ impl Adc {
         }
         if v & CR2_DMA != 0 && old & CR2_DMA == 0 {
             self.dma_stopped = false;
-            let done = &sys.p.f4.sig.dma_last;
+            let done = &sys.p.st.sig.dma_last;
             done.set(done.get() & !(1 << Request::Adc1 as u8));
         }
         self.update_interest(sys);
@@ -511,7 +511,7 @@ impl Peripheral for Adc {
 
     fn reset_model(&mut self, sys: &System) {
         *self = Adc::new(self.base, self.irq);
-        sys.p.f4.sig.listen(self.base, 0);
+        sys.p.st.sig.listen(self.base, 0);
         self.update_irq(sys);
     }
 }

@@ -97,7 +97,7 @@ fn the_probe_observes_what_the_manual_says() {
     let Some(elf) = build() else { return };
     let mut m = Mcu::new(&STM32F412RE);
     let sys = m.sys.clone();
-    let (soc, hub) = (&sys.p.soc, &sys.p.f4);
+    let (soc, hub) = (&sys.p.soc, &sys.p.st);
     hub.hse_hz.set(8_000_000);
     let regs = Rc::new(RefCell::new(Regs { mem: std::array::from_fn(|i| 0x10 + i as u8), ptr: 0, first: false }));
     soc.i2c_devs.borrow_mut()[1].push((0x50, regs.clone()));

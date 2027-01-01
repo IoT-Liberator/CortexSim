@@ -385,7 +385,7 @@ fn runs_in_a_co_simulation(id: &str) {
             let reply = host.pump(now, &sent);
             let (n, base) = *b.uarts().iter().find(|u| u.0 == b.link_uart()).unwrap();
             let sys = &b.mcu().sys;
-            sys.p.f4.uart_rx.borrow_mut()[n].extend(reply);
+            sys.p.st.uart_rx.borrow_mut()[n].extend(reply);
             sys.p.rx_byte(sys, base, 0);
             if step == 250 {
                 host.queue.push_back(format!("down get_properties 2 1 3 {}", if id == "za1" { 6 } else { 4 }));

@@ -206,10 +206,10 @@ impl Rng {
     /// CECS: clock detection on and the RNG clock below HCLK/16.
     fn clock_error(&self, sys: &System) -> bool {
         let hclk = sys.p.soc.clocks.borrow().current().core_hz as u64;
-        self.cr & (1 << 5) == 0 && sys.p.f4.sig.pll48_hz.get() as u64 * 16 < hclk
+        self.cr & (1 << 5) == 0 && sys.p.st.sig.pll48_hz.get() as u64 * 16 < hclk
     }
     fn schedule(&mut self, sys: &System, from: u64, clocks: u64) {
-        let hz = sys.p.f4.sig.pll48_hz.get() as u64;
+        let hz = sys.p.st.sig.pll48_hz.get() as u64;
         let hclk = sys.p.soc.clocks.borrow().current().core_hz as u64;
         self.due = (hz != 0).then(|| from + (clocks * hclk).div_ceil(hz));
         sys.request_resched();
@@ -217,7 +217,7 @@ impl Rng {
     /// One word of the fixed sequence (SplitMix64).
     fn draw(&mut self, sys: &System) -> u32 {
         if !self.seeded {
-            self.state = sys.p.f4.sig.rng_seed.get();
+            self.state = sys.p.st.sig.rng_seed.get();
             self.seeded = true;
         }
         self.state = self.state.wrapping_add(0x9E37_79B9_7F4A_7C15);

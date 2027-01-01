@@ -71,7 +71,7 @@ impl Block {
 }
 
 /// DMA request lines raised by the models of this module, as bits of
-/// `F4Hub::dma_requests` (the USARTs use `f4::dma::Request`, bits 0-9; bit
+/// `Soc::dma_requests` (the USARTs use `f4::dma::Request`, bits 0-9; bit
 /// 31 is "a memory-to-memory channel is running").
 pub mod req {
     pub const SPI: u8 = 16;
@@ -395,7 +395,7 @@ impl Peripheral for Slot {
                 0
             }
             // A software event reads back until the line's PD is cleared.
-            Extra::Exti if offset == 0x10 => self.regs[0] & sys.p.f4.exti.borrow().pr,
+            Extra::Exti if offset == 0x10 => self.regs[0] & sys.p.st.exti.borrow().pr,
             _ => self.inner.read(sys, offset),
         }
     }
@@ -419,7 +419,7 @@ impl Peripheral for Slot {
                     sys.strict_unmodelled(self.base + offset, true);
                 }
                 if offset == 0x10 {
-                    self.regs[0] = (self.regs[0] & sys.p.f4.exti.borrow().pr) | v & 0x7_FFFF;
+                    self.regs[0] = (self.regs[0] & sys.p.st.exti.borrow().pr) | v & 0x7_FFFF;
                 }
                 self.inner.write(sys, offset, v);
                 // The RTC alarm needs an event only while line 17 listens.

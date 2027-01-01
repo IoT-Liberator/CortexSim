@@ -80,7 +80,7 @@ pub const BOARDS: &[BoardEntry] = &[
 /// into the chip are lost, every peripheral starts over with the power-on
 /// flags and the core starts from the vector table at `start`.
 pub fn cut_power(mcu: &mut Mcu, start: u32) {
-    for q in mcu.sys.p.f4.uart_rx.borrow_mut().iter_mut() {
+    for q in mcu.sys.p.st.uart_rx.borrow_mut().iter_mut() {
         q.clear();
     }
     // PORRSTF and PINRSTF; the F4 has BORRSTF next to them.
@@ -365,7 +365,7 @@ impl CosimBoard for ProductBoard {
             "meb1" => &[("plasma", 2, 11), ("uv", 1, 3)],
             _ => &[],
         };
-        v.extend(outputs.iter().map(|&(name, port, pin)| (name, self.mcu.sys.p.f4.level(port, pin) as i64)));
+        v.extend(outputs.iter().map(|&(name, port, pin)| (name, self.mcu.sys.p.st.level(port, pin) as i64)));
         v
     }
     fn describe(&self, addr: u32) -> String {

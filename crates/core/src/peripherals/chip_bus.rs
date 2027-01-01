@@ -15,6 +15,8 @@ impl Peripherals {
     /// M4F) plus one model per table entry. Every other address is
     /// unmapped and reported in strict mode.
     pub fn from_chip(chip: &'static ChipDesc, gpio: super::gpio::GpioPorts, ext: &ExtDevices) -> Self {
+        let f0 = crate::f0::F0Hub::new(Some(chip));
+        let hooks = if f0.on { crate::f0::HOOKS } else { Default::default() };
         let mut ps = Peripherals {
             bus: RefCell::new(Bus::new()),
             nvic: RefCell::new({
@@ -30,26 +32,27 @@ impl Peripherals {
             dbp: core::cell::Cell::new(false),
             board_hz: core::cell::Cell::new(None),
             actrl: core::cell::Cell::new(0),
-            f4: f4::F4Hub::new(Some(chip)),
+            f4: Default::default(),
+            st: crate::st::StHub::new(Some(chip), hooks),
             soc: crate::soc::Soc::new(chip.reset_clocks),
-            f0: crate::f0::F0Hub::new(Some(chip)),
+            f0,
             gd: Default::default(),
             rtl: crate::rtl8762c::Shared::new(Some(chip)),
             chip: Some(chip),
             fpexc: core::cell::Cell::new(true),
         };
-        ps.f4.timer_pins.set(chip.timer_pins);
+        ps.st.timer_pins.set(chip.timer_pins);
         {
-            let mut ports = ps.f4.ports.borrow_mut();
+            let mut ports = ps.st.ports.borrow_mut();
             for (i, port) in ports.iter_mut().enumerate() {
                 *port = if ps.f0.on { crate::f0::gpio::reset_state(i as u8) } else { f4::gpio::reset_state(i as u8) };
             }
         }
         if ps.f0.on {
-            ps.f4.exti.borrow_mut().imr = crate::f0::exti::IMR_RESET;
+            ps.st.exti.borrow_mut().imr = crate::f0::exti::IMR_RESET;
         }
         if chip.family == crate::chip::Family::Gd32F30x {
-            crate::gd32f30x::gpio::init(&ps.f4, &ps.gd);
+            crate::gd32f30x::gpio::init(&ps.st, &ps.gd);
         }
         ps.nvic.get_mut().set_chip_rules(chip);
         let bus = ps.bus.get_mut();
@@ -183,7 +186,7 @@ impl Peripherals {
                 }
             }
         }
-        self.f4.sig.discard();
+        self.st.sig.discard();
     }
 
     /// PWR_CSR as software would read it.
@@ -302,9 +305,9 @@ impl Peripherals {
         // A ring of timers triggering each other within a cycle would never
         // end; the bound only cuts such a ring.
         for _ in 0..10_000 {
-            let Some((cycle, ev)) = self.f4.sig.pop() else { return };
+            let Some((cycle, ev)) = self.st.sig.pop() else { return };
             let mut i = 0;
-            while let Some((base, bits)) = self.f4.sig.listener(i) {
+            while let Some((base, bits)) = self.st.sig.listener(i) {
                 i += 1;
                 if bits & ev.bit() == 0 {
                     continue;
@@ -413,7 +416,7 @@ impl Peripherals {
     /// return to their reset values; the core registers are the caller's.
     pub fn f4_system_reset(&self, sys: &System, flags: u32) {
         let Some(chip) = self.chip else { return };
-        sys.p.f4.reset_flags.set(flags);
+        sys.p.st.reset_flags.set(flags);
         let mut ds: Vec<_> = chip.periphs.iter().collect();
         ds.sort_by_key(|d| d.model.reset_order());
         for d in ds {

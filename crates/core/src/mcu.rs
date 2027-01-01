@@ -300,7 +300,7 @@ impl Mcu {
     }
 
     fn apply_flash_erases(&mut self) {
-        let reqs: Vec<(u32, u32, u64, u64)> = self.sys.p.f4.flash_erase_req.borrow_mut().drain(..).collect();
+        let reqs: Vec<(u32, u32, u64, u64)> = self.sys.p.st.flash_erase_req.borrow_mut().drain(..).collect();
         for (a, l, start, end) in reqs {
             if a.wrapping_sub(self.mem.flash_base) >= self.chip.flash_size {
                 // Option bytes, outside the main flash.
@@ -349,7 +349,7 @@ impl Mcu {
         if self.low_power.is_some() || self.halted || self.chip.family != Family::Stm32F4 || !sys.p.in_deep_sleep() {
             return true;
         }
-        let hub = &sys.p.f4;
+        let hub = &sys.p.st;
         let standby = hub.sig.pwr_cr.get() & 2 != 0;
         // A pending EXTI line, or the wake-up flag, blocks the entry.
         if hub.exti.borrow().pr != 0 || (standby && sys.p.f4_pwr_csr(&sys) & 1 != 0) {
@@ -366,7 +366,7 @@ impl Mcu {
     /// domain are lost; the reset request that follows shows SBF (and WUF).
     fn leave_standby(&mut self) -> bool {
         let sys = self.sys.clone();
-        let sig = &sys.p.f4.sig;
+        let sig = &sys.p.st.sig;
         let woken = sig.wkup_edge.get() || sig.rtc_edge.get();
         let reset = sys.p.soc.reset_request.get().is_some();
         if !woken && !reset {
@@ -391,7 +391,7 @@ impl Mcu {
         let now = sys.instruction_count();
         self.low_power = None;
         sys.p.f4_leave_stop(&sys, now - since);
-        let cr = sys.p.f4.sig.pwr_cr.get();
+        let cr = sys.p.st.sig.pwr_cr.get();
         let tenth_us = match (cr & 1 != 0, cr & (1 << 9) != 0) {
             (false, false) => 129,
             (false, true) => 1049,
@@ -422,7 +422,7 @@ impl Mcu {
                 sys.p.service_due(&sys, now);
             }
             self.apply_flash_erases();
-            let dma_more = !low_power && sys.p.f4.dma_busy(&sys.p.soc) && self.apply_dma();
+            let dma_more = !low_power && sys.p.st.dma_busy(&sys.p.soc) && self.apply_dma();
             let host_next = match host(&sys, now) {
                 Ok(t) => t,
                 Err(()) => return Stop::Host,
@@ -717,7 +717,7 @@ mod tests {
         w(&m, s1 + 0x0C, 0x2000_0100);
         w(&m, s1, (5 << 25) | (1 << 10) | (1 << 8) | (1 << 4) | (1 << 3) | 1);
         for b in [0x11u8, 0x22, 0x33, 0x44, 0x55, 0x66] {
-            m.sys.p.f4.uart_rx.borrow_mut()[6].push_back(b);
+            m.sys.p.st.uart_rx.borrow_mut()[6].push_back(b);
         }
         m.sys.p.rx_byte(&m.sys, u, 0);
         // Six frames of 10 bits at 115200 Bd: about 8.4k cycles at 16 MHz.
@@ -742,10 +742,10 @@ mod tests {
             let mut m = spinning();
             w(&m, 0x4002_3844, 1 << 4);
             let u = 0x4001_1000;
-            m.sys.p.f4.uart_rx_fifo.set(if fifo { 1 << 1 } else { 0 });
+            m.sys.p.st.uart_rx_fifo.set(if fifo { 1 << 1 } else { 0 });
             w(&m, u + 0x08, 0x1E6);
             w(&m, u + 0x0C, (1 << 13) | (1 << 2));
-            m.sys.p.f4.uart_rx.borrow_mut()[1].extend([0x31u8, 0x32, 0x33]);
+            m.sys.p.st.uart_rx.borrow_mut()[1].extend([0x31u8, 0x32, 0x33]);
             m.sys.p.rx_byte(&m.sys, u, 0);
             // Three frames at 115200 Bd take 4.2k cycles at 16 MHz; at
             // 32.9 kBd one takes 4.9k.

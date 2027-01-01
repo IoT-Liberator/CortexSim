@@ -47,7 +47,7 @@ impl Peripheral for Pmu {
                     c &= !HDS;
                 }
                 self.ctl = c;
-                sys.p.f4.backup_writable.set(v & (1 << 8) != 0);
+                sys.p.st.backup_writable.set(v & (1 << 8) != 0);
             }
             0x04 => {
                 if v & (1 << 8) != 0 {
@@ -60,6 +60,6 @@ impl Peripheral for Pmu {
 
     fn reset_model(&mut self, sys: &System) {
         *self = Pmu::new(self.base);
-        sys.p.f4.backup_writable.set(false);
+        sys.p.st.backup_writable.set(false);
     }
 }

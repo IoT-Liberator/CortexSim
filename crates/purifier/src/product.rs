@@ -575,7 +575,7 @@ pub struct ProductBoard {
 
 /// Hand what the chip sent and drove since the last time to the devices.
 fn deliver(sys: &System, link: usize, devices: &[Rc<RefCell<dyn Device>>], serial: &mut [Vec<(u64, u8)>; 7], trace: &mut Trace, host_rx: &mut Vec<u8>) {
-    let hub = &sys.p.f4;
+    let hub = &sys.p.st;
     let io = Io::new(sys);
     let sent: Vec<_> = hub.uart_tx.borrow_mut().iter_mut().enumerate().flat_map(|(p, v)| v.drain(..).map(move |b| (p, b))).collect();
     for (port, b) in sent {
@@ -656,7 +656,7 @@ impl ProductBoard {
             mcu.load(&s.data, s.paddr);
         }
         let sys = mcu.sys.clone();
-        let hub = &sys.p.f4;
+        let hub = &sys.p.st;
         hub.hse_hz.set(p.hse_hz);
 
         let mut memory = Ee24::new();
@@ -861,7 +861,7 @@ impl ProductBoard {
             let until = self.mcu.cycle_at_ns(target_ns);
             let mut hook = |sys: &System, now: u64| -> Result<Option<u64>, ()> {
                 deliver(sys, link, &self.devices, &mut self.serial, &mut self.trace, &mut self.host_rx);
-                let hub = &sys.p.f4;
+                let hub = &sys.p.st;
                 let now_ps = sys.p.soc.ps(now);
                 let ms_now = now_ps / 1_000_000_000;
                 let io = Io::new(sys);

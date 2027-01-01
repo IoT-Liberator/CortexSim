@@ -30,7 +30,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use crate::chip::{ChipDesc, PeriphDesc};
-use crate::st::Clocks;
+use crate::st::{Clocks, Hooks};
 use crate::peripherals::Peripheral;
 use crate::system::System;
 
@@ -147,6 +147,12 @@ pub struct Edge {
 pub const CHN: u8 = 4;
 /// `TimPin::channel` of a break input.
 pub const BKIN: u8 = 7;
+
+/// The shared pins and EXTI lines as the F0 hears them.
+pub(crate) const HOOKS: Hooks = Hooks {
+    pin_edge: |sys, port, pin, level| sys.p.f0.pin_edge(sys, port, pin, level),
+    event: |sys| sys.p.f0.event.set(true),
+};
 
 /// F0 state outside the bus borrow.
 pub struct F0Hub {
@@ -278,7 +284,7 @@ impl F0Hub {
 
     /// A pin changed its level: tell the timer whose input it is.
     pub fn pin_edge(&self, sys: &System, port: u8, pin: u8, level: bool) {
-        if let Some((timer, channel)) = sys.p.f4.pin_timer(port, pin) {
+        if let Some((timer, channel)) = sys.p.st.pin_timer(port, pin) {
             if channel < CHN || channel == BKIN {
                 self.edges.borrow_mut().push(Edge { timer, channel, level, cycle: crate::soc::Soc::now(sys) });
                 sys.request_resched();

@@ -4,8 +4,12 @@
 //! New code of this repository.
 
 mod clock;
+pub mod dma;
+mod hub;
+pub mod signals;
 
 pub use clock::{ClockTree, Clocks, Domain};
+pub use hub::{Hooks, StHub};
 
 use crate::soc::device::I2cError;
 

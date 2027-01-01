@@ -95,7 +95,7 @@ fn the_probe_measures_what_the_manual_says() {
     load(&mut m, &elf);
     m.start_at_vector_table(0x0800_0000);
     let sys = m.sys.clone();
-    let (soc, hub) = (&sys.p.soc, &sys.p.f4);
+    let (soc, hub) = (&sys.p.soc, &sys.p.st);
     soc.i2c_devs.borrow_mut()[1].push((0x50, Rc::new(RefCell::new(Regs(0)))));
     soc.spi_devs.borrow_mut()[1] = Some(Rc::new(RefCell::new(Complement)));
     m.sys.p.f0.adc_in.borrow_mut()[..2].copy_from_slice(&[0x123, 0x456]);

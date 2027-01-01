@@ -4,7 +4,7 @@
 //!
 //! Start-up times are fixed typical values (DS9773 tables, INFERRED), so
 //! a firmware waiting for a ready flag waits a reproducible time. The HSE
-//! and LSE exist when the board sets `F4Hub::hse_hz` / `lse_hz`; without a
+//! and LSE exist when the board sets `StHub::hse_hz` / `lse_hz`; without a
 //! crystal the ready flag never comes. The clock security system can be
 //! enabled but the HSE never fails here. MCO is reported.
 //!
@@ -118,7 +118,7 @@ impl Rcc {
     }
 
     fn hse_hz(sys: &System) -> u32 {
-        sys.p.f4.hse_hz.get()
+        sys.p.st.hse_hz.get()
     }
 
     fn pll_hz(&self, sys: &System) -> u32 {
@@ -138,7 +138,7 @@ impl Rcc {
     fn ready(&self, sys: &System, i: usize, now: u128) -> bool {
         let exists = match i {
             HSE => Self::hse_hz(sys) != 0,
-            LSE => sys.p.f4.lse_hz.get() != 0,
+            LSE => sys.p.st.lse_hz.get() != 0,
             _ => true,
         };
         exists && self.osc[i].ready(now)
@@ -162,7 +162,7 @@ impl Rcc {
     }
 
     fn publish(&self, sys: &System, now: u128) {
-        let hub = &sys.p.f4;
+        let hub = &sys.p.st;
         let sysclk = self.sys_hz(sys, self.sws).max(1);
         let h = self.cfgr >> 4 & 15;
         let hclk = sysclk >> if h < 8 { 0 } else { [1, 2, 3, 4, 6, 7, 8, 9][h as usize - 8] };
@@ -319,13 +319,13 @@ impl Peripheral for Rcc {
             0x18 => self.write_enr(sys, APB2, offset, v),
             0x1C => self.write_enr(sys, APB1, offset, v),
             0x20 => {
-                if !sys.p.f4.backup_writable.get() {
+                if !sys.p.st.backup_writable.get() {
                     return; // PWR_CR.DBP clear
                 }
                 if v & 1 << 16 != 0 {
                     self.bdcr = 1 << 16;
                     self.osc[LSE] = Osc::OFF;
-                    sys.p.f4.backup_resets.set(sys.p.f4.backup_resets.get() + 1);
+                    sys.p.st.backup_resets.set(sys.p.st.backup_resets.get() + 1);
                 } else {
                     // RTCSEL can be set once until a backup domain reset.
                     let sel = if self.bdcr & 0x300 != 0 { self.bdcr & 0x300 } else { v & 0x300 };
@@ -363,7 +363,7 @@ impl Peripheral for Rcc {
     fn next_event(&self, sys: &System) -> Option<u64> {
         (0..6)
             .filter(|&i| self.osc[i].on && !self.osc[i].seen)
-            .filter(|&i| !(i == HSE && Self::hse_hz(sys) == 0 || i == LSE && sys.p.f4.lse_hz.get() == 0))
+            .filter(|&i| !(i == HSE && Self::hse_hz(sys) == 0 || i == LSE && sys.p.st.lse_hz.get() == 0))
             .map(|i| super::cycle_of(sys, self.osc[i].ready_at))
             .min()
     }
@@ -376,7 +376,7 @@ impl Peripheral for Rcc {
     /// by every reset because the part drives NRST low (§7.1.1).
     fn system_reset(&mut self, sys: &System) {
         let n = Rcc::new(self.base, self.irq);
-        let mut new = sys.p.f4.reset_flags.take() | CSR_PINRSTF;
+        let mut new = sys.p.st.reset_flags.take() | CSR_PINRSTF;
         if new & CSR_PORRSTF != 0 {
             new |= CSR_V18PWRRSTF;
         }
@@ -423,7 +423,7 @@ mod tests {
         run(&mut m, 100_000);
         assert_eq!(r(&m, RCC) >> 17 & 1, 0);
         let mut m = chip();
-        m.sys.p.f4.hse_hz.set(16_000_000);
+        m.sys.p.st.hse_hz.set(16_000_000);
         w(&m, 0x4002_2000, 1);
         w(&m, RCC, 1 << 16 | 0x83);
         w(&m, RCC + 0x2C, 1);

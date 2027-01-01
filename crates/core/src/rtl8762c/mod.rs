@@ -135,7 +135,7 @@ pub struct Shared {
     pub(crate) req: Rc<Cell<u32>>,
 }
 
-/// In `F4Hub::dma_requests`: a request of this family is up.
+/// In `Soc::dma_requests`: a request of this family is up.
 const REQ_FLAG: u32 = 1 << 29;
 
 impl Shared {

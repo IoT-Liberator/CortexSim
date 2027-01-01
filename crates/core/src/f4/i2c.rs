@@ -8,7 +8,7 @@
 //! keep the bus busy, or make a byte lose arbitration or end in a bus error
 //! ([`super::I2cFault`]).
 
-use super::dma::Request;
+use crate::st::dma::Request;
 use super::I2cError;
 use crate::st::Domain;
 use crate::peripherals::Peripheral;
@@ -136,8 +136,8 @@ impl I2c {
         sys.p.soc.irq_level(sys, self.irq_er, self.base + 1, er);
         if let (Some(rx), Some(tx)) = (Request::i2c(self.index, false), Request::i2c(self.index, true)) {
             let on = self.cr2 & (1 << 11) != 0;
-            sys.p.f4.dma_request(sys, rx, on && self.sr1 & RXNE != 0);
-            sys.p.f4.dma_request(sys, tx, on && self.tra && self.sr1 & TXE != 0 && self.sr1 & (SB | ADDR | AF) == 0);
+            sys.p.st.dma_request(sys, rx, on && self.sr1 & RXNE != 0);
+            sys.p.st.dma_request(sys, tx, on && self.tra && self.sr1 & TXE != 0 && self.sr1 & (SB | ADDR | AF) == 0);
         }
     }
 
@@ -250,7 +250,7 @@ impl I2c {
                     // LAST: the byte after the DMA's next-to-last item is
                     // NACKed by hardware (RM0402 §24.3.7).
                     let last = self.cr2 & (3 << 11) == 3 << 11
-                        && Request::i2c(self.index, false).is_some_and(|r| sys.p.f4.sig.dma_ending.get() & (1 << r as u8) != 0);
+                        && Request::i2c(self.index, false).is_some_and(|r| sys.p.st.sig.dma_ending.get() & (1 << r as u8) != 0);
                     // ACK governs the byte in the shift register, or with
                     // POS the one after it (RM0402 §24.6.1).
                     let no_ack = self.cr1 & (1 << 10) == 0;
@@ -276,7 +276,7 @@ impl I2c {
                     self.cr1 &= !(1 << 9);
                     if std::mem::take(&mut self.open) {
                         let next = self.dev(sys, |d| d.read(sys) as u32).unwrap_or(0xFF) as u8;
-                        sys.p.f4.i2c_overrun(sys, self.slot(), next);
+                        sys.p.st.i2c_overrun(sys, self.slot(), next);
                     }
                     self.dev(sys, |d| {
                         d.stop(sys);

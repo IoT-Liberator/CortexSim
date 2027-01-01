@@ -133,3 +133,9 @@ fn old_paths_name_the_soc_types() {
     i2c::<dyn soc::I2cDevice>();
     spi::<dyn soc::SpiDevice>();
 }
+
+/// The same for what moved to `st`.
+#[test]
+fn old_paths_name_the_st_types() {
+    let _: Option<f4::signals::HwEvent> = None::<cortexsim_core::st::signals::HwEvent>;
+}

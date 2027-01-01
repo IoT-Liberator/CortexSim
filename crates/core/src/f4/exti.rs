@@ -1,6 +1,6 @@
 //! STM32F4 EXTI (RM0402 §10.3) and the SYSCFG registers that route GPIO
 //! ports to EXTI lines (EXTICR1-4) plus MEMRMP/PMC/CMPCR. The state lives
-//! in the hub; GPIO level changes raise lines through `F4Hub::pin_changed`.
+//! in the hub; GPIO level changes raise lines through `StHub::pin_changed`.
 
 use crate::peripherals::Peripheral;
 use crate::system::System;
@@ -25,7 +25,7 @@ impl Peripheral for Exti {
         false
     }
     fn read(&mut self, sys: &System, offset: u32) -> u32 {
-        let e = sys.p.f4.exti.borrow();
+        let e = sys.p.st.exti.borrow();
         match offset {
             0x00 => e.imr,
             0x04 => e.emr,
@@ -43,7 +43,7 @@ impl Peripheral for Exti {
 
     fn write(&mut self, sys: &System, offset: u32, v: u32) {
         let m = self.mask();
-        let hub = &sys.p.f4;
+        let hub = &sys.p.st;
         match offset {
             0x00 => {
                 let pend = {
@@ -88,7 +88,7 @@ impl Peripheral for Exti {
     }
 
     fn reset_model(&mut self, sys: &System) {
-        *sys.p.f4.exti.borrow_mut() = Default::default();
+        *sys.p.st.exti.borrow_mut() = Default::default();
     }
 }
 
@@ -124,7 +124,7 @@ impl Peripheral for Syscfg {
         match offset {
             0x00 => self.memrmp,
             0x04 => self.pmc,
-            0x08..=0x14 => sys.p.f4.exticr.borrow()[((offset - 8) / 4) as usize],
+            0x08..=0x14 => sys.p.st.exticr.borrow()[((offset - 8) / 4) as usize],
             // READY follows CMP_PD at once.
             0x20 => self.cmpcr | ((self.cmpcr & 1) << 8),
             0x2C => self.cfgr,
@@ -145,7 +145,7 @@ impl Peripheral for Syscfg {
                 }
             }
             0x04 => self.pmc = v & (1 << 16), // ADC1DC2
-            0x08..=0x14 => sys.p.f4.exticr.borrow_mut()[((offset - 8) / 4) as usize] = v & 0xFFFF,
+            0x08..=0x14 => sys.p.st.exticr.borrow_mut()[((offset - 8) / 4) as usize] = v & 0xFFFF,
             0x20 => self.cmpcr = v & 1,
             // I2CFMP1 fast-mode-plus drive.
             0x2C => self.cfgr = v & 3,
@@ -160,7 +160,7 @@ impl Peripheral for Syscfg {
         }
     }
     fn reset_model(&mut self, sys: &System) {
-        *sys.p.f4.exticr.borrow_mut() = [0; 4];
+        *sys.p.st.exticr.borrow_mut() = [0; 4];
         self.memrmp = 0;
         self.pmc = 0;
         self.cmpcr = 0;

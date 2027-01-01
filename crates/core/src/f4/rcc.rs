@@ -154,7 +154,7 @@ impl Rcc {
     }
 
     fn hse_hz(sys: &System) -> u32 {
-        sys.p.f4.hse_hz.get()
+        sys.p.st.hse_hz.get()
     }
 
     fn pll_out(&self, sys: &System) -> u32 {
@@ -180,7 +180,7 @@ impl Rcc {
 
     /// The 48 MHz clock (RNG, SDIO, USB) and the MCO outputs.
     fn publish_aux(&self, sys: &System, now: u64) {
-        let sig = &sys.p.f4.sig;
+        let sig = &sys.p.st.sig;
         let q = if self.dckcfgr2 & (1 << 27) != 0 {
             if self.plli2s.ready(now) { self.pll_tap(sys, self.plli2scfgr, 24, 0xF) } else { 0 }
         } else if self.pll.ready(now) {
@@ -193,7 +193,7 @@ impl Rcc {
         let hse = if self.hse.ready(now) { Self::hse_hz(sys) } else { 0 };
         let one = match (self.cfgr >> 21) & 3 {
             0 => if self.hsi.ready(now) { HSI_HZ } else { 0 },
-            1 => if self.bdcr & 1 != 0 { sys.p.f4.lse_hz.get() } else { 0 },
+            1 => if self.bdcr & 1 != 0 { sys.p.st.lse_hz.get() } else { 0 },
             2 => hse,
             _ => pll,
         };
@@ -290,7 +290,7 @@ impl Rcc {
         self.cir |= CIR_CSSF;
         self.css_at = Some(now);
         self.publish_aux(sys, now);
-        sys.p.f4.sig.emit(sys, now, super::signals::HwEvent::ClockFail);
+        sys.p.st.sig.emit(sys, now, crate::st::signals::HwEvent::ClockFail);
         sys.request_resched();
         true
     }
@@ -400,7 +400,7 @@ pub const CSR_IWDGRSTF: u32 = 1 << 29;
 impl Rcc {
     /// RTCCLK from RTCEN, RTCSEL and the oscillators (RM0402 §6.2.8).
     fn update_rtc_clock(&self, sys: &System) {
-        let hub = &sys.p.f4;
+        let hub = &sys.p.st;
         let hz = if self.bdcr & (1 << 15) == 0 {
             0
         } else {
@@ -432,7 +432,7 @@ impl Peripheral for Rcc {
     /// bits 24..31, cleared by RMVF or a power-on reset) are kept; the
     /// flags of this reset's cause are added.
     fn system_reset(&mut self, sys: &System) {
-        let flags = crate::st::flags_after(self.csr_flags, sys.p.f4.reset_flags.take());
+        let flags = crate::st::flags_after(self.csr_flags, sys.p.st.reset_flags.take());
         let bdcr = self.bdcr;
         *self = Rcc::new();
         self.csr_flags = flags;
@@ -482,7 +482,7 @@ impl Peripheral for Rcc {
             0x64 => self.lpenr[APB2],
             0x70 => {
                 // LSERDY: the board's crystal (none: never ready).
-                let lse = self.bdcr & 1 != 0 && sys.p.f4.lse_hz.get() != 0;
+                let lse = self.bdcr & 1 != 0 && sys.p.st.lse_hz.get() != 0;
                 self.bdcr | u32::from(lse) << 1
             }
             0x74 => u32::from(self.lsi.on) | u32::from(self.lsi.ready(now)) << 1 | self.csr_flags,
@@ -555,19 +555,19 @@ impl Peripheral for Rcc {
             0x70 => {
                 // Backup domain: writable only with PWR_CR.DBP.
                 let old_bdcr = self.bdcr;
-                if sys.p.f4.backup_writable.get() {
+                if sys.p.st.backup_writable.get() {
                     if v & (1 << 16) != 0 {
                         // BDRST: the backup domain (LSE, RTC selection,
                         // RTC and backup registers) held at reset values.
                         self.bdcr = 1 << 16;
-                        let hub = &sys.p.f4;
+                        let hub = &sys.p.st;
                         hub.backup_resets.set(hub.backup_resets.get() + 1);
                     } else {
                         // RTCSEL is write-once until a backup domain reset.
                         let sel = if self.bdcr & (3 << 8) != 0 { self.bdcr & (3 << 8) } else { v & (3 << 8) };
                         self.bdcr = (v & 0x0000_800D) | sel;
                     }
-                    if v & !old_bdcr & 1 != 0 && sys.p.f4.lse_hz.get() != 0 {
+                    if v & !old_bdcr & 1 != 0 && sys.p.st.lse_hz.get() != 0 {
                         self.cir |= 2; // LSERDYF: ready at once
                     }
                     self.update_rtc_clock(sys);

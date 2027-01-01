@@ -3,7 +3,7 @@
 //! with data packing, FRXTH, overrun, software or hardware NSS, DMA with
 //! the odd-transfer bits.
 //!
-//! The target is the board's device on this bus (`F4Hub::spi_devs`): one
+//! The target is the board's device on this bus (`Soc::spi_devs`): one
 //! exchange per byte, most significant byte first for frames over 8 bits.
 //! Without a device MISO reads all ones.
 //!

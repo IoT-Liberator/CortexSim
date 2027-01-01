@@ -235,12 +235,12 @@ impl Ssd1327 {
 
 impl SpiDevice for Ssd1327 {
     fn transfer(&mut self, sys: &System, mosi: u8) -> u8 {
-        let f4 = &sys.p.f4;
-        if self.in_reset || f4.level(self.cs.0, self.cs.1) {
+        let st = &sys.p.st;
+        if self.in_reset || st.level(self.cs.0, self.cs.1) {
             self.ignored_bytes += 1;
             return 0;
         }
-        if f4.level(self.dc.0, self.dc.1) {
+        if st.level(self.dc.0, self.dc.1) {
             self.data(mosi);
         } else {
             self.command(mosi);

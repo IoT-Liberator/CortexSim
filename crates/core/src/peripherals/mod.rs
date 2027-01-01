@@ -234,7 +234,7 @@ pub trait Peripheral {
     /// A FIFO access finished; `value` is what a read returned.
     fn dma_fifo_done(&mut self, _sys: &System, _op: crate::soc::dma::FifoOp, _value: u32) {}
     /// A signal this model listens to (`f4::signals`) changed at `cycle`.
-    fn hw_event(&mut self, _sys: &System, _cycle: u64, _ev: crate::f4::signals::HwEvent) {}
+    fn hw_event(&mut self, _sys: &System, _cycle: u64, _ev: crate::st::signals::HwEvent) {}
     /// The clocks stood still for `cycles` (stop mode): move every stored
     /// point in time. Models on the LSI/LSE domain keep running and ignore
     /// it.
@@ -281,9 +281,11 @@ pub struct Peripherals {
     /// Handled here (like STIR) so both maps route it without touching
     /// any bus window.
     actrl: core::cell::Cell<u32>,
-    /// Shared state of the chip-described STM32F4-family models (pins,
-    /// clock tree, host-facing queues). Unused by the F1 maps.
+    /// State only the STM32F4 models use.
     pub f4: crate::f4::F4Hub,
+    /// What the ST-lineage families share (pins, EXTI, host-facing queues).
+    /// Unused by the F1 maps.
+    pub st: crate::st::StHub,
     /// What any chip has, outside the bus borrow.
     pub soc: crate::soc::Soc,
     /// State of the STM32F0 models.
@@ -406,7 +408,8 @@ impl Peripherals {
             dbp: core::cell::Cell::new(false),
             board_hz: core::cell::Cell::new(None),
             actrl: core::cell::Cell::new(0),
-            f4: crate::f4::F4Hub::new(None),
+            f4: Default::default(),
+            st: crate::st::StHub::new(None, Default::default()),
             soc: crate::soc::Soc::new(crate::soc::Rates::all(16_000_000)),
             f0: crate::f0::F0Hub::new(None),
             gd: Default::default(),
@@ -529,7 +532,8 @@ impl Peripherals {
             dbp: core::cell::Cell::new(false),
             board_hz: core::cell::Cell::new(None),
             actrl: core::cell::Cell::new(0),
-            f4: crate::f4::F4Hub::new(None),
+            f4: Default::default(),
+            st: crate::st::StHub::new(None, Default::default()),
             soc: crate::soc::Soc::new(crate::soc::Rates::all(16_000_000)),
             f0: crate::f0::F0Hub::new(None),
             gd: Default::default(),

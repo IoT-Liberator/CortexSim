@@ -62,7 +62,7 @@ impl I2cDevice for TouchKeys {
             return self.regs[r as usize];
         }
         self.status_reads += 1;
-        sys.p.f4.drive_pin(sys, self.irq.0, self.irq.1, Some(true));
+        sys.p.st.drive_pin(sys, self.irq.0, self.irq.1, Some(true));
         self.keys
     }
 }

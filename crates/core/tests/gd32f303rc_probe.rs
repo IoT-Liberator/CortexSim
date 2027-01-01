@@ -103,7 +103,7 @@ fn the_probe_observes_what_the_manual_says() {
     let Some(elf) = build(FULL) else { return };
     let mut m = Mcu::new(&GD32F303RC);
     let hub = &m.sys.clone().p;
-    let (soc, hub) = (&hub.soc, &hub.f4);
+    let (soc, hub) = (&hub.soc, &hub.st);
     hub.hse_hz.set(8_000_000);
     let regs = Rc::new(RefCell::new(Regs { mem: std::array::from_fn(|i| 0x10 + i as u8), ptr: 0, first: false }));
     soc.i2c_devs.borrow_mut()[1].push((0x50, regs.clone()));
@@ -216,7 +216,7 @@ fn the_probe_observes_what_the_manual_says() {
 fn the_shared_part_gives_the_same_results() {
     let Some(elf) = build(SHARED) else { return };
     let mut m = Mcu::new(&GD32F303RC);
-    m.sys.p.f4.uart_rx.borrow_mut()[1].extend(*b"ping");
+    m.sys.p.st.uart_rx.borrow_mut()[1].extend(*b"ping");
     m.sys.p.soc.spi_devs.borrow_mut()[2] = Some(Rc::new(RefCell::new(Not(Vec::new()))));
     for (a, d) in segments(&elf) {
         m.load(d, a);

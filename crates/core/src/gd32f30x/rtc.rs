@@ -83,13 +83,13 @@ impl Rtc {
         }
         if (self.alrm.wrapping_sub(self.cnt).wrapping_sub(1) as u64) < seconds {
             self.flags |= ALRMIF;
-            sys.p.f4.exti_internal_edge(sys, 17);
+            sys.p.st.exti_internal_edge(sys, 17);
         }
         self.cnt = end as u32;
     }
 
     fn sync(&mut self, sys: &System) {
-        let hub = &sys.p.f4;
+        let hub = &sys.p.st;
         if hub.backup_resets.get() != self.epoch {
             let (inten, flags) = (self.inten, self.flags);
             *self = Rtc::new(self.base, self.irq);
@@ -156,7 +156,7 @@ impl Peripheral for Rtc {
 
     fn write(&mut self, sys: &System, offset: u32, v: u32) {
         self.sync(sys);
-        if !sys.p.f4.backup_writable.get() {
+        if !sys.p.st.backup_writable.get() {
             return;
         }
         let x = v & 0xFFFF;
@@ -204,7 +204,7 @@ impl Peripheral for Rtc {
 
     /// The next second, when something waits for it.
     fn next_event(&self, sys: &System) -> Option<u64> {
-        let hub = &sys.p.f4;
+        let hub = &sys.p.st;
         if hub.rtc_hz.get() != self.hz || hub.backup_resets.get() != self.epoch {
             return Some(crate::soc::Soc::now(sys));
         }

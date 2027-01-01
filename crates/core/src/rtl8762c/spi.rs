@@ -1,7 +1,7 @@
 //! SPI: a DesignWare synchronous serial controller (DW; SIBLING) as master
 //! in Motorola format, frames of 4 to 16 bits, all four transfer modes,
 //! FIFO thresholds and flags, interrupts and DMA requests. The device is
-//! the board's `F4Hub::spi_devs[index]`, one exchange per byte, high byte
+//! the board's `Soc::spi_devs[index]`, one exchange per byte, high byte
 //! first above 8 bits; without one MISO reads ones.
 //!
 //! The FIFO depth is UNKNOWN (F6). With `Shared::spi_fifo` unset, holding

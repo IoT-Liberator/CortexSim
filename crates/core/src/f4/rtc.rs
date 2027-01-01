@@ -3,7 +3,7 @@
 //! mode, write protection, wake-up timer, alarms A and B with sub-second
 //! comparisons, and the twenty backup registers.
 //!
-//! Time runs from RTCCLK as RCC selects it (`F4Hub::rtc_hz`). The
+//! Time runs from RTCCLK as RCC selects it (`StHub::rtc_hz`). The
 //! calendar is a count of ck_spre seconds since the last exit from
 //! initialisation, plus the time and date written then. INITF and RSF
 //! come up after two RTCCLK periods. Registers survive a system reset
@@ -17,7 +17,7 @@
 //! shift, time stamp, tamper, the reference clock input, the calibration
 //! output, daylight-saving bits.
 
-use super::F4Hub;
+use crate::st::StHub;
 use crate::peripherals::Peripheral;
 use crate::system::System;
 
@@ -108,11 +108,11 @@ pub struct Rtc {
     held: (Option<u32>, Option<u32>),
     /// Levels of the alarm and wake-up interrupt outputs (EXTI 17, 22).
     lines: (bool, bool),
-    /// `F4Hub::backup_resets` this state belongs to.
+    /// `StHub::backup_resets` this state belongs to.
     backup_epoch: u32,
 }
 
-impl F4Hub {
+impl StHub {
     /// Synchronize both sides of a clock edge. A disable/enable pair can
     /// occur without a single intervening RTC access or scheduled event.
     pub(crate) fn set_rtc_hz(&self, sys: &System, hz: u32) {
@@ -161,7 +161,7 @@ impl Rtc {
     }
 
     fn hz(sys: &System) -> u32 {
-        sys.p.f4.rtc_hz.get()
+        sys.p.st.rtc_hz.get()
     }
 
     /// One ck_spre period in ps (0: no clock).
@@ -215,7 +215,7 @@ impl Rtc {
 
     /// Bring flags and calendar to `now`.
     fn advance(&mut self, sys: &System, now: u128) {
-        let epoch = sys.p.f4.backup_resets.get();
+        let epoch = sys.p.st.backup_resets.get();
         if epoch != self.backup_epoch {
             // A backup domain reset since the last access.
             *self = Rtc::new(self.base, self.irq_wkup, self.irq_alarm);
@@ -365,10 +365,10 @@ impl Rtc {
         let wake = on(ISR_WUTF, CR_WUTIE);
         let old = std::mem::replace(&mut self.lines, (alarm, wake));
         if alarm && !old.0 {
-            sys.p.f4.exti_internal_edge(sys, 17);
+            sys.p.st.exti_internal_edge(sys, 17);
         }
         if wake && !old.1 {
-            sys.p.f4.exti_internal_edge(sys, 22);
+            sys.p.st.exti_internal_edge(sys, 22);
         }
     }
 
@@ -384,7 +384,7 @@ impl Rtc {
     }
 
     fn writable(&self, sys: &System) -> bool {
-        sys.p.f4.backup_writable.get()
+        sys.p.st.backup_writable.get()
     }
 
     fn unlocked(&self) -> bool {

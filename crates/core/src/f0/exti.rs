@@ -1,5 +1,5 @@
 //! STM32F0 EXTI (RM0360 §11.3) and SYSCFG (§9.1). Line state lives in the
-//! hub; GPIO and RTC edges arrive through `F4Hub::pin_changed` and
+//! hub; GPIO and RTC edges arrive through `StHub::pin_changed` and
 //! `exti_internal_edge`, which also pulse the event output that wakes WFE.
 //! Lines with an edge detector on the F030x8: 0-15, 17 (RTC alarm) and 19
 //! (tamper and time stamp).
@@ -22,7 +22,7 @@ impl Exti {
         Exti { base, swier: 0 }
     }
     fn raise(&self, sys: &System) {
-        let hub = &sys.p.f4;
+        let hub = &sys.p.st;
         let e = *hub.exti.borrow();
         for l in 0..20 {
             if e.pr & e.imr & 1 << l != 0 && hub.exti_irq[l] != 0xFFFF {
@@ -34,14 +34,14 @@ impl Exti {
 
 /// Whether an EXTI line still asserts interrupt `irq` (level output).
 pub fn asserts(sys: &System, irq: i32) -> bool {
-    let hub = &sys.p.f4;
+    let hub = &sys.p.st;
     let e = hub.exti.borrow();
     (0..20).any(|l| e.pr & e.imr & 1 << l != 0 && i32::from(hub.exti_irq[l]) == irq)
 }
 
 impl Peripheral for Exti {
     fn read(&mut self, sys: &System, offset: u32) -> u32 {
-        let e = *sys.p.f4.exti.borrow();
+        let e = *sys.p.st.exti.borrow();
         match offset {
             0x00 => e.imr,
             0x04 => e.emr,
@@ -57,7 +57,7 @@ impl Peripheral for Exti {
     }
 
     fn write(&mut self, sys: &System, offset: u32, v: u32) {
-        let hub = &sys.p.f4;
+        let hub = &sys.p.st;
         let known = LINES | if offset == 0 { IMR_RESET } else { 0 };
         if offset > 0x14 || v & !known != 0 {
             sys.strict_unmodelled(self.base + offset, true);
@@ -92,7 +92,7 @@ impl Peripheral for Exti {
 
     fn reset_model(&mut self, sys: &System) {
         self.swier = 0;
-        *sys.p.f4.exti.borrow_mut() = crate::st::ExtiState { imr: IMR_RESET, ..Default::default() };
+        *sys.p.st.exti.borrow_mut() = crate::st::ExtiState { imr: IMR_RESET, ..Default::default() };
     }
 }
 
@@ -111,7 +111,7 @@ impl Peripheral for Syscfg {
     fn read(&mut self, sys: &System, offset: u32) -> u32 {
         match offset {
             0x00 => sys.p.f0.cfgr1.get(),
-            0x08..=0x14 => sys.p.f4.exticr.borrow()[(offset as usize - 8) / 4],
+            0x08..=0x14 => sys.p.st.exticr.borrow()[(offset as usize - 8) / 4],
             0x18 => self.cfgr2,
             _ => {
                 sys.strict_unmodelled(self.base + offset, false);
@@ -120,7 +120,7 @@ impl Peripheral for Syscfg {
         }
     }
     fn write(&mut self, sys: &System, offset: u32, v: u32) {
-        let hub = &sys.p.f4;
+        let hub = &sys.p.st;
         let bad = || sys.strict_unmodelled(self.base + offset, true);
         match offset {
             0x00 => {
@@ -155,7 +155,7 @@ impl Peripheral for Syscfg {
         self.cfgr2 = 0;
         sys.p.f0.cfgr1.set(0);
         sys.p.f0.mem_mode.set(0);
-        *sys.p.f4.exticr.borrow_mut() = [0; 4];
+        *sys.p.st.exticr.borrow_mut() = [0; 4];
     }
 }
 
@@ -172,7 +172,7 @@ mod tests {
         w(&m, 0x4001_0008, 5 << 4); // EXTI1 from port F
         w(&m, E, 2);
         w(&m, E + 0xC, 2);
-        let hub = &m.sys.p.f4;
+        let hub = &m.sys.p.st;
         hub.drive_pin(&m.sys, 5, 1, Some(true));
         assert!(!pending(&m, 5), "rising edge not selected");
         hub.drive_pin(&m.sys, 5, 1, Some(false));

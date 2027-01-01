@@ -216,7 +216,7 @@ fn to_120mhz(m: &mut Mcu) {
 #[test]
 fn the_pll_reaches_120_mhz_and_the_bus_clocks_follow() {
     let mut m = gated();
-    m.sys.p.f4.hse_hz.set(8_000_000);
+    m.sys.p.st.hse_hz.set(8_000_000);
     to_120mhz(&mut m);
     let c = crate::st::Clocks::from(m.sys.p.soc.clocks.borrow().current());
     assert_eq!((c.sysclk, c.hclk, c.pclk1, c.pclk2), (120_000_000, 120_000_000, 60_000_000, 120_000_000));
@@ -348,7 +348,7 @@ fn the_lock_sequence_freezes_the_configuration() {
 #[test]
 fn exti_takes_edges_from_the_selected_port() {
     let m = mcu();
-    let hub = &m.sys.p.f4;
+    let hub = &m.sys.p.st;
     w(&m, AFIO + 0x0C, 1 << 8); // line 6 from PB
     w(&m, EXTI, 1 << 6);
     w(&m, EXTI + 0x0C, 1 << 6); // falling
@@ -386,7 +386,7 @@ fn pwm(m: &Mcu, t: u32) {
 fn timer_channels_follow_the_afio_remap() {
     let m = mcu();
     pwm(&m, TIMER1);
-    let hub = &m.sys.p.f4;
+    let hub = &m.sys.p.st;
     let is_pwm = |port, pin| match hub.pin_wave(port, pin) {
         Wave::Periodic { period_ps, high_ps, .. } => {
             assert_eq!((period_ps, high_ps), (1_000_000_000, 250_000_000));
@@ -415,7 +415,7 @@ fn a_period_of_zero_is_left_by_the_next_one() {
     let mut m = mcu();
     w(&m, GPIOA, 0x4444_444B);
     pwm(&m, TIMER1);
-    let wave = |m: &Mcu| m.sys.p.f4.pin_wave(0, 0);
+    let wave = |m: &Mcu| m.sys.p.st.pin_wave(0, 0);
     run(&mut m, 200_000);
     w(&m, TIMER1 + 0x2C, 0);
     w(&m, TIMER1 + 0x34, 0);
@@ -434,7 +434,7 @@ fn two_timers_on_one_pin() {
     w(&m, GPIOA, 0x4444_444B);
     // PA0 is TIMER1 CH0 and TIMER4 CH0: the enabled one drives.
     pwm(&m, TIMER4);
-    assert!(matches!(m.sys.p.f4.pin_wave(0, 0), Wave::Periodic { .. }));
+    assert!(matches!(m.sys.p.st.pin_wave(0, 0), Wave::Periodic { .. }));
     assert_eq!(errors(&m), 0);
     assert_ne!(reports(&m, || pwm(&m, TIMER1)), 0, "both drive PA0");
 }
@@ -444,9 +444,9 @@ fn an_advanced_timer_needs_poen() {
     let m = mcu();
     w(&m, GPIOA + 4, 0x4444_444B); // PA8
     pwm(&m, TIMER0);
-    assert_eq!(m.sys.p.f4.pin_wave(0, 8), Wave::Level(false));
+    assert_eq!(m.sys.p.st.pin_wave(0, 8), Wave::Level(false));
     w(&m, TIMER0 + 0x44, 1 << 15);
-    assert!(matches!(m.sys.p.f4.pin_wave(0, 8), Wave::Periodic { .. }));
+    assert!(matches!(m.sys.p.st.pin_wave(0, 8), Wave::Periodic { .. }));
     assert_eq!(errors(&m), 0);
 }
 
@@ -555,10 +555,10 @@ fn usart_dma_receive_and_transmit_on_the_fixed_channels() {
     w(&m, tx + 8, UART3 + 4);
     w(&m, tx + 12, 0x2000_0100);
     w(&m, tx, 1 << 7 | 1 << 4 | 1);
-    m.sys.p.f4.uart_rx.borrow_mut()[4].extend(*b"abc");
+    m.sys.p.st.uart_rx.borrow_mut()[4].extend(*b"abc");
     uart_on(&m, UART3, 0);
     go(&mut m, 4_000);
-    let sent: Vec<u8> = m.sys.p.f4.uart_tx.borrow()[4].iter().map(|b| b.byte).collect();
+    let sent: Vec<u8> = m.sys.p.st.uart_tx.borrow()[4].iter().map(|b| b.byte).collect();
     assert_eq!(sent, b"gd32");
     assert_eq!((0..3).map(|i| m.mem.read8(0x2000_0200 + i)).collect::<Vec<_>>(), b"abc");
     assert_eq!(errors(&m), 0);
@@ -568,7 +568,7 @@ fn usart_dma_receive_and_transmit_on_the_fixed_channels() {
 fn usart_overrun_keeps_the_first_byte() {
     let mut m = mcu();
     uart_on(&m, USART0, 1 << 5);
-    m.sys.p.f4.uart_rx.borrow_mut()[1].extend([1u8, 2]);
+    m.sys.p.st.uart_rx.borrow_mut()[1].extend([1u8, 2]);
     m.sys.p.rx_byte(&m.sys, USART0, 0);
     go(&mut m, 1_500);
     assert_eq!(r(&m, USART0) & 0x28, 0x28, "RBNE and ORERR");
@@ -819,7 +819,7 @@ fn i2c_waits_for_a_held_line_and_a_stuck_controller() {
     let mut m = mcu();
     i2c(&m);
     let sys = m.sys.clone();
-    let hub = &sys.p.f4;
+    let hub = &sys.p.st;
     hub.i2c_wire(&sys, 1, SCL, SDA);
     hub.i2c_hold(&sys, 1, 2);
     assert!(!starts(&mut m) && !hub.level(SDA.0, SDA.1));
@@ -1304,7 +1304,7 @@ fn unused_ports_and_unlisted_blocks_are_unmapped() {
 fn dma_request_lines_do_not_overlap() {
     use super::req;
     let mut seen = 0u32;
-    let usarts = (1..=4).flat_map(|i| [(i, false), (i, true)]).map(|(i, tx)| crate::f4::dma::Request::usart(i, tx).unwrap() as u8);
+    let usarts = (1..=4).flat_map(|i| [(i, false), (i, true)]).map(|(i, tx)| crate::st::dma::Request::usart(i, tx).unwrap() as u8);
     let own = (1..=3).flat_map(|i| [req::spi(i, false), req::spi(i, true)]).chain((1..=2).flat_map(|i| [req::i2c(i, false), req::i2c(i, true)]));
     for b in usarts.chain(own).chain([req::ADC0, req::M2M]) {
         assert_eq!(seen & (1 << b), 0, "line {b}");

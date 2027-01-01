@@ -10,7 +10,7 @@
 //! taken as high, so a mode fault comes from SSI only. Clearing SPE drops a
 //! frame in flight.
 
-use super::dma::Request;
+use crate::st::dma::Request;
 use crate::st::Domain;
 use crate::peripherals::Peripheral;
 use crate::system::System;
@@ -104,8 +104,8 @@ impl Spi {
         sys.p.soc.irq_level(sys, self.irq, self.base, l);
         if let (Some(rx), Some(tx)) = (Request::spi(self.index, false), Request::spi(self.index, true)) {
             let on = self.cr1 & SPE != 0;
-            sys.p.f4.dma_request(sys, rx, self.cr2 & 1 != 0 && self.sr & RXNE != 0);
-            sys.p.f4.dma_request(sys, tx, on && self.cr2 & 2 != 0 && self.sr & TXE != 0);
+            sys.p.st.dma_request(sys, rx, self.cr2 & 1 != 0 && self.sr & RXNE != 0);
+            sys.p.st.dma_request(sys, tx, on && self.cr2 & 2 != 0 && self.sr & TXE != 0);
         }
     }
 

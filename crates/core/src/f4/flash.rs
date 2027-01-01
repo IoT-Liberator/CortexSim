@@ -164,11 +164,11 @@ impl Flash {
             return;
         };
         let (from, to) = self.start(sys, us);
-        sys.p.f4.flash_erase_req.borrow_mut().push((addr, len, from, to));
+        sys.p.st.flash_erase_req.borrow_mut().push((addr, len, from, to));
     }
 
     fn publish_options(&self, sys: &System) {
-        let sig = &sys.p.f4.sig;
+        let sig = &sys.p.st.sig;
         let o = self.opt_programmed;
         sig.hw_watchdog.set(o & (1 << 5) == 0);
         sig.rst_on_stop.set(o & (1 << 6) == 0);
@@ -339,7 +339,7 @@ impl Peripheral for Flash {
         for (k, c) in cells.iter().take(size as usize).enumerate() {
             c.set(c.get() & (v >> (8 * k)) as u8);
         }
-        let n = &sys.p.f4.flash_programmed;
+        let n = &sys.p.st.flash_programmed;
         n.set(n.get() + 1);
         self.start(sys, PROGRAM_US);
     }

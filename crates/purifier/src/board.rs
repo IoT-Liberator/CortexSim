@@ -163,7 +163,7 @@ impl Board {
         for s in &elf.segments {
             mcu.load(&s.data, s.paddr);
         }
-        let hub = &mcu.sys.p.f4;
+        let hub = &mcu.sys.p.st;
         if opts.instant_log_uart {
             hub.uart_instant_tx.set(1 << 2);
         }
@@ -252,7 +252,7 @@ impl Board {
 
     fn collect(&mut self, sys: &System) {
         let sent: Vec<(usize, UartByte)> = {
-            let mut tx = sys.p.f4.uart_tx.borrow_mut();
+            let mut tx = sys.p.st.uart_tx.borrow_mut();
             tx.iter_mut().enumerate().flat_map(|(p, v)| v.drain(..).map(move |b| (p, b))).collect()
         };
         let io = Io::new(sys);
@@ -354,7 +354,7 @@ impl Board {
                 // Serial output and pin changes into the trace.
                 {
                     let sent: Vec<(usize, UartByte)> = {
-                        let mut tx = sys.p.f4.uart_tx.borrow_mut();
+                        let mut tx = sys.p.st.uart_tx.borrow_mut();
                         tx.iter_mut().enumerate().flat_map(|(p, v)| v.drain(..).map(move |b| (p, b))).collect()
                     };
                     let io = Io::new(sys);
@@ -403,7 +403,7 @@ impl Board {
                     let reply = host.pump(ms_now, &pending_rx);
                     pending_rx.clear();
                     if !reply.is_empty() {
-                        sys.p.f4.uart_rx.borrow_mut()[1].extend(reply);
+                        sys.p.st.uart_rx.borrow_mut()[1].extend(reply);
                         sys.p.rx_byte(sys, USART1, 0);
                     }
                     next_pump = ms_now - ms_now % step + step;

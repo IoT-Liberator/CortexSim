@@ -252,7 +252,7 @@ impl Sim {
     /// Bytes into USART1 as they are ("sysbus.usart1 WriteChar").
     pub fn usart1_write(&mut self, bytes: &[u8]) {
         let sys = self.b.mcu.sys.clone();
-        sys.p.f4.uart_rx.borrow_mut()[1].extend(bytes.iter().copied());
+        sys.p.st.uart_rx.borrow_mut()[1].extend(bytes.iter().copied());
         sys.p.rx_byte(&sys, 0x4001_1000, 0);
     }
     /// MiioHost.py "Host Text": every line since `since`, joined by CR.
@@ -262,7 +262,7 @@ impl Sim {
     /// Write `text` and a CR to the MCU outside the exchange.
     pub fn host_write_raw(&mut self, text: &str) {
         let sys = self.b.mcu.sys.clone();
-        sys.p.f4.uart_rx.borrow_mut()[1].extend(text.bytes().chain([b'\r']));
+        sys.p.st.uart_rx.borrow_mut()[1].extend(text.bytes().chain([b'\r']));
         sys.p.rx_byte(&sys, 0x4001_1000, 0);
     }
 

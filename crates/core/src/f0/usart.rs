@@ -3,7 +3,7 @@
 //! TE, overrun with and without OVRDIS, idle line, character match, the
 //! receiver timeout (USART1 only on the F030x8), interrupts and DMA.
 //!
-//! The board supplies received frames through `F4Hub::uart_rx` (they
+//! The board supplies received frames through `StHub::uart_rx` (they
 //! arrive back to back at the programmed rate) and reads sent ones from
 //! `uart_tx`; a frame there is its data bits, parity included when it
 //! falls in the low eight. `uart_instant_tx` works as on the F4 model;
@@ -146,7 +146,7 @@ impl Usart {
         if self.stopped.is_some() || self.receiving.is_some() || !self.on(RE) || self.bit_ps(sys) == 0 {
             return;
         }
-        if let Some(b) = sys.p.f4.uart_rx.borrow_mut()[self.index as usize].pop_front() {
+        if let Some(b) = sys.p.st.uart_rx.borrow_mut()[self.index as usize].pop_front() {
             self.receiving = Some((b as u32, at + self.frame_ps(sys)));
             self.idle_at = None;
             self.rto_at = None;
@@ -253,7 +253,7 @@ impl Usart {
             return;
         }
         while let Some((d, end)) = self.shifting.filter(|s| s.1 <= now) {
-            sys.p.f4.uart_tx.borrow_mut()[self.index as usize].push(UartByte { cycle: cycle_of(sys, end), byte: d as u8 });
+            sys.p.st.uart_tx.borrow_mut()[self.index as usize].push(UartByte { cycle: cycle_of(sys, end), byte: d as u8 });
             self.shifting = None;
             self.start_tx(sys, end);
             if self.shifting.is_none() {
@@ -295,9 +295,9 @@ impl Usart {
             d |= self.parity(d) << (bits - 1);
         }
         self.isr &= !TC;
-        if sys.p.f4.uart_instant_tx.get() & 1 << self.index != 0 {
+        if sys.p.st.uart_instant_tx.get() & 1 << self.index != 0 {
             let cycle = crate::soc::Soc::now(sys);
-            sys.p.f4.uart_tx.borrow_mut()[self.index as usize].push(UartByte { cycle, byte: d as u8 });
+            sys.p.st.uart_tx.borrow_mut()[self.index as usize].push(UartByte { cycle, byte: d as u8 });
             self.isr |= TXE | TC;
             return;
         }
@@ -457,7 +457,7 @@ mod tests {
     const U2: u32 = 0x4000_4400;
 
     fn feed(m: &Mcu, i: usize, b: &[u8]) {
-        m.sys.p.f4.uart_rx.borrow_mut()[i].extend(b);
+        m.sys.p.st.uart_rx.borrow_mut()[i].extend(b);
         m.sys.p.rx_byte(&m.sys, if i == 1 { U1 } else { U2 }, 0);
     }
 
@@ -475,7 +475,7 @@ mod tests {
         m.sys.p.write(&m.sys, U1 + 0x28, 1, 0x66);
         run(&mut m, 1601);
         assert_eq!(r(&m, U1 + 0x1C) & 0xC0, 0xC0);
-        let tx: Vec<_> = m.sys.p.f4.uart_tx.borrow()[1].iter().map(|b| (b.cycle, b.byte)).collect();
+        let tx: Vec<_> = m.sys.p.st.uart_tx.borrow()[1].iter().map(|b| (b.cycle, b.byte)).collect();
         assert_eq!(tx, [(1600, 0x55), (2400, 0x66)]);
         assert_clean(&m);
     }
@@ -529,7 +529,7 @@ mod tests {
         w(&m, U1, 1 << 15 | 1 << 3 | 1);
         w(&m, U1 + 0x28, 1);
         run(&mut m, 161);
-        assert_eq!(m.sys.p.f4.uart_tx.borrow()[1][0].cycle, 160);
+        assert_eq!(m.sys.p.st.uart_tx.borrow()[1][0].cycle, 160);
         assert_clean(&m);
         w(&m, U1 + 0xC, 0x20); // BRR while enabled
         w(&m, U1 + 8, 1 << 8); // RTSE

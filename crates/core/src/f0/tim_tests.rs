@@ -31,7 +31,7 @@ const CCR1: u32 = 0x34;
 const BDTR: u32 = 0x44;
 
 fn wave(m: &Mcu, t: usize, c: usize) -> Wave {
-    m.sys.p.f4.tim_wave.borrow()[t][c]
+    m.sys.p.st.tim_wave.borrow()[t][c]
 }
 fn periodic(m: &Mcu, t: usize, c: usize) -> (u64, u64, u64) {
     match wave(m, t, c) {
@@ -180,7 +180,7 @@ fn a_break_removes_moe_until_the_input_is_released() {
     let m = clocked();
     w(&m, A, 0x2800_2000); // PA6 alternate function 2
     w(&m, A + 0x20, 2 << 24);
-    let hub = &m.sys.p.f4;
+    let hub = &m.sys.p.st;
     hub.drive_pin(&m.sys, 0, 6, Some(true));
     w(&m, T1 + DIER, 1 << 7);
     w(&m, T1 + BDTR, 1 << 15 | 1 << 12); // active low
@@ -206,7 +206,7 @@ fn input_capture_with_prescaler_and_overcapture() {
     w(&m, T3 + CR1, 1);
     for (i, l) in [true, false, true, false, true, false, true].into_iter().enumerate() {
         run(&mut m, 10);
-        m.sys.p.f4.drive_pin(&m.sys, 0, 6, Some(l));
+        m.sys.p.st.drive_pin(&m.sys, 0, 6, Some(l));
         if i == 2 {
             assert_eq!(r(&m, T3 + SR) & 0x202, 2);
         }
@@ -230,7 +230,7 @@ fn slave_reset_measures_a_period() {
     w(&m, T3 + CR1, 1 | 1 << 2);
     for (d, l) in [(5, true), (30, false), (70, true)] {
         run(&mut m, d);
-        m.sys.p.f4.drive_pin(&m.sys, 0, 6, Some(l));
+        m.sys.p.st.drive_pin(&m.sys, 0, 6, Some(l));
     }
     assert_eq!((r(&m, T3 + CCR1), r(&m, T3 + CCR1 + 4)), (100, 30));
     assert_eq!(r(&m, T3 + CNT), 0);
@@ -392,7 +392,7 @@ fn hardware_trigger_does_not_count_as_a_software_start() {
     w(&m, T3 + CCER, 1);
     w(&m, T3 + SMCR, 5 << 4 | 6); // TI1FP1, trigger mode
     run(&mut m, 5);
-    m.sys.p.f4.drive_pin(&m.sys, 0, 6, Some(true));
+    m.sys.p.st.drive_pin(&m.sys, 0, 6, Some(true));
     assert_eq!(r(&m, T3 + CR1) & 1, 1);
     let bus = &m.sys.p.f0.timer_bus;
     assert_eq!(bus.counter_starts(3), Some(0));

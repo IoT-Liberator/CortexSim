@@ -452,9 +452,9 @@ impl Tim {
         self.sig = Some(sig);
         for c in 0..self.caps.ch {
             let (a, b) = self.waves(sys, c, cycle);
-            sys.p.f4.set_tim_wave(&sys.p.soc, self.index, c as u8, cycle, a);
+            sys.p.st.set_tim_wave(&sys.p.soc, self.index, c as u8, cycle, a);
             if c < self.caps.compl {
-                sys.p.f4.set_tim_wave(&sys.p.soc, self.index, super::CHN + c as u8, cycle, b);
+                sys.p.st.set_tim_wave(&sys.p.soc, self.index, super::CHN + c as u8, cycle, b);
             }
         }
     }
@@ -835,7 +835,7 @@ impl Tim {
         if self.bdtr & BKE == 0 {
             return false;
         }
-        let hub = &sys.p.f4;
+        let hub = &sys.p.st;
         let pin = hub.timer_pins.get().iter().find(|t| t.timer == self.index && t.channel == BKIN && hub.pin_timer(t.port, t.pin) == Some((self.index, BKIN)));
         // Not routed to a pin: the input rests inactive.
         pin.is_some_and(|t| hub.level(t.port, t.pin) == (self.bdtr & BKP != 0))

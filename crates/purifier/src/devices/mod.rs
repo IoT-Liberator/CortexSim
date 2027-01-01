@@ -60,15 +60,15 @@ impl<'a> Io<'a> {
     }
     /// Drive a pin from outside (None: release it).
     pub fn drive(&self, port: u8, pin: u8, level: Option<bool>) {
-        self.sys.p.f4.drive_pin(self.sys, port, pin, level);
+        self.sys.p.st.drive_pin(self.sys, port, pin, level);
     }
     /// The level a pin is at.
     pub fn level(&self, port: u8, pin: u8) -> bool {
-        self.sys.p.f4.level(port, pin)
+        self.sys.p.st.level(port, pin)
     }
     /// Start sending a byte into USART `index`'s receiver.
     pub fn uart_send(&self, index: usize, base: u32, byte: u8) {
-        self.sys.p.f4.uart_rx.borrow_mut()[index].push_back(byte);
+        self.sys.p.st.uart_rx.borrow_mut()[index].push_back(byte);
         self.sys.p.rx_byte(self.sys, base, 0);
     }
 }

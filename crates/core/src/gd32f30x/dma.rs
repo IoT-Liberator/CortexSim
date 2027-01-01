@@ -12,7 +12,7 @@
 //! here (the timer model reports their DMA enables).
 
 use super::{dma_line, req};
-use crate::f4::dma::Request;
+use crate::st::dma::Request;
 use crate::soc::dma::Beat;
 use crate::peripherals::Peripheral;
 use crate::system::System;

@@ -144,7 +144,7 @@ impl Fmc {
         self.busy(sys, ps);
         let start = crate::soc::Soc::now(sys);
         let end = cycle_at(sys, now_ps(sys) + ps);
-        sys.p.f4.flash_erase_req.borrow_mut().push((addr, len, start, end));
+        sys.p.st.flash_erase_req.borrow_mut().push((addr, len, start, end));
     }
 
     fn mass_erase(&mut self, sys: &System) {

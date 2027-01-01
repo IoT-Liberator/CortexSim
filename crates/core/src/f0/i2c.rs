@@ -4,7 +4,7 @@
 //! interrupts and DMA. SCL runs from TIMINGR and the kernel clock (I2C1:
 //! HSI or SYSCLK, I2C2: PCLK), plus the synchronisation delay.
 //!
-//! Targets are the board's devices (`F4Hub::i2c_devs`, 7-bit addresses);
+//! Targets are the board's devices (`Soc::i2c_devs`, 7-bit addresses);
 //! an address nobody answers is a NACK. An independent peer can address this
 //! peripheral through I2C injection, using OA1 or masked OA2 and stretching.
 //! Reported: 10-bit addresses, no-stretch and byte-control modes, general

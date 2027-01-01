@@ -40,7 +40,7 @@ impl Peripheral for Iwdg {
     /// runs until the next reset).
     fn reset_model(&mut self, sys: &System) {
         *self = Iwdg::new(self.base);
-        if sys.p.f4.sig.hw_watchdog.get() {
+        if sys.p.st.sig.hw_watchdog.get() {
             // Option byte WDG_SW = 0: it starts by itself.
             self.running = true;
             self.reload(sys, crate::soc::Soc::now(sys));
@@ -111,8 +111,8 @@ impl Peripheral for Pwr {
     }
     fn reset_model(&mut self, sys: &System) {
         *self = Pwr::new(self.base);
-        sys.p.f4.backup_writable.set(false);
-        let sig = &sys.p.f4.sig;
+        sys.p.st.backup_writable.set(false);
+        let sig = &sys.p.st.sig;
         sig.pwr_cr.set(self.cr);
         sig.wkup_pins.set(0);
         sig.wkup_edge.set(false);
@@ -124,7 +124,7 @@ impl Peripheral for Pwr {
         let ewup = self.csr & 0x1C0;
         self.reset_model(sys);
         self.csr = sbf;
-        let wake = sys.p.f4.sig.standby_flags.take();
+        let wake = sys.p.st.sig.standby_flags.take();
         if wake != 0 {
             self.csr |= wake | ewup;
             self.publish_pins(sys);
@@ -142,7 +142,7 @@ impl Peripheral for Pwr {
             // VOSRDY and BRR follow at once.
             0x04 => {
                 self.latch_wakeup(sys);
-                self.csr | (1 << 14) | (self.csr >> 9 & 1) << 3 | u32::from(sys.p.f4.pvdo()) << 2
+                self.csr | (1 << 14) | (self.csr >> 9 & 1) << 3 | u32::from(sys.p.f4.pvdo(&sys.p.st)) << 2
             }
             _ => {
                 sys.strict_unmodelled(self.base + offset, false);
@@ -154,9 +154,9 @@ impl Peripheral for Pwr {
         match offset {
             0x00 => {
                 self.latch_wakeup(sys);
-                let pvdo = sys.p.f4.pvdo();
+                let pvdo = sys.p.f4.pvdo(&sys.p.st);
                 self.cr = v & 0x0030_EFFF;
-                sys.p.f4.backup_writable.set(v & (1 << 8) != 0);
+                sys.p.st.backup_writable.set(v & (1 << 8) != 0);
                 // CWUF/CSBF are strobes clearing CSR flags.
                 if v & 4 != 0 {
                     self.csr &= !1;
@@ -165,7 +165,7 @@ impl Peripheral for Pwr {
                     self.csr &= !2;
                 }
                 self.cr &= !0xC;
-                sys.p.f4.sig.pwr_cr.set(self.cr);
+                sys.p.st.sig.pwr_cr.set(self.cr);
                 sys.p.f4.pvd_changed(sys, pvdo);
             }
             0x04 => {
@@ -173,7 +173,7 @@ impl Peripheral for Pwr {
                 let rising = v & !self.csr;
                 self.csr = (self.csr & !0x03C0) | (v & 0x03C0);
                 // Enabling a pin that is already high is a wake-up event.
-                let hub = &sys.p.f4;
+                let hub = &sys.p.st;
                 for (bit, port, pin) in WKUP {
                     if rising & (1 << bit) != 0 && hub.level(port, pin) {
                         hub.sig.wkup_edge.set(true);
@@ -193,11 +193,11 @@ const WKUP: [(u32, u8, u8); 3] = [(8, 0, 0), (7, 2, 0), (6, 2, 1)];
 impl Pwr {
     fn publish_pins(&self, sys: &System) {
         let m = WKUP.iter().enumerate().fold(0u8, |m, (i, w)| m | (((self.csr >> w.0) & 1) as u8) << i);
-        sys.p.f4.sig.wkup_pins.set(m);
+        sys.p.st.sig.wkup_pins.set(m);
     }
     /// A wake-up event since the last look sets WUF.
     fn latch_wakeup(&mut self, sys: &System) {
-        let sig = &sys.p.f4.sig;
+        let sig = &sys.p.st.sig;
         if sig.wkup_edge.get() || sig.rtc_edge.get() {
             self.csr |= 1;
             sig.wkup_edge.set(false);

@@ -15,14 +15,14 @@ fn gate(m: &Mcu, enabled: bool) {
 }
 
 fn sent(m: &Mcu, index: usize) -> Vec<(u64, u8)> {
-    m.sys.p.f4.uart_tx.borrow()[index]
+    m.sys.p.st.uart_tx.borrow()[index]
         .iter()
         .map(|b| (b.cycle, b.byte))
         .collect()
 }
 
 fn feed(m: &Mcu, b: u8) {
-    m.sys.p.f4.uart_rx.borrow_mut()[1].push_back(b);
+    m.sys.p.st.uart_rx.borrow_mut()[1].push_back(b);
     m.sys.p.rx_byte(&m.sys, U1, b);
 }
 
@@ -236,7 +236,7 @@ fn idle_receiver_does_not_consume_a_new_frame_while_stopped() {
     gate(&m, false);
     feed(&m, 0x41);
     run(&mut m, 1600);
-    assert_eq!(m.sys.p.f4.uart_rx.borrow()[1].len(), 1);
+    assert_eq!(m.sys.p.st.uart_rx.borrow()[1].len(), 1);
     gate(&m, true);
     run(&mut m, 799);
     assert_eq!(r(&m, U1 + 0x1c) & RXNE, 0);

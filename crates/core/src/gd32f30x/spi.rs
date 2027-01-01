@@ -1,6 +1,6 @@
 //! SPI (UM ch. 19) as a full-duplex or transmit-only master with 8 or 16
 //! bit frames, DMA requests and the overrun and configuration error flags.
-//! Targets attach through `F4Hub::spi_devs`; a 16-bit frame is two bytes,
+//! Targets attach through `Soc::spi_devs`; a 16-bit frame is two bytes,
 //! the first one on the wire first.
 //!
 //! Reported when enabled: slave mode, receive-only and bidirectional

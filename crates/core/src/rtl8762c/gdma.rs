@@ -34,7 +34,7 @@ const STRIDE: u32 = 0x58;
 const INT_EN: u32 = 1;
 const DONE: u32 = 1 << 12;
 const SUSPEND: u32 = 1 << 8;
-/// Memory-to-memory work pending, in `F4Hub::dma_requests`.
+/// Memory-to-memory work pending, in `Soc::dma_requests`.
 const M2M_FLAG: u32 = 1 << 31;
 
 // Interrupt kinds, in register order.

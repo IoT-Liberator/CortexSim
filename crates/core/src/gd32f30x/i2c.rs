@@ -2,11 +2,11 @@
 //! transmission and reception with the data and shift registers modelled
 //! separately (RBNE, BTC, SCL stretching), ACKEN/POAP, STOP, AERR, and DMA
 //! with DMALST. One bit takes the SCL period of CKCFG; a byte takes nine.
-//! Targets attach through `F4Hub::i2c_devs`.
+//! Targets attach through `Soc::i2c_devs`.
 //!
 //! Reported when used: 10-bit addresses, slave general call, SMBus, ARP,
 //! PEC, disabled stretching, SMBus alert. LOSTARB and BERR come up when a
-//! test asks for them (`F4Hub::i2c_strike`, `i2c_hold`). SADDR0/SADDR1 are
+//! test asks for them (`Soc::i2c_strike`, `i2c_hold`). SADDR0/SADDR1 are
 //! stored only.
 
 use super::{dma_line, req};
@@ -256,7 +256,7 @@ impl I2c {
                     self.ctl0 &= !STOP;
                     if std::mem::take(&mut self.open) {
                         let next = self.with_target(sys, |d| d.read(sys)).unwrap_or(0xFF);
-                        sys.p.f4.i2c_overrun(sys, self.index as usize, next);
+                        sys.p.st.i2c_overrun(sys, self.index as usize, next);
                     }
                     self.with_target(sys, |d| d.stop(sys));
                     self.target = None;

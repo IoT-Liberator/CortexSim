@@ -122,7 +122,7 @@ impl Flash {
     }
 
     fn start_erase(&mut self, sys: &System, now: u64) {
-        let hub = &sys.p.f4;
+        let hub = &sys.p.st;
         match self.cr & (PER | MER | OPTER | PG | OPTPG) {
             PER => {
                 let page = self.ar & !(PAGE - 1);
@@ -272,7 +272,7 @@ impl Peripheral for Flash {
         } else {
             cells[0].set(v as u8);
             cells[1].set((v >> 8) as u8);
-            sys.p.f4.flash_programmed.set(sys.p.f4.flash_programmed.get() + 1);
+            sys.p.st.flash_programmed.set(sys.p.st.flash_programmed.get() + 1);
             self.begin(sys, now, PROGRAM_PS);
         }
         self.update_irq(sys);

@@ -41,7 +41,7 @@ pub struct Usart {
     idle_at: Option<u64>,
     /// SR was read since the last flag change (two-step clear sequences).
     sr_read: bool,
-    /// Bytes behind RDR in the FIFO mode (`F4Hub::uart_rx_fifo`).
+    /// Bytes behind RDR in the FIFO mode (`StHub::uart_rx_fifo`).
     fifo: std::collections::VecDeque<u8>,
 }
 
@@ -109,11 +109,11 @@ impl Usart {
             || (self.cr3 & 1 != 0 && self.cr3 & (1 << 6) != 0 && sr & (SR_FE | SR_NF | SR_ORE) != 0);
         sys.p.soc.irq_level(sys, self.irq, self.base, level && self.enabled());
         let on = self.enabled();
-        if let Some(r) = super::dma::Request::usart(self.index, false) {
-            sys.p.f4.dma_request(sys, r, on && self.cr3 & (1 << 6) != 0 && sr & SR_RXNE != 0);
+        if let Some(r) = crate::st::dma::Request::usart(self.index, false) {
+            sys.p.st.dma_request(sys, r, on && self.cr3 & (1 << 6) != 0 && sr & SR_RXNE != 0);
         }
-        if let Some(r) = super::dma::Request::usart(self.index, true) {
-            sys.p.f4.dma_request(sys, r, on && self.cr3 & (1 << 7) != 0 && sr & SR_TXE != 0);
+        if let Some(r) = crate::st::dma::Request::usart(self.index, true) {
+            sys.p.st.dma_request(sys, r, on && self.cr3 & (1 << 7) != 0 && sr & SR_TXE != 0);
         }
     }
 
@@ -123,7 +123,7 @@ impl Usart {
             let mut progressed = false;
             if let Some((b, end)) = self.shifting {
                 if now >= end {
-                    sys.p.f4.uart_tx.borrow_mut()[self.index as usize].push(UartByte { cycle: end, byte: self.payload(b) });
+                    sys.p.st.uart_tx.borrow_mut()[self.index as usize].push(UartByte { cycle: end, byte: self.payload(b) });
                     self.shifting = None;
                     if let Some(next) = self.tdr.take() {
                         let fc = self.frame_cycles(sys, end);
@@ -139,7 +139,7 @@ impl Usart {
             if let Some((b, end)) = self.receiving {
                 if now >= end {
                     self.receiving = None;
-                    if self.sr & SR_RXNE != 0 && sys.p.f4.uart_rx_fifo.get() & (1 << self.index) != 0 {
+                    if self.sr & SR_RXNE != 0 && sys.p.st.uart_rx_fifo.get() & (1 << self.index) != 0 {
                         self.fifo.push_back(b);
                     } else if self.sr & SR_RXNE != 0 {
                         self.sr |= SR_ORE;
@@ -189,9 +189,9 @@ impl Usart {
         if self.receiving.is_some() || !self.enabled() || self.cr1 & (1 << 2) == 0 || self.brr == 0 {
             return;
         }
-        let b = sys.p.f4.uart_rx.borrow_mut()[self.index as usize].pop_front();
+        let b = sys.p.st.uart_rx.borrow_mut()[self.index as usize].pop_front();
         if let Some(b) = b {
-            let fc = if sys.p.f4.uart_rx_fifo.get() & (1 << self.index) != 0 {
+            let fc = if sys.p.st.uart_rx_fifo.get() & (1 << self.index) != 0 {
                 // The other end's line rate, 115200 8N1, whatever BRR says.
                 let ps = sys.p.soc.ps(at) + 10 * 1_000_000_000_000 / 115_200;
                 (sys.p.soc.clocks.borrow().cycle_at_ps(ps as u128).max(at + 1)) - at
@@ -277,9 +277,9 @@ impl Peripheral for Usart {
                 if !self.enabled() || self.cr1 & (1 << 3) == 0 {
                     // Data written with the transmitter off is lost.
                     sys.strict_unmodelled(self.base + offset, true);
-                } else if sys.p.f4.uart_instant_tx.get() & (1 << self.index) != 0 {
+                } else if sys.p.st.uart_instant_tx.get() & (1 << self.index) != 0 {
                     // Zero-time transmitter: the byte is on the wire now.
-                    sys.p.f4.uart_tx.borrow_mut()[self.index as usize].push(UartByte { cycle: now, byte: self.payload(b) });
+                    sys.p.st.uart_tx.borrow_mut()[self.index as usize].push(UartByte { cycle: now, byte: self.payload(b) });
                     self.sr |= SR_TXE | SR_TC;
                 } else if self.shifting.is_none() {
                     let fc = self.frame_cycles(sys, now);
