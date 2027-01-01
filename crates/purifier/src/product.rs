@@ -527,7 +527,7 @@ impl Display {
     pub fn frame(&self) -> Vec<u8> {
         match self {
             Display::Ssd1327(d) => d.borrow().ram_frame(96),
-            Display::Ssd1320(d) => d.borrow().ram_frame(16, 96),
+            Display::Ssd1320(d) => d.borrow().ram_frame(16, 64, 96),
             Display::Digits(d) => d.borrow().ram.to_vec(),
         }
     }

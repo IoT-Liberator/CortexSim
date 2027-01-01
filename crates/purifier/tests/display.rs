@@ -88,6 +88,9 @@ fn panel_starts_like_stock_and_shows_the_boot_screen() {
     assert!(lit > 200, "display: main screen almost empty ({lit} lit pixels)");
     // The panel's own view (offset 0x60, 96 rows, remap 0x42) of the
     // boot frame, for review.
+    // The 3H panel's wiring is not documented; it is taken to match the
+    // stock settings (remap 0x42, offset 0x60), so that the rows show as the
+    // firmware addresses them.
     let panel = s.b.oled.borrow().panel_frame();
     std::fs::write(frame_dir().join("display-main-panel.png"), cortexsim_purifier::devices::ssd1327::png_gray8(128, panel.len() / 128, &panel)).unwrap();
 }

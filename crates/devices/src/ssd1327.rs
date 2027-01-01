@@ -5,15 +5,13 @@
 //! host sets: on/off, contrast, remap, start line, offset, multiplex,
 //! display mode. Commands with parameters are parsed by their parameter
 //! count (datasheet command table); unknown commands are counted. 0xCB is
-//! not in that table; firmware of these boards sends it once among the
-//! set-up commands, and here it does nothing (INFERRED: no parameter).
+//! not in that table; it has been seen once among a host's set-up
+//! commands, and here it does nothing (INFERRED: no parameter).
 //!
-//! Views: [`Ssd1327::ram_frame`] is the RAM as the host addresses it (what
-//! the firmware repository's goldens hold); [`Ssd1327::panel_frame`] is
-//! what the panel shows with power, display mode, start line and
-//! multiplex applied. [`png_gray8`] and [`read_png_gray8`] write
-//! and read 8-bit gray PNGs without a compression library (stored deflate
-//! blocks, as the goldens are written).
+//! Views: [`Ssd1327::ram_frame`] is the RAM as the host addresses it;
+//! [`Ssd1327::panel_frame`] applies power, display mode, start line and
+//! multiplex to it. [`png_gray8`] and [`read_png_gray8`] write and read
+//! 8-bit gray PNGs without a compression library (stored deflate blocks).
 
 use super::{Device, Io};
 use cortexsim_core::f4::{PinEvent, SpiDevice};
@@ -125,13 +123,14 @@ impl Ssd1327 {
         self.ram_frame(h).iter().filter(|&&p| p != 0).count()
     }
 
-    /// What the panel shows: `mux + 1` rows of 128 pixels from RAM row
-    /// `start_line` on, 8-bit gray, all black when off, display mode
-    /// applied (all on, all off, inverse). Remap and display offset are
-    /// how the panel's COM and segment lines are wired to the controller;
-    /// the 3H panel's wiring is not documented, so this view assumes the
-    /// wiring matches the stock settings (remap 0x42, offset 0x60) and
-    /// shows the rows as the host addressed them. Contrast is not applied.
+    /// The picture the controller drives: `mux + 1` rows of 128 pixels
+    /// from RAM row `start_line` on, 8-bit gray, all black when off,
+    /// display mode applied (all on, all off, inverse). Remap and display
+    /// offset are not applied: what they look like depends on how a
+    /// panel's COM and segment lines are wired to the controller, so the
+    /// rows come out as the host addressed them, and a consumer whose
+    /// panel shows them otherwise maps them itself. Contrast is not
+    /// applied.
     pub fn panel_frame(&self) -> Vec<u8> {
         let rows = self.mux as usize + 1;
         let mut out = vec![0u8; 128 * rows];
@@ -224,8 +223,8 @@ impl Ssd1327 {
         }
     }
 
-    /// The register and RAM snapshot of the Renode model: 8 state bytes,
-    /// then the RAM.
+    /// Registers and RAM in one block: 8 state bytes (on, contrast, remap,
+    /// start line, offset, mode, multiplex, 0), then the RAM.
     pub fn snapshot(&self) -> Vec<u8> {
         let mut v = vec![self.on as u8, self.contrast, self.remap, self.start_line, self.offset, self.mode, self.mux, 0];
         v.extend_from_slice(&self.ram);
@@ -316,7 +315,7 @@ pub fn png_gray8(w: usize, h: usize, pixels: &[u8]) -> Vec<u8> {
 }
 
 /// Read an 8-bit gray PNG written with stored deflate blocks and filter 0
-/// (the goldens' encoding). None for anything else.
+/// (as [`png_gray8`] writes it). None for anything else.
 pub fn read_png_gray8(data: &[u8]) -> Option<(usize, usize, Vec<u8>)> {
     if !data.starts_with(b"\x89PNG\r\n\x1a\n") {
         return None;

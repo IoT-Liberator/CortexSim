@@ -3,10 +3,11 @@
 //! left one in the high nibble (80 byte columns); window addressing
 //! (0x21/0x22) with horizontal or vertical increment (0x20).
 //!
-//! The command table was not available: the commands and their parameter
-//! counts are the ones the firmware repository's driver sends to this
-//! panel, INFERRED from there, with the meaning its comments give. Any
-//! other command byte is counted in `unknown_commands`.
+//! The command table was not available: the commands, their parameter
+//! counts and their meaning are INFERRED from what a host driver of one
+//! such panel sends. Any other command byte is counted in
+//! `unknown_commands`. Which part of the RAM a panel shows is the
+//! consumer's ([`Ssd1320::ram_frame`]).
 
 use super::{Device, Io};
 use cortexsim_core::f4::{PinEvent, SpiDevice};
@@ -89,11 +90,12 @@ impl Ssd1320 {
         self.args.clear();
     }
 
-    /// Rows 0..h of the RAM from byte column `col0` on, 128 pixels wide, as
-    /// 8-bit gray (level * 17). The Smartmi panel starts at column 16.
-    pub fn ram_frame(&self, col0: usize, h: usize) -> Vec<u8> {
-        (0..h)
-            .flat_map(|y| (0..64).map(move |c| (y, c)))
+    /// A panel's window into the RAM as 8-bit gray (level * 17): rows
+    /// `0..rows` of the `columns` byte columns from `col0` on, so
+    /// `2 * columns` pixels wide. The window must lie inside the RAM.
+    pub fn ram_frame(&self, col0: usize, columns: usize, rows: usize) -> Vec<u8> {
+        (0..rows)
+            .flat_map(|y| (0..columns).map(move |c| (y, c)))
             .flat_map(|(y, c)| {
                 let b = self.ram[y * COLUMNS + col0 + c];
                 [(b >> 4) * 17, (b & 15) * 17]
@@ -206,8 +208,9 @@ mod tests {
         }
         assert_eq!((s.windows_filled, s.contrast, s.on, s.unknown_commands), (1, 0x50, true, 0));
         assert_eq!(s.ram[COLUMNS + 17], 0x78);
-        let f = s.ram_frame(16, 2);
+        let f = s.ram_frame(16, 64, 2);
         assert_eq!((f.len(), f[0], f[3], f[128]), (256, 17, 4 * 17, 5 * 17));
+        assert_eq!(s.ram_frame(17, 1, 2), [3 * 17, 4 * 17, 7 * 17, 8 * 17]);
         s.data(0x9A);
         assert_eq!(s.ram[16], 0x9A, "back at the start");
         // Vertical increment.
