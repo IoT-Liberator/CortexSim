@@ -30,9 +30,20 @@ impl From<Vec<Rc<RefCell<dyn Device>>>> for Devices {
 }
 
 impl Devices {
+    /// Add a device to the set; it is served after those already in it.
+    pub fn push(&mut self, device: Rc<RefCell<dyn Device>>) {
+        self.0.push(device);
+    }
+
     /// Take what the chip sent and drove since the last call and give it to
     /// the devices: the serial bytes first, port by port, then the pin
     /// levels, then the waveforms. `seen` gets each one before they do.
+    ///
+    /// Kinds are not merged by cycle: every pin event comes before any
+    /// waveform. A pin or waveform event that appears while a device takes a
+    /// byte is part of this call; one that appears while a device takes a pin
+    /// or waveform event waits for the next. Driving a pin from outside
+    /// ([`Io::drive`]) makes no event of its own.
     pub fn deliver(&self, sys: &System, mut seen: impl FnMut(Output)) {
         let hub = &sys.p.f4;
         let io = Io::new(sys);
@@ -96,6 +107,51 @@ mod tests {
         fn pin(&mut self, _io: &Io, e: &PinEvent) {
             self.0.borrow_mut().push(format!("device: pin {} {}", e.pin, e.level));
         }
+        fn wave(&mut self, _io: &Io, e: &WaveEvent) {
+            self.0.borrow_mut().push(format!("device: wave {}", e.pin));
+        }
+    }
+
+    /// On a byte or a pin event, makes pin 7 of port 2 change, once each.
+    struct Raiser {
+        on_uart: bool,
+        on_pin: bool,
+    }
+    fn raise(io: &Io, cycle: u64) {
+        io.sys.p.f4.pin_events.borrow_mut().push(PinEvent { cycle, port: 2, pin: 7, level: true });
+    }
+    impl Device for Raiser {
+        fn uart(&mut self, io: &Io, _index: usize, _byte: u8, cycle: u64) {
+            if std::mem::take(&mut self.on_uart) {
+                raise(io, cycle);
+            }
+        }
+        fn pin(&mut self, io: &Io, e: &PinEvent) {
+            if std::mem::take(&mut self.on_pin) {
+                raise(io, e.cycle);
+            }
+        }
+    }
+
+    /// Drives a pin from outside when it gets a byte.
+    struct Driver;
+    impl Device for Driver {
+        fn uart(&mut self, io: &Io, _index: usize, _byte: u8, _cycle: u64) {
+            io.drive(1, 4, Some(true));
+        }
+    }
+
+    /// A device that listens, after `first`.
+    fn after(first: impl Device + 'static, log: &Log) -> Devices {
+        let mut devices = Devices::default();
+        devices.push(Rc::new(RefCell::new(first)));
+        devices.push(Rc::new(RefCell::new(Listener(log.clone()))));
+        devices
+    }
+
+    fn deliver(devices: &Devices, m: &Mcu, log: &Log) -> Vec<String> {
+        devices.deliver(&m.sys, |_| {});
+        log.borrow_mut().drain(..).collect()
     }
 
     /// Acts at its times, one after another.
@@ -148,5 +204,56 @@ mod tests {
         devices.0.extend(two(&log, &[30]).0);
         devices.0.extend(two(&log, &[25]).0);
         assert_eq!(devices.act(&m.sys, 21), Some(25));
+    }
+
+    #[test]
+    fn a_pushed_device_is_served_after_the_others() {
+        let m = Mcu::new(&STM32F412RE);
+        let log = Log::default();
+        let mut devices = two(&log, &[10]);
+        devices.push(Rc::new(RefCell::new(Timer(vec![5], log.clone()))));
+        assert_eq!(devices.act(&m.sys, 10), None);
+        assert_eq!(*log.borrow(), ["timer: 10 at 10", "timer: 5 at 10"]);
+    }
+
+    #[test]
+    fn a_waveform_comes_after_the_pin_events_even_if_it_happened_first() {
+        let m = Mcu::new(&STM32F412RE);
+        let log = Log::default();
+        let devices = two(&log, &[]);
+        let wave = cortexsim_core::f4::Wave::Level(true);
+        m.sys.p.f4.wave_events.borrow_mut().push(WaveEvent { cycle: 1, port: 0, pin: 8, wave });
+        m.sys.p.f4.pin_events.borrow_mut().push(PinEvent { cycle: 2, port: 1, pin: 4, level: true });
+        assert_eq!(deliver(&devices, &m, &log), ["device: pin 4 true", "device: wave 8"]);
+    }
+
+    #[test]
+    fn a_pin_raised_while_a_byte_is_taken_is_delivered_in_the_same_call() {
+        let m = Mcu::new(&STM32F412RE);
+        let log = Log::default();
+        let devices = after(Raiser { on_uart: true, on_pin: false }, &log);
+        m.sys.p.f4.uart_tx.borrow_mut()[1].push(UartByte { cycle: 9, byte: 7 });
+        assert_eq!(deliver(&devices, &m, &log), ["device: uart 1 7 9", "device: pin 7 true"]);
+    }
+
+    #[test]
+    fn a_pin_raised_while_a_pin_event_is_taken_waits_for_the_next_call() {
+        let m = Mcu::new(&STM32F412RE);
+        let log = Log::default();
+        let devices = after(Raiser { on_uart: false, on_pin: true }, &log);
+        m.sys.p.f4.pin_events.borrow_mut().push(PinEvent { cycle: 3, port: 1, pin: 4, level: true });
+        assert_eq!(deliver(&devices, &m, &log), ["device: pin 4 true"]);
+        assert_eq!(deliver(&devices, &m, &log), ["device: pin 7 true"]);
+    }
+
+    #[test]
+    fn a_pin_driven_from_outside_makes_no_event() {
+        let m = Mcu::new(&STM32F412RE);
+        let log = Log::default();
+        let devices = after(Driver, &log);
+        m.sys.p.f4.uart_tx.borrow_mut()[1].push(UartByte { cycle: 9, byte: 7 });
+        assert_eq!(deliver(&devices, &m, &log), ["device: uart 1 7 9"]);
+        assert!(m.sys.p.f4.level(1, 4));
+        assert!(deliver(&devices, &m, &log).is_empty());
     }
 }
