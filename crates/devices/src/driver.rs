@@ -4,7 +4,8 @@
 //! latter names, in the hook it gives `Mcu::run_until`.
 
 use crate::{Device, Io};
-use cortexsim_core::f4::{PinEvent, UartByte, WaveEvent};
+use cortexsim_core::soc::{PinEvent, UartByte, WaveEvent};
+use cortexsim_core::board::Board;
 use cortexsim_core::system::System;
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -45,10 +46,9 @@ impl Devices {
     /// or waveform event waits for the next. Driving a pin from outside
     /// ([`Io::drive`]) makes no event of its own.
     pub fn deliver(&self, sys: &System, mut seen: impl FnMut(Output)) {
-        let hub = &sys.p.f4;
         let io = Io::new(sys);
-        let sent: Vec<(usize, UartByte)> =
-            hub.uart_tx.borrow_mut().iter_mut().enumerate().flat_map(|(p, v)| v.drain(..).map(move |b| (p, b))).collect();
+        // A chip without ST-lineage USARTs has no bytes to give.
+        let sent: Vec<(usize, UartByte)> = sys.uart_take_sent().unwrap_or_default();
         for (port, byte) in sent {
             seen(Output::Uart { port, byte });
             for d in &self.0 {
@@ -56,8 +56,8 @@ impl Devices {
             }
         }
         // Taken after the bytes, so what appeared meanwhile is in this call.
-        let pins: Vec<_> = hub.pin_events.borrow_mut().drain(..).collect();
-        let waves: Vec<_> = hub.wave_events.borrow_mut().drain(..).collect();
+        let pins = sys.take_pin_events();
+        let waves = sys.take_wave_events();
         for e in &pins {
             seen(Output::Pin(e));
             for d in &self.0 {
@@ -93,6 +93,7 @@ impl Devices {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use cortexsim_core::soc::Context;
     use cortexsim_core::chip::STM32F412RE;
     use cortexsim_core::mcu::Mcu;
 
@@ -118,7 +119,7 @@ mod tests {
         on_pin: bool,
     }
     fn raise(io: &Io, cycle: u64) {
-        io.sys.p.f4.pin_events.borrow_mut().push(PinEvent { cycle, port: 2, pin: 7, level: true });
+        io.sys.p.soc.pin_events.borrow_mut().push(PinEvent { cycle, port: 2, pin: 7, level: true });
     }
     impl Device for Raiser {
         fn uart(&mut self, io: &Io, _index: usize, _byte: u8, cycle: u64) {
@@ -177,8 +178,8 @@ mod tests {
         let m = Mcu::new(&STM32F412RE);
         let log = Log::default();
         let devices = two(&log, &[]);
-        m.sys.p.f4.pin_events.borrow_mut().push(PinEvent { cycle: 3, port: 1, pin: 4, level: true });
-        m.sys.p.f4.uart_tx.borrow_mut()[2].push(UartByte { cycle: 9, byte: 7 });
+        m.sys.p.soc.pin_events.borrow_mut().push(PinEvent { cycle: 3, port: 1, pin: 4, level: true });
+        m.sys.p.st.uart_tx.borrow_mut()[2].push(UartByte { cycle: 9, byte: 7 });
         for _ in 0..2 {
             devices.deliver(&m.sys, |o| {
                 log.borrow_mut().push(match o {
@@ -221,9 +222,9 @@ mod tests {
         let m = Mcu::new(&STM32F412RE);
         let log = Log::default();
         let devices = two(&log, &[]);
-        let wave = cortexsim_core::f4::Wave::Level(true);
-        m.sys.p.f4.wave_events.borrow_mut().push(WaveEvent { cycle: 1, port: 0, pin: 8, wave });
-        m.sys.p.f4.pin_events.borrow_mut().push(PinEvent { cycle: 2, port: 1, pin: 4, level: true });
+        let wave = cortexsim_core::soc::Wave::Level(true);
+        m.sys.p.soc.wave_events.borrow_mut().push(WaveEvent { cycle: 1, port: 0, pin: 8, wave });
+        m.sys.p.soc.pin_events.borrow_mut().push(PinEvent { cycle: 2, port: 1, pin: 4, level: true });
         assert_eq!(deliver(&devices, &m, &log), ["device: pin 4 true", "device: wave 8"]);
     }
 
@@ -232,7 +233,7 @@ mod tests {
         let m = Mcu::new(&STM32F412RE);
         let log = Log::default();
         let devices = after(Raiser { on_uart: true, on_pin: false }, &log);
-        m.sys.p.f4.uart_tx.borrow_mut()[1].push(UartByte { cycle: 9, byte: 7 });
+        m.sys.p.st.uart_tx.borrow_mut()[1].push(UartByte { cycle: 9, byte: 7 });
         assert_eq!(deliver(&devices, &m, &log), ["device: uart 1 7 9", "device: pin 7 true"]);
     }
 
@@ -241,7 +242,7 @@ mod tests {
         let m = Mcu::new(&STM32F412RE);
         let log = Log::default();
         let devices = after(Raiser { on_uart: false, on_pin: true }, &log);
-        m.sys.p.f4.pin_events.borrow_mut().push(PinEvent { cycle: 3, port: 1, pin: 4, level: true });
+        m.sys.p.soc.pin_events.borrow_mut().push(PinEvent { cycle: 3, port: 1, pin: 4, level: true });
         assert_eq!(deliver(&devices, &m, &log), ["device: pin 4 true"]);
         assert_eq!(deliver(&devices, &m, &log), ["device: pin 7 true"]);
     }
@@ -251,9 +252,9 @@ mod tests {
         let m = Mcu::new(&STM32F412RE);
         let log = Log::default();
         let devices = after(Driver, &log);
-        m.sys.p.f4.uart_tx.borrow_mut()[1].push(UartByte { cycle: 9, byte: 7 });
+        m.sys.p.st.uart_tx.borrow_mut()[1].push(UartByte { cycle: 9, byte: 7 });
         assert_eq!(deliver(&devices, &m, &log), ["device: uart 1 7 9"]);
-        assert!(m.sys.p.f4.level(1, 4));
+        assert!(m.sys.pin_level(1, 4));
         assert!(deliver(&devices, &m, &log).is_empty());
     }
 }
