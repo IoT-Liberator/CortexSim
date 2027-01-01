@@ -14,6 +14,7 @@ use std::rc::Rc;
 
 /// Why `run_until` returned.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Stop {
     /// Reached the requested cycle.
     Reached,

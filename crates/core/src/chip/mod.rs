@@ -44,6 +44,7 @@ pub enum CoreKind {
 
 /// Register-layout family of the peripherals (which model variants apply).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Family {
     /// STM32F4 (RM0090/RM0402): GPIO v2, RCC/FLASH of the F4, USART/I2C v1.
     #[cfg(feature = "stm32f4")]
@@ -62,6 +63,7 @@ pub enum Family {
 /// Which model serves a peripheral window: a block of the list it is from.
 /// [`crate::family`] builds it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Model {
     /// A register model the ST-lineage families share.
     #[cfg(feature = "st")]
