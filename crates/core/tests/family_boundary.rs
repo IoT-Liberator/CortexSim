@@ -16,15 +16,9 @@ const EXCEPTIONS: &[(&str, &[&str])] = &[
     // The instance's state: every bus has the four, and builds them.
     ("peripherals/mod.rs", &[
         "pub f4: crate::f4::F4Hub", "pub f0: crate::f0::F0Hub", "pub gd: crate::gd32f30x::Shared",
-        "pub rtl: crate::rtl8762c::Shared", "f0: crate::f0::F0Hub::new(None)",
+        "pub rtl: crate::rtl8762c::Shared",
     ]),
-    ("peripherals/chip_bus.rs", &["f0: crate::f0::F0Hub::new(Some(chip))", "rtl: crate::rtl8762c::Shared::new(Some(chip))"]),
-    // The ARMv6-M interpreter reads the F0's bus state, until the board and
-    // host interface gives it a neutral one.
-    ("cpu/v6m.rs", &[
-        "p.f0.mem_mode", "p.f0.flash_busy_until", "p.f0.bus_error", "p.f0.option_read", "p.f0.event",
-        "crate::f0::flash::SYSMEM_BASE", "crate::f0::exti::asserts",
-    ]),
+    ("peripherals/chip_bus.rs", &["rtl: crate::rtl8762c::Shared::new(Some(chip))"]),
     // The runner's public surface carries the RTL8762C's ROM calls.
     ("mcu.rs", &["crate::rtl8762c::rom::RomStop", "crate::rtl8762c::rom::RomHooks"]),
 ];

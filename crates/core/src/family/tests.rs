@@ -63,3 +63,13 @@ fn a_bus_without_a_chip_has_the_plain_policies() {
     assert_eq!(values(crate::system::System::new().p.policies), values(Policies::PLAIN));
     assert!(crate::system::System::new().p.chip.is_none());
 }
+
+#[test]
+fn the_f030_tells_its_core_where_system_memory_and_option_bytes_are() {
+    let f030 = crate::system::System::new_chip(&STM32F030C8);
+    let core = &f030.p.soc.core;
+    assert_eq!(core.system_memory.get(), crate::f0::flash::SYSMEM_BASE);
+    assert!(core.option_read(crate::f0::flash::OPTIONS_BASE, 2).is_some());
+    let f412 = crate::system::System::new_chip(&STM32F412RE);
+    assert_eq!(f412.p.soc.core.option_read(crate::f0::flash::OPTIONS_BASE, 2), None);
+}

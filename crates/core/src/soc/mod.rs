@@ -6,6 +6,7 @@
 //! New code of this repository.
 
 mod context;
+mod core_bus;
 pub mod device;
 pub mod dma;
 pub mod irq;
@@ -15,6 +16,7 @@ mod state;
 pub mod time;
 
 pub use context::Context;
+pub use core_bus::CoreBus;
 pub use device::{I2cDevice, I2cError, I2cFault, I2cRef, SpiDevice, SpiRef, UartByte};
 pub use dma::{Beat, FifoOp, Step};
 pub use pin::{PinEvent, Wave, WaveEvent};

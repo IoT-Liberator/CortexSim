@@ -36,7 +36,7 @@ impl Peripherals {
             f4: Default::default(),
             st: crate::st::StHub::new(Some(chip), family.st_hooks()),
             soc: crate::soc::Soc::new(chip.reset_clocks),
-            f0: crate::f0::F0Hub::new(Some(chip)),
+            f0: Default::default(),
             gd: Default::default(),
             rtl: crate::rtl8762c::Shared::new(Some(chip)),
             policies,

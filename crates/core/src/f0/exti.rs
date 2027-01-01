@@ -32,13 +32,6 @@ impl Exti {
     }
 }
 
-/// Whether an EXTI line still asserts interrupt `irq` (level output).
-pub fn asserts(sys: &System, irq: i32) -> bool {
-    let hub = &sys.p.st;
-    let e = hub.exti.borrow();
-    (0..20).any(|l| e.pr & e.imr & 1 << l != 0 && i32::from(hub.exti_irq[l]) == irq)
-}
-
 impl Peripheral for Exti {
     fn read(&mut self, sys: &System, offset: u32) -> u32 {
         let e = *sys.p.st.exti.borrow();
@@ -75,7 +68,7 @@ impl Peripheral for Exti {
                     self.swier = v;
                     e.pr |= new & e.imr;
                     if new & e.emr != 0 {
-                        sys.p.f0.event.set(true);
+                        sys.p.soc.core.event.set(true);
                     }
                 }
                 0x14 => {
@@ -130,7 +123,7 @@ impl Peripheral for Syscfg {
                     bad();
                 }
                 sys.p.f0.cfgr1.set(v & 0x000F_1F03);
-                sys.p.f0.mem_mode.set(v as u8 & 3);
+                sys.p.soc.core.mem_mode.set(v as u8 & 3);
                 sys.request_resched();
             }
             0x08..=0x14 => {
@@ -154,7 +147,7 @@ impl Peripheral for Syscfg {
     fn reset_model(&mut self, sys: &System) {
         self.cfgr2 = 0;
         sys.p.f0.cfgr1.set(0);
-        sys.p.f0.mem_mode.set(0);
+        sys.p.soc.core.mem_mode.set(0);
         *sys.p.st.exticr.borrow_mut() = [0; 4];
     }
 }

@@ -281,6 +281,12 @@ impl StHub {
         self.pin_changed(sys, port, pin, old, new);
     }
 
+    /// An EXTI line still pending and unmasked holds `irq` up.
+    pub fn exti_asserts(&self, irq: i32) -> bool {
+        let e = self.exti.borrow();
+        (0..20).any(|l| e.pr & e.imr & 1 << l != 0 && i32::from(self.exti_irq[l]) == irq)
+    }
+
     pub fn level(&self, port: u8, pin: u8) -> bool {
         self.ports.borrow()[port as usize].level(pin)
     }

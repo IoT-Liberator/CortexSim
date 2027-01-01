@@ -154,25 +154,15 @@ pub const BKIN: u8 = 7;
 /// The shared pins and EXTI lines as the F0 hears them.
 pub(crate) const HOOKS: Hooks = Hooks {
     pin_edge: |sys, port, pin, level| sys.p.f0.pin_edge(sys, port, pin, level),
-    event: |sys| sys.p.f0.event.set(true),
+    event: |sys| sys.p.soc.core.event.set(true),
 };
 
 /// F0 state outside the bus borrow.
 pub struct F0Hub {
     /// Per-machine assumptions about reserved timer word probes.
     pub timer_bus: tim::TimerBus,
-    /// SYSCFG_CFGR1.MEM_MODE: what address 0 shows.
-    pub mem_mode: Cell<u8>,
-    /// Cycle until which the flash stalls accesses.
-    pub flash_busy_until: Cell<u64>,
     /// FLASH_ACR.LATENCY.
     pub latency: Cell<u32>,
-    /// The access in progress ends in a bus error (HardFault).
-    pub bus_error: Cell<bool>,
-    /// An EXTI event line pulsed (wakes WFE).
-    pub event: Cell<bool>,
-    /// Option bytes at 0x1FFF_F800 (value, complement pairs).
-    pub options: Cell<Option<[u8; 12]>>,
     /// RCC enable registers: AHB, APB2, APB1.
     pub enr: Cell<[u32; 3]>,
     /// SYSCFG_CFGR1 (DMA remap bits), shared with the DMA model.
@@ -205,17 +195,17 @@ pub struct F0Hub {
     pub hsi14_auto: Cell<bool>,
 }
 
+impl Default for F0Hub {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl F0Hub {
-    pub fn new(chip: Option<&ChipDesc>) -> Self {
-        let on = chip.is_some_and(|c| c.family == crate::chip::Family::Stm32F0);
+    pub fn new() -> Self {
         F0Hub {
             timer_bus: tim::TimerBus::default(),
-            mem_mode: Cell::new(0),
-            flash_busy_until: Cell::new(0),
             latency: Cell::new(0),
-            bus_error: Cell::new(false),
-            event: Cell::new(false),
-            options: Cell::new(on.then_some(flash::OPTIONS_FACTORY)),
             enr: Cell::new(rcc::ENR_RESET),
             cfgr1: Rc::default(),
             req: Rc::default(),
@@ -231,13 +221,6 @@ impl F0Hub {
             hsi14: Cell::new(false),
             hsi14_auto: Cell::new(true),
         }
-    }
-
-    /// Option byte area read (None: `a` is outside it).
-    pub fn option_read(&self, a: u32, size: u8) -> Option<u32> {
-        let o = a.wrapping_sub(flash::OPTIONS_BASE) as usize;
-        let b = self.options.get()?;
-        (o < b.len()).then(|| (0..size as usize).fold(0, |v, i| v | u32::from(b[o + i]) << (8 * i)))
     }
 
     /// Request line `r` goes to `level` (peripherals with level requests).

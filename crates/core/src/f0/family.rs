@@ -29,5 +29,8 @@ impl Descriptor for Stm32F0 {
 
     fn power_on(&self, ps: &Peripherals) {
         ps.st.exti.borrow_mut().imr = super::exti::IMR_RESET;
+        ps.soc.core.system_memory.set(super::flash::SYSMEM_BASE);
+        ps.soc.core.options_base.set(super::flash::OPTIONS_BASE);
+        ps.soc.core.options.set(Some(super::flash::OPTIONS_FACTORY));
     }
 }

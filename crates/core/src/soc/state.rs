@@ -1,6 +1,7 @@
 //! The state every chip has, outside the bus borrow.
 
 use super::context::Context;
+use super::core_bus::CoreBus;
 use super::device::{I2cError, I2cFault, I2cRef, SpiRef};
 use super::pin::{PinEvent, WaveEvent};
 use super::time::{ClockTree, Rates};
@@ -24,6 +25,8 @@ pub struct Soc {
     /// Bus slots the scheduler asks for events: clocked, and able to have
     /// one. Emptied when a clock gate changes.
     pub scheduled: RefCell<Vec<usize>>,
+    /// What an ARMv6-M core asks its bus.
+    pub core: CoreBus,
     /// An event line saw its edge: wakes WFE.
     pub cpu_event: Cell<bool>,
     /// The core went to sleep with WFE (else WFI).
@@ -46,6 +49,7 @@ impl Soc {
             i2c_faults: Cell::default(),
             spi_devs: RefCell::default(),
             scheduled: RefCell::default(),
+            core: CoreBus::default(),
             cpu_event: Cell::new(false),
             wfe: Cell::new(false),
             rom_entry: Cell::new(None),
