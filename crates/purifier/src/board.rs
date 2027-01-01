@@ -88,6 +88,16 @@ impl Trace {
     }
 }
 
+/// The 3H's EEPROM before any image is loaded: erased, with the ASCII model
+/// marker at 0x20 (what the firmware repository's Renode model holds after
+/// reset).
+fn eeprom_at_power_on() -> Ee24 {
+    let mut e = Ee24::new();
+    e.memory[0x20..0x2F].copy_from_slice(b"smartmi_air_ma4");
+    e.memory[0x2F] = 0;
+    e
+}
+
 pub struct Board {
     pub mcu: Mcu,
     pub elf: Elf,
@@ -169,7 +179,7 @@ impl Board {
         }
         hub.hse_hz.set(HSE_HZ);
         let sht = Rc::new(RefCell::new(Sht3x::new()));
-        let ee = Rc::new(RefCell::new(Ee24::renode_default()));
+        let ee = Rc::new(RefCell::new(eeprom_at_power_on()));
         let rfid = Rc::new(RefCell::new(Clrc663::new((1, 8))));
         if opts.filter_tag {
             rfid.borrow_mut().tag = Some(Ntag::new(SYNTHETIC_TAG_UID, Password::Any));

@@ -1,5 +1,5 @@
-//! 24C64-class I2C EEPROM (the board's FT24C64A): 8 KiB, two address
-//! bytes, 32-byte pages, after the datasheet:
+//! 24C64-class I2C EEPROM: 8 KiB, two address bytes, 32-byte pages, after
+//! the 24C64 datasheet (e.g. Fremont FT24C64A):
 //! - a write transfer sets the address counter; data bytes go into the
 //!   page buffer, wrapping inside the page; the internal write cycle starts
 //!   at STOP and lasts `t_wr_us` (5 ms max in the datasheet), during which
@@ -9,13 +9,14 @@
 //!   discarded (no write cycle);
 //! - reads continue from the address counter and roll over at the end of
 //!   the array.
-//! Contents persist across chip resets (the device lives on the board);
-//! [`Ee24::image`]/[`Ee24::load`] carry them across power cycles.
+//! Contents persist across chip resets (the part keeps its own supply
+//! state); [`Ee24::image`]/[`Ee24::load`] carry them across power cycles.
+//! A new part is erased; a consumer that wants other contents at power-on
+//! calls [`Ee24::load`] (from address 0) or [`Ee24::poke`].
 //!
-//! Fault injection as in the firmware repository's Renode model:
-//! `glitch_on_read = n` inverts the first byte of the n-th read transfer
-//! from now, `noisy` changes the first byte of every read transfer.
-//! [`Ee24::renode_default`] holds what that model holds after reset.
+//! Fault injection: `glitch_on_read = n` inverts the first byte of the n-th
+//! read transfer from now, `noisy` changes the first byte of every read
+//! transfer.
 
 use cortexsim_core::f4::{F4Hub, I2cDevice};
 use cortexsim_core::system::System;
@@ -70,14 +71,6 @@ impl Ee24 {
             aborted_writes: 0,
         }
     }
-    /// Erased, with the ASCII marker `smartmi_air_ma4` at 0x20 (the Renode
-    /// model's contents after reset).
-    pub fn renode_default() -> Self {
-        let mut e = Self::new();
-        e.memory[0x20..0x2F].copy_from_slice(b"smartmi_air_ma4");
-        e.memory[0x2F] = 0;
-        e
-    }
     pub fn blank(&mut self) {
         self.memory.fill(0xFF);
     }
@@ -88,7 +81,7 @@ impl Ee24 {
     pub fn peek(&self, addr: usize) -> u8 {
         self.memory[addr % self.memory.len()]
     }
-    /// FNV-1a of the whole array (the Renode model's Digest).
+    /// FNV-1a of the whole array.
     pub fn digest(&self) -> u32 {
         self.memory.iter().fold(0x811C_9DC5u32, |h, &b| (h ^ b as u32).wrapping_mul(0x0100_0193))
     }
