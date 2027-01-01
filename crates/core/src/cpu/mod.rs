@@ -611,7 +611,7 @@ impl Cpu {
                     (op, (w >> 16) as u16, thumb::len(op))
                 }
                 None => {
-                    if sys.p.rtl.enters_rom(pc) {
+                    if sys.p.enters_host_rom(pc) {
                         break; // the runner serves or reports the call
                     }
                     let op = mem.read16_raw(pc);

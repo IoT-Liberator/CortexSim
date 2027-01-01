@@ -14,6 +14,7 @@
 pub mod adc;
 pub mod bkp;
 pub mod dma;
+mod family;
 pub mod fmc;
 pub mod gpio;
 pub mod i2c;
@@ -26,6 +27,8 @@ pub mod wdg;
 
 #[cfg(test)]
 mod tests;
+
+pub(crate) use family::Gd32F30x;
 
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;

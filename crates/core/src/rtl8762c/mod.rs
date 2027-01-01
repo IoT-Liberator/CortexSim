@@ -18,6 +18,7 @@
 //! New code of this repository.
 
 pub mod app;
+mod family;
 pub mod gdma;
 pub mod gpio;
 pub mod i2c;
@@ -33,10 +34,12 @@ pub mod uart;
 #[cfg(test)]
 mod tests;
 
+pub(crate) use family::Rtl8762c;
+
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use crate::chip::{ChipDesc, Family, PeriphDesc, RegionKind};
+use crate::chip::{ChipDesc, Family, PeriphDesc};
 use crate::peripherals::Peripheral;
 use crate::system::System;
 
@@ -112,11 +115,6 @@ impl Req {
 /// State outside the bus borrow.
 #[derive(Default)]
 pub struct Shared {
-    /// The chip is of this family.
-    pub on: bool,
-    rom: Option<(u32, u32)>,
-    /// The core is about to fetch from the missing ROM.
-    pub(crate) rom_entry: Cell<Option<u32>>,
     pub gpio: RefCell<gpio::State>,
     /// FIFO entries of SPI0/1 and I2C0/1. UNKNOWN (F5, F6), so None: then
     /// whatever holds for every depth of two or more works, and what
@@ -143,26 +141,11 @@ const REQ_FLAG: u32 = 1 << 29;
 impl Shared {
     pub fn new(chip: Option<&ChipDesc>) -> Self {
         let Some(c) = chip.filter(|c| c.family == Family::Rtl8762c) else { return Self::default() };
-        let rom = c.regions().iter().find(|r| r.kind == RegionKind::MissingRom).map(|r| (r.base, r.size));
-        Shared { on: true, rom, uart_hz: Cell::new(c.reset_clocks.core_hz), handshakes: Rc::new(RefCell::new(vec![(1, Req::Uart0Rx)])), ..Self::default() }
+        Shared { uart_hz: Cell::new(c.reset_clocks.core_hz), handshakes: Rc::new(RefCell::new(vec![(1, Req::Uart0Rx)])), ..Self::default() }
     }
 
     pub(crate) fn uart0_clocked(&self) -> bool {
         self.uart0_on.get()
-    }
-
-    pub fn in_rom(&self, addr: u32) -> bool {
-        self.rom.is_some_and(|(b, n)| addr.wrapping_sub(b) < n)
-    }
-
-    /// Called where a fetch found no mapped memory.
-    #[cold]
-    pub(crate) fn enters_rom(&self, pc: u32) -> bool {
-        let yes = self.in_rom(pc);
-        if yes {
-            self.rom_entry.set(Some(pc));
-        }
-        yes
     }
 
     pub(crate) fn request(&self, sys: &System, r: Req, burst: bool, single: bool) {

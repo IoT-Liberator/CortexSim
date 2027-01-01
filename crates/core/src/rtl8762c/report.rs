@@ -154,7 +154,7 @@ fn describe(m: &Mcu, stop: &Stop, s: &mut String) {
 
     let errors = m.sys.strict.errors.borrow();
     let mut by: BTreeMap<(u32, bool), (StrictKind, u64, u64)> = BTreeMap::new();
-    for e in errors.iter().filter(|e| !m.sys.p.rtl.in_rom(e.addr)) {
+    for e in errors.iter().filter(|e| !m.sys.p.in_host_rom(e.addr)) {
         by.entry((e.addr, e.write)).or_insert((e.kind, 0, e.at)).1 += 1;
     }
     _ = writeln!(s, "addresses without a model: {}", by.len());

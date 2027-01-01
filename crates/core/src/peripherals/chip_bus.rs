@@ -15,8 +15,9 @@ impl Peripherals {
     /// M4F) plus one model per table entry. Every other address is
     /// unmapped and reported in strict mode.
     pub fn from_chip(chip: &'static ChipDesc, gpio: super::gpio::GpioPorts, ext: &ExtDevices) -> Self {
-        let f0 = crate::f0::F0Hub::new(Some(chip));
-        let hooks = if f0.on { crate::f0::HOOKS } else { Default::default() };
+        let family = crate::family::of(chip.family);
+        debug_assert_eq!(family.identity(), chip.family);
+        let policies = family.policies(chip);
         let mut ps = Peripherals {
             bus: RefCell::new(Bus::new()),
             nvic: RefCell::new({
@@ -33,11 +34,12 @@ impl Peripherals {
             board_hz: core::cell::Cell::new(None),
             actrl: core::cell::Cell::new(0),
             f4: Default::default(),
-            st: crate::st::StHub::new(Some(chip), hooks),
+            st: crate::st::StHub::new(Some(chip), family.st_hooks()),
             soc: crate::soc::Soc::new(chip.reset_clocks),
-            f0,
+            f0: crate::f0::F0Hub::new(Some(chip)),
             gd: Default::default(),
             rtl: crate::rtl8762c::Shared::new(Some(chip)),
+            policies,
             chip: Some(chip),
             fpexc: core::cell::Cell::new(true),
         };
@@ -45,15 +47,10 @@ impl Peripherals {
         {
             let mut ports = ps.st.ports.borrow_mut();
             for (i, port) in ports.iter_mut().enumerate() {
-                *port = if ps.f0.on { crate::f0::gpio::reset_state(i as u8) } else { crate::st::gpio::reset_state(i as u8) };
+                *port = family.port_reset_state(i as u8);
             }
         }
-        if ps.f0.on {
-            ps.st.exti.borrow_mut().imr = crate::f0::exti::IMR_RESET;
-        }
-        if chip.family == crate::chip::Family::Gd32F30x {
-            crate::gd32f30x::gpio::init(&ps.st, &ps.gd);
-        }
+        family.power_on(&ps);
         ps.nvic.get_mut().set_chip_rules(chip);
         let bus = ps.bus.get_mut();
         let core: [(&str, u32, u32); 4] = [
@@ -98,7 +95,7 @@ impl Peripherals {
                     let mut t = crate::st::tim::Tim::new(index, d.base, bits == 32, channels, advanced, up, cc);
                     // Advanced timers: break, then trigger and commutation.
                     t.set_break_irqs(irq(2), irq(3));
-                    t.run_at_zero(chip.family == crate::chip::Family::Gd32F30x);
+                    t.run_at_zero(policies.timers_run_with_zero_reload);
                     Box::new(t)
                 }
                 Model::Iwdg => Box::new(f4::misc::Iwdg::new(d.base)),
@@ -114,19 +111,11 @@ impl Peripherals {
                 Model::Gd32F30x(b) => crate::gd32f30x::build(b, d, chip),
                 Model::Rtl(k) => crate::rtl8762c::build(k, d, &ps.rtl),
             };
-            let p = match chip.family {
-                crate::chip::Family::Gd32F30x => crate::gd32f30x::adapt(d, chip, p),
-                _ => p,
-            };
+            let p = family.adapt(d, chip, p);
             bus.register(d.base, d.base + d.size, false, p);
         }
         bus.finish_assert_no_overlap();
-        if chip.family == crate::chip::Family::Stm32F4 {
-            let enr = f4::rcc::Rcc::new();
-            for i in 0..5 {
-                ps.chip_gates(0, i, enr.enr(i as usize));
-            }
-        }
+        family.bus_built(&ps);
         ps
     }
 
@@ -350,6 +339,22 @@ impl Peripherals {
         })
     }
 
+    /// `addr` is in a mask ROM without content, which the host stands in for.
+    pub fn in_host_rom(&self, addr: u32) -> bool {
+        self.policies.host_rom.is_some_and(|(base, size)| addr.wrapping_sub(base) < size)
+    }
+
+    /// Called where a fetch found no mapped memory: a fetch from the host's
+    /// ROM enters the host.
+    #[cold]
+    pub(crate) fn enters_host_rom(&self, pc: u32) -> bool {
+        let yes = self.in_host_rom(pc);
+        if yes {
+            self.soc.rom_entry.set(Some(pc));
+        }
+        yes
+    }
+
     /// A CPU store into flash on a family with its own programming rules.
     pub fn chip_flash_store(&self, sys: &System, addr: u32, size: u32, v: u32, cells: &[core::cell::Cell<u8>]) {
         if let Some(raw) = self.chip.and_then(|c| self.slot_by_name(c.flash_name())) {
@@ -464,7 +469,7 @@ impl Peripherals {
 impl Peripherals {
     /// The next DMA access any controller can make now: (controller slot
     /// name, access).
-    pub fn f4_dma_next(&self, sys: &System) -> Option<(&'static str, f4::dma::Step)> {
+    pub fn f4_dma_next(&self, sys: &System) -> Option<(&'static str, crate::soc::dma::Step)> {
         let req = sys.p.soc.dma_requests.get();
         for name in self.chip?.dma_names() {
             if let Some(raw) = self.slot_by_name(name) {
@@ -479,7 +484,7 @@ impl Peripherals {
     }
 
     /// A FIFO access of controller `name` finished.
-    pub fn f4_dma_fifo_done(&self, sys: &System, name: &str, op: f4::dma::FifoOp, value: u32) {
+    pub fn f4_dma_fifo_done(&self, sys: &System, name: &str, op: crate::soc::dma::FifoOp, value: u32) {
         if let Some(raw) = self.slot_by_name(name) {
             if let Ok(mut p) = unsafe { &*raw }.try_borrow_mut() {
                 p.dma_fifo_done(sys, op, value);

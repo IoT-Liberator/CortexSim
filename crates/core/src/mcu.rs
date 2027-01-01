@@ -6,7 +6,7 @@
 //!
 //! New code of this repository.
 
-use crate::chip::{ChipDesc, CoreKind, Family, RegionKind};
+use crate::chip::{ChipDesc, CoreKind, RegionKind};
 use crate::cpu::{Cpu, FlatMemory, Memory};
 use crate::soc::dma::Step;
 use crate::system::{StrictError, System};
@@ -222,7 +222,7 @@ impl Mcu {
             let e = self.sys.strict.errors.borrow()[self.strict_seen];
             self.strict_seen = n;
             if self.stop_on_strict {
-                if self.sys.p.rtl.in_rom(e.addr) {
+                if self.sys.p.in_host_rom(e.addr) {
                     return Some(Stop::Rom(self.rom_stop(e.addr, false)));
                 }
                 return Some(Stop::Strict(e));
@@ -346,7 +346,7 @@ impl Mcu {
     /// and the core goes on.
     fn enter_low_power(&mut self, now: u64) -> bool {
         let sys = self.sys.clone();
-        if self.low_power.is_some() || self.halted || self.chip.family != Family::Stm32F4 || !sys.p.in_deep_sleep() {
+        if self.low_power.is_some() || self.halted || !sys.p.policies.deep_sleep_stops_clocks || !sys.p.in_deep_sleep() {
             return true;
         }
         let hub = &sys.p.st;
@@ -496,7 +496,7 @@ impl Mcu {
             sys.batch_progress_store(0);
             sys.advance_instruction_count(n as u64);
             self.stats.executed += n as u64;
-            if let Some(pc) = sys.p.rtl.rom_entry.take() {
+            if let Some(pc) = sys.p.soc.rom_entry.take() {
                 if let Some(s) = self.rom_call(pc) {
                     return s;
                 }

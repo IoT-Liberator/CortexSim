@@ -21,10 +21,13 @@ pub mod spi;
 pub mod misc;
 pub mod signals;
 mod pvd;
+mod family;
 pub mod adc;
 pub mod extra;
 #[cfg(test)]
 mod tests;
+
+pub(crate) use family::Stm32F4;
 
 pub use crate::soc::device::{I2cDevice, I2cError, I2cFault, I2cRef, SpiDevice, SpiRef, UartByte};
 pub use crate::soc::pin::{PinEvent, Wave, WaveEvent};

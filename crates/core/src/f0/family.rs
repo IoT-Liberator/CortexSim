@@ -1,0 +1,33 @@
+//! The STM32F0 as a family.
+//!
+//! New code of this repository.
+
+use crate::chip::{ChipDesc, Family};
+use crate::family::{Descriptor, Policies};
+use crate::peripherals::Peripherals;
+use crate::st::{Hooks, PortState};
+
+pub(crate) struct Stm32F0;
+
+impl Descriptor for Stm32F0 {
+    fn identity(&self) -> Family {
+        Family::Stm32F0
+    }
+
+    fn policies(&self, _chip: &ChipDesc) -> Policies {
+        // The models' bridge knows what a narrow write does.
+        Policies { narrow_stores_reach_model: true, ..Policies::PLAIN }
+    }
+
+    fn st_hooks(&self) -> Hooks {
+        super::HOOKS
+    }
+
+    fn port_reset_state(&self, port: u8) -> PortState {
+        super::gpio::reset_state(port)
+    }
+
+    fn power_on(&self, ps: &Peripherals) {
+        ps.st.exti.borrow_mut().imr = super::exti::IMR_RESET;
+    }
+}

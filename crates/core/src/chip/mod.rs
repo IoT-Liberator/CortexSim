@@ -17,6 +17,7 @@ mod stm32f030;
 pub use stm32f030::STM32F030C8;
 mod rtl8762c;
 pub use rtl8762c::RTL8762CMF;
+pub(crate) use rtl8762c::REGIONS as RTL8762C_REGIONS;
 
 use crate::soc::Rates;
 
@@ -211,7 +212,7 @@ impl ChipDesc {
     /// Memory regions besides the main flash and RAM (by family, so chips
     /// without any need not say so).
     pub fn regions(&self) -> &'static [Region] {
-        if self.family == Family::Rtl8762c { rtl8762c::REGIONS } else { &[] }
+        crate::family::of(self.family).regions()
     }
 
     pub fn gate_of(&self, name: &str) -> Option<&Gate> {
@@ -228,14 +229,10 @@ impl ChipDesc {
 
     /// Names of the DMA controllers and of the flash controller.
     pub fn dma_names(&self) -> [&'static str; 2] {
-        match self.family {
-            Family::Gd32F30x => ["DMA0", "DMA1"],
-            Family::Rtl8762c => ["GDMA", ""],
-            _ => ["DMA1", "DMA2"],
-        }
+        crate::family::of(self.family).dma_names()
     }
     pub fn flash_name(&self) -> &'static str {
-        if self.family == Family::Gd32F30x { "FMC" } else { "FLASH" }
+        crate::family::of(self.family).flash_name()
     }
 
     pub fn find(&self, name: &str) -> Option<&PeriphDesc> {

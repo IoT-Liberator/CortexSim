@@ -15,6 +15,7 @@ pub mod adc;
 pub mod dma;
 pub mod exti;
 pub mod flash;
+mod family;
 pub mod gpio;
 pub mod i2c;
 pub mod misc;
@@ -25,6 +26,8 @@ pub mod usart;
 
 #[cfg(test)]
 pub(crate) mod testkit;
+
+pub(crate) use family::Stm32F0;
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -156,8 +159,6 @@ pub(crate) const HOOKS: Hooks = Hooks {
 
 /// F0 state outside the bus borrow.
 pub struct F0Hub {
-    /// The chip is of this family.
-    pub on: bool,
     /// Per-machine assumptions about reserved timer word probes.
     pub timer_bus: tim::TimerBus,
     /// SYSCFG_CFGR1.MEM_MODE: what address 0 shows.
@@ -208,7 +209,6 @@ impl F0Hub {
     pub fn new(chip: Option<&ChipDesc>) -> Self {
         let on = chip.is_some_and(|c| c.family == crate::chip::Family::Stm32F0);
         F0Hub {
-            on,
             timer_bus: tim::TimerBus::default(),
             mem_mode: Cell::new(0),
             flash_busy_until: Cell::new(0),

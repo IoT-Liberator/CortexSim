@@ -28,6 +28,8 @@ pub struct Soc {
     pub cpu_event: Cell<bool>,
     /// The core went to sleep with WFE (else WFI).
     pub wfe: Cell<bool>,
+    /// The core is about to fetch from a ROM the host stands in for.
+    pub(crate) rom_entry: Cell<Option<u32>>,
 }
 
 impl Soc {
@@ -46,6 +48,7 @@ impl Soc {
             scheduled: RefCell::default(),
             cpu_event: Cell::new(false),
             wfe: Cell::new(false),
+            rom_entry: Cell::new(None),
         }
     }
 

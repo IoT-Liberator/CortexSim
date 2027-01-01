@@ -333,8 +333,8 @@ impl Memory for FlatMemory {
     #[inline(always)]
     fn read32(&self, addr: u32) -> u32 {
         if (0x2200_0000..0x2400_0000).contains(&addr) {
-            if self.sys.p.rtl.on {
-                self.mark_bad(addr, 4, false); // bit-banding unknown
+            if !self.sys.p.policies.has_sram_bitband {
+                self.mark_bad(addr, 4, false);
                 return 0;
             }
             let (byte, bit) = sram_bit(addr);
@@ -469,7 +469,7 @@ impl Memory for FlatMemory {
     fn write32(&mut self, addr: u32, v: u32) {
         self.touch();
         if (0x2200_0000..0x2400_0000).contains(&addr) {
-            if self.sys.p.rtl.on {
+            if !self.sys.p.policies.has_sram_bitband {
                 return self.mark_bad(addr, 4, true);
             }
             let (byte, bit) = sram_bit(addr);
@@ -670,14 +670,14 @@ impl FlatMemory {
     }
 
     /// Record an access of `len` bytes outside every region (strict mode
-    /// reports it): by its last byte, on the RTL8762C by its address.
+    /// reports it): by its last byte, or by its first where the policy says so.
     #[cold]
     #[inline(never)]
     fn mark_bad(&self, addr: u32, len: u32, write: bool) {
         self.touch();
         let last = addr.wrapping_add(len - 1);
         self.bad.set(Some(last));
-        let addr = if self.sys.p.rtl.on { addr } else { last };
+        let addr = if self.sys.p.policies.unmapped_reported_by_first_byte { addr } else { last };
         self.sys.strict_record(addr, write, crate::system::StrictKind::Unmapped);
     }
 
@@ -690,14 +690,14 @@ impl FlatMemory {
         self.sys.p.chip_flash_store(&self.sys, addr, size, v, &self.flash[o..]);
     }
 
-    /// A CPU store into the identification and option bytes of a GD32F30x:
-    /// they belong to the flash controller, which decides what changes.
+    /// A CPU store into identification and option bytes that belong to the
+    /// flash controller, which decides what changes.
     /// False: not such a store.
     #[cold]
     #[inline(never)]
     fn sysmem_store(&mut self, idx: usize, addr: u32, size: u32, v: u32) -> bool {
         let Some(c) = self.sys.p.chip else { return false };
-        if c.family != crate::chip::Family::Gd32F30x || addr.wrapping_sub(c.sysmem_base) >= c.sysmem_size {
+        if !self.sys.p.policies.sysmem_stores_go_to_flash_controller || addr.wrapping_sub(c.sysmem_base) >= c.sysmem_size {
             return false;
         }
         let r = &mut self.extra[idx];

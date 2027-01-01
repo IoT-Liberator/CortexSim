@@ -24,7 +24,7 @@ use crate::rtl8762c::{Kind, NO_IRQ};
 /// with is UNKNOWN; see `rtl8762c::image::StartState`.
 pub const MAX_HZ: u32 = 40_000_000;
 
-pub(super) static REGIONS: &[Region] = &[
+pub(crate) static REGIONS: &[Region] = &[
     // VENDOR-PUBLIC: UG 6.1, 6.2.
     Region { name: "ROM", base: 0x0000_0000, size: 0x6_0000, kind: RegionKind::MissingRom },
     // VENDOR-PUBLIC: UG 6.3, 6.4 (cache memory usable as data RAM).

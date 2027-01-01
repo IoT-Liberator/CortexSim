@@ -294,6 +294,8 @@ pub struct Peripherals {
     pub gd: crate::gd32f30x::Shared,
     /// State only the RTL8762C models use.
     pub rtl: crate::rtl8762c::Shared,
+    /// Where the chip's family differs from others.
+    pub policies: crate::family::Policies,
     /// The chip this bus was built from (None: the legacy F1 maps).
     pub chip: Option<&'static crate::chip::ChipDesc>,
     /// FPEXC.EN as the ported FP decoder sees it (always set on ARMv7-M).
@@ -414,6 +416,7 @@ impl Peripherals {
             f0: crate::f0::F0Hub::new(None),
             gd: Default::default(),
             rtl: Default::default(),
+            policies: crate::family::Policies::PLAIN,
             chip: None,
             fpexc: core::cell::Cell::new(true),
         };
@@ -538,6 +541,7 @@ impl Peripherals {
             f0: crate::f0::F0Hub::new(None),
             gd: Default::default(),
             rtl: Default::default(),
+            policies: crate::family::Policies::PLAIN,
             chip: None,
             fpexc: core::cell::Cell::new(true),
         };
@@ -887,7 +891,7 @@ impl Peripherals {
         if self.is_v6m() {
             return self.v6m_slot(sys, addr, size, None);
         }
-        if self.rtl.on && crate::rtl8762c::core_refuses(sys, addr, None) {
+        if self.policies.core_refusal.is_some_and(|refuses| refuses(sys, addr, None)) {
             return 0;
         }
         if let Some((addr, bit_number)) = Self::bitbanding(addr) {
@@ -978,9 +982,7 @@ impl Peripherals {
                     }
                 }
             }
-            if self.f0.on || self.rtl.on {
-                // STM32F0: the model's bridge knows what a narrow write does;
-                // RTL8762C: the models refuse narrow writes, without a read first.
+            if self.policies.narrow_stores_reach_model {
                 self.v6m_slot(sys, addr, size, Some(value));
                 return;
             }
@@ -1005,10 +1007,10 @@ impl Peripherals {
                     return;
                 }
                 // A store to another lane than the first was merged into a
-                // whole word above; the F4 models get it as one (with the
-                // narrow size they would drop the upper lanes). The other
-                // families check the access width themselves.
-                let size = if byte_offset != 0 && self.chip.is_some_and(|c| c.family == crate::chip::Family::Stm32F4) { 4 } else { size };
+                // whole word above. Where the models expect that word, they
+                // get it as one (with the narrow size they would drop the
+                // upper lanes); elsewhere they check the width themselves.
+                let size = if byte_offset != 0 && self.policies.merged_store_is_word { 4 } else { size };
                 p.peripheral.borrow_mut().write_sized(sys, addr - p.start, size, value);
             } else {
                 sys.strict_record(addr, true, crate::system::StrictKind::Unmapped);
@@ -1019,7 +1021,7 @@ impl Peripherals {
             self.v6m_slot(sys, addr, size, Some(value));
             return;
         }
-        if self.rtl.on && crate::rtl8762c::core_refuses(sys, addr, Some(value)) {
+        if self.policies.core_refusal.is_some_and(|refuses| refuses(sys, addr, Some(value))) {
             return;
         }
         if let Some((addr, bit_number)) = Self::bitbanding(addr) {
