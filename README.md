@@ -4,6 +4,10 @@ A deterministic Cortex-M emulator, shared by the open source projects of
 IoT-Liberator: SweeperSim and the purifier firmware. It runs a firmware image
 headless, with the devices of its board, in virtual time.
 
+CortexSim models chips and components; an application describes the board it
+builds from them. The purifier boards in `crates/purifier` are such an
+application. They are still in this repository and will move to their own.
+
 ## Chips
 
 | Chip | Core | Used in | Document |
@@ -18,6 +22,8 @@ headless, with the devices of its board, in virtual time.
 the tests compare them with those documents.
 
 ## Boards
+
+These are the boards of `crates/purifier`.
 
 | Board | Chip | Firmware tests | Document |
 |---|---|---|---|
@@ -36,20 +42,36 @@ The RTL8762CMF has a chip model but no board.
 | Path | What |
 |---|---|
 | `crates/core` (`cortexsim-core`) | Thumb-2 interpreter (M0, M3, M4F), FPv4-SP, DSP, NVIC, SCB, SysTick; chip descriptions (`chip/`) and their peripheral models; the `Mcu` API (`mcu.rs`) with an event scheduler and idle fast-forward |
-| `crates/devices` (`cortexsim-devices`) | component models and instruments, connected and configured by the board that uses them |
-| `crates/host` (`cortexsim-host`) | what a program needs to host a board: ELF loader, defmt decoder, PNG helpers, reset semantics and the co-simulation server |
-| `crates/purifier` (`cortexsim-purifier`) | the 3H board (`board.rs`), the others (`product.rs`) and their devices: fan, SHT3x, SHT4x, gas sensor, EEPROM, touch keys, SSD1327, SSD1320, LED digits, laser PM sensor, filter RFID, buzzer and LEDs, and the MIIO host on the other end of the serial line; the programs `cortexsim-run` (a 3H firmware image, or another board with `--board`) and `cortexsim-cosim` (a board driven by another program, [docs/COSIM.md](docs/COSIM.md)) |
-| `crates/runner` | `cortexsim-rtl8762c` (an RTL8762C application, with a report of where it stopped) |
-| `probes/` | small firmware of our own that measures a chip model |
-| `tools/cortexsim_cosim.py` | Python client of `cortexsim-cosim`, standard library only |
+| `crates/devices` (`cortexsim-devices`) | component models and instruments, connected and configured by the board that uses them, and the driver that serves them (`Devices`) |
+| `crates/host` (`cortexsim-host`) | what a program needs to host a board: ELF loader, defmt decoder, PNG helpers, reset semantics and the co-simulation interface and server |
+| `crates/runner` (`cortexsim-run`) | programs: `cortexsim-run` (a chip booted from an ELF), `cortexsim-cosim` (a synthetic test board driven by another program, [docs/COSIM.md](docs/COSIM.md)), `cortexsim-rtl8762c` (an RTL8762C application, with a report of where it stopped) |
+| `crates/purifier` (`cortexsim-purifier`) | leaving: the 3H board (`board.rs`), the others (`product.rs`), their appliance devices and the MIIO host on the other end of the serial line; the programs `purifier-run` (a 3H firmware image, or another board with `--board`) and `purifier-cosim` |
+| `probes/` | small firmware of our own that measures a chip model or answers a test |
+| `tools/cortexsim_cosim.py` | Python client of the co-simulation protocol, standard library only |
 | `tools/diffuzz` | differential fuzzing against Unicorn |
+
+`cortexsim-devices` and `cortexsim-host` depend on `cortexsim-core` only, not
+on each other: a board joins them.
 
 ## Use
 
+A chip with nothing on its pins:
+
+```
+cargo build --release -p cortexsim-run
+./target/release/cortexsim-run --chip STM32F412RE path/to/firmware.elf --ms 1000
+```
+
+It prints why it stopped, the instruction count, the simulated and the wall
+time, and the decoded defmt log if the ELF has a defmt table (`--log-uart`
+names its USART).
+
+The purifier boards:
+
 ```
 cargo build --release -p cortexsim-purifier
-./target/release/cortexsim-run path/to/app-3h --ms 60000
-./target/release/cortexsim-run --board vb4 path/to/app-purifier --ms 60000
+./target/release/purifier-run path/to/app-3h --ms 60000
+./target/release/purifier-run --board vb4 path/to/app-purifier --ms 60000
 ```
 
 Acceptance test (firmware from your own build; nothing is vendored):
@@ -72,7 +94,8 @@ tools/build-firmware.sh PATH/TO/Xiaomi-STM32-Embassy "$PWD/target/firmware.env"
 set -a; . target/firmware.env; set +a
 ```
 
-CI (`.github/workflows/ci.yml`) runs the core tests with the probe firmware
+CI (`.github/workflows/ci.yml`) runs the tests of the generic crates with the
+probe firmware
 and the scenarios of all five purifiers on that revision. The MCU update together with the
 ESP32's code, and tests that take private images, are local checks.
 
@@ -98,7 +121,7 @@ behaviour.
 ## Simplifications
 
 - Timing: one instruction per cycle, without flash wait states or pipeline.
-- The fan model has parameters for speed, delay, coasting and braking. The
+- The purifier fan model has parameters for speed, delay, coasting and braking. The
   defaults are placeholders, not measured on a fan (`crates/purifier/src/devices/fan.rs`).
 - The PM sensor sends whole frames byte by byte at 9600 baud, by default the
   same values every second. Tests can change values, timing and faults.
@@ -130,5 +153,5 @@ The shared history lets git follow the move, so upstream changes to `src/`
 land in `crates/core/src/` (checked with a test merge). Files upstream adds
 outside `src/` (site, pkg, tests, docs) come in as additions; delete those
 again in the merge commit. Review the core changes like any other PR: run the whole test suite
-and compare the trace hash `cortexsim-run` prints for the same image before
+and compare the trace hash `purifier-run` prints for the same image before
 and after the merge.

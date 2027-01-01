@@ -7,6 +7,10 @@ SwiftUI, WinUI and GTK4 interfaces may follow.
 
 ## Done
 
+- Components and assemblies apart: `cortexsim-devices` (component models and
+  their driver), `cortexsim-host` (hosting and co-simulation) and
+  `crates/runner` (programs) know no product. `crates/purifier` uses them as
+  any outside program would.
 - One interpreter; the variant M0, M3 or M4F is chosen by the chip without
   slowing the hot loop. Memory map and interrupt table per chip (`ChipDesc`).
 - SweeperSim's S50 behaviour in the core: request-driven
@@ -24,9 +28,11 @@ SwiftUI, WinUI and GTK4 interfaces may follow.
 
 ## Open
 
+- Moving `crates/purifier`, its tests, tools and documents to the repository
+  of the purifier firmware.
 - The exact chip of the Smartmi, and what BOARDS.md marks as inferred.
 - Moving SweeperSim's Bosch IMU and bq24773 out of `cortexsim-core`, behind the
-  device interface the purifier board uses.
+  device interface of `cortexsim-devices`.
 - RTL8762CMF: running a real application to its main loop. What the ROM does is
   replaced by stand-ins; see chips/RTL8762C_INTEGRATION.md.
 - Checking any of the chip models on silicon.

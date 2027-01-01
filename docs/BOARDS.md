@@ -68,7 +68,7 @@ b.set_guard(true);
 checksums, and places the program where the boot loader would.
 `ProductOptions` chooses the EEPROM contents, the reader (absent, empty, with
 a tag), the particle sensor's period and what follows a reset. From the
-command line: `cortexsim-run --board vb4 <elf or transfer file>`.
+command line: `purifier-run --board vb4 <elf or transfer file>`.
 
 For a co-simulation the boards have the same names
 ([COSIM.md](COSIM.md)).

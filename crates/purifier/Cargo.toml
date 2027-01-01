@@ -4,7 +4,7 @@ version = "0.2.0"
 edition = "2021"
 license = "MIT"
 publish = false
-description = "Purifier boards for cortexsim-core: device models, board wiring, MIIO host"
+description = "Purifier boards built on the CortexSim crates: wiring, appliance devices, MIIO host; to move to its own repository"
 
 [dependencies]
 cortexsim-core = { path = "../core" }

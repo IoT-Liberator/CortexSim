@@ -1,12 +1,17 @@
 # Co-simulation
 
-`cortexsim-cosim` puts a purifier board in the hands of another program: a
-test harness that also runs the Wi-Fi module (esp-emu, or a host process
-built from the module's sources) and moves the bytes and the time between the
-two. `tools/cortexsim_cosim.py` is its client for Python.
+A co-simulation server puts an emulated board in the hands of another
+program: a test harness that also runs the other end of a serial line, such as
+a radio module, and moves the bytes and the time between the two.
+`tools/cortexsim_cosim.py` is the client for Python.
+
+The protocol and the server are in `cortexsim-host`; the boards are the
+program's that serves them. `cortexsim-cosim` (`crates/runner`) serves one
+synthetic board, `synthetic`: an STM32F412RE with a contact on PB4 and an
+SHT3x and a 24C64 on I2C1.
 
 ```
-cargo build --release -p cortexsim-purifier --bin cortexsim-cosim
+cargo build --release -p cortexsim-run --bin cortexsim-cosim
 target/release/cortexsim-cosim              # requests on stdin, replies on stdout
 target/release/cortexsim-cosim --tcp 0      # one connection on 127.0.0.1; prints "listening on 127.0.0.1:PORT"
 ```
@@ -73,7 +78,8 @@ board's `app_vectors`, where its own loader would hand over. `after_reset`
 says what runs after a reset: `boot` (the same vector table; the default when
 starting from the beginning of the flash) or `halt` (nothing: the loader that
 would run is not in the image; the default otherwise). `eeprom` is the whole
-contents; without it the EEPROM is erased but for the board's marker.
+contents; without it the EEPROM holds what the board puts there at power-on
+(the synthetic board: erased).
 `stop_on_strict:false` lists accesses no model covers in the replies
 (`strict`) instead of stopping. `rx_fifo` lists USARTs whose receiver queues
 bytes, for firmware that counts on that; the part has one
@@ -89,8 +95,8 @@ receive register and overruns.
  "halted":false}
 ```
 
-`ns` has the time each byte ended on the line. The 3H's log (defmt frames on
-USART2) is there too, as bytes. `halted` is true while the core stands after a
+`ns` has the time each byte ended on the line. A log on a USART (defmt frames,
+for instance) is there too, as bytes. `halted` is true while the core stands after a
 reset with `after_reset:halt`, or at a trap.
 
 **send** puts bytes on the MCU's receive line, back to back at the line's
@@ -107,22 +113,14 @@ starts it over. This is how to stop a copy in flash in the middle.
 EEPROM keep what they hold; a sector erase under way is torn (the part it had
 not reached keeps its old bytes). RAM reads 0, bytes already on their way into
 the MCU are lost, every peripheral is at its reset value, and the reset flags
-say power-on. Bytes scheduled with `at_ns` still come. The humidity sensor and
-the EEPROM's transfer start over; the display, the touch key, the filter
-reader, the particle sensor and the fan's speed keep their state. An armed
-trap stays armed.
+say power-on. Bytes scheduled with `at_ns` still come. Which devices start
+over is the board's: on the synthetic board the SHT3x and the EEPROM's
+transfer. An armed trap stays armed.
 
-**set** and **get** are the board's: `open` lists the names `set` takes. On
-the 3H: `door_open`, `button`, `touch`, `fan_stalled` (0 or 1), `pm1`, `pm25`,
-`pm10`, `pm_period_ms` (0: off), `temperature_deci_c`, `humidity_permille`.
-The boards of the other purifiers ([BOARDS.md](BOARDS.md)) have
-`door_open` and the sensor values too (no climate on the 3C), with `pm_index` and `pm_flag` for the
-fourth and the last word of the frame; the 4 and 4 Pro `lid_open`; `key_0` to
-`key_2` (`key_1` on the Smartmi, 3C and 4 Lite), or the bits of `touch_keys` on the Elite.
-Their particle sensor sends a frame every second: set `pm_period_ms` to 0 when
-the harness feeds that USART itself.
-`get` returns the fan's clock, speed and brake, the display's state, the LEDs
-and the buzzer.
+**set** and **get** are the board's: `open` lists the names `set` takes, and
+`get` returns what its devices and outputs do. The synthetic board takes
+`contact_open` (0 or 1) and `temperature_deci_c`, and returns those and
+`contact_changes`.
 
 ## Python
 
@@ -130,11 +128,11 @@ and the buzzer.
 from cortexsim_cosim import Cosim, CosimError, elf, binary, data
 
 with Cosim('target/release/cortexsim-cosim') as mcu:
-    mcu.open('3h', [binary('flash.bin', 0x08000000)], rx_fifo=[1])
+    mcu.open('synthetic', [binary('flash.bin', 0x08000000)], rx_fifo=[1])
     mcu.run_ms(20)
     mcu.take(1)              # bytes USART1 sent since the last call
     mcu.take_stamped(1)      # the same with their times
-    mcu.send(1, b'down none\r')
+    mcu.send(1, b'hello')
     mcu.word(0xE000ED08)     # memory or a register
 ```
 
@@ -146,7 +144,7 @@ what the MCU sent before the stop can still be taken.
 Neither side may run ahead of the other by more than one step. For each step:
 
 1. run the MCU by the step and take what it sent on `link_uart`;
-2. give those bytes to the Wi-Fi module's side;
+2. give those bytes to the other side;
 3. let that side run for the same time;
 4. `send` its answer to the MCU, which gets it at the start of the next step.
 
@@ -160,11 +158,44 @@ clocks then move only when the harness says so, and the host's speed has no
 influence on the MCU's side. Whether esp-emu answers a network request within
 the same step still depends on the host.
 
+## Adding a board
+
+Implement `CosimBoard` (`crates/host/src/cosim/mod.rs`) for it, list it as a
+`BoardEntry` and call `cortexsim_host::cosim::serve_command_line` with the
+list. `crates/runner/src/bin/cortexsim-cosim` is a complete example. The trait
+asks for the run to an absolute time, the serial bytes with their cycles, the
+reset log, the persistent memory if there is one, the names of inputs and
+outputs and the devices that forget something in a power cut; `cut_power` does
+the chip's part, and `cortexsim_devices::Devices` serves the devices. The
+protocol and the client need no change.
+
+## The purifier boards
+
+`purifier-cosim` (`cargo build --release -p cortexsim-purifier --bin
+purifier-cosim`) serves the boards `3h`, `meb1`, `mb4`, `mb4a`, `mb5`, `mb5a`,
+`rmb1`, `vb4` and `za1`. This section leaves with `crates/purifier`.
+
+Without `eeprom` their EEPROM is erased but for the board's marker. The 3H's
+log is on USART2. In a power cut the humidity sensor and the EEPROM's transfer
+start over; the display, the touch key, the filter reader, the particle sensor
+and the fan's speed keep their state.
+
+Inputs on the 3H: `door_open`, `button`, `touch`, `fan_stalled` (0 or 1),
+`pm1`, `pm25`, `pm10`, `pm_period_ms` (0: off), `temperature_deci_c`,
+`humidity_permille`. The other boards ([BOARDS.md](BOARDS.md)) have
+`door_open` and the sensor values too (no climate on the 3C), with `pm_index`
+and `pm_flag` for the fourth and the last word of the frame; the 4 and 4 Pro
+`lid_open`; `key_0` to `key_2` (`key_1` on the Smartmi, 3C and 4 Lite), or the
+bits of `touch_keys` on the Elite. Their particle sensor sends a frame every
+second: set `pm_period_ms` to 0 when the harness feeds that USART itself.
+`get` returns the fan's clock, speed and brake, the display's state, the LEDs
+and the buzzer.
+
 `tools/test_cosim_update.py` is a complete example with a host process instead
 of esp-emu: the 3H's update, both ways, with power cuts in the transfer and in
 the copy.
 
-## How long an update is silent
+### How long an update is silent
 
 After the transfer the stock loader erases three sectors and programs the
 image a byte at a time, with no byte on the serial line. Measured with
@@ -182,7 +213,7 @@ An image that fills the slot (208 KiB) adds about 600 ms of programming. The
 other side must not take this for a dead MCU, and a unit can be slower than
 typical: the emulator has no maximum times.
 
-## Filter and outputs
+### Filter and outputs
 
 `open` lists the inputs of a board, `get` returns its values. On the boards with a
 tag reader:
@@ -197,16 +228,3 @@ filter with the door open, as on a unit. The tag has a made-up UID.
 
 `get` also has the outputs that charge the air, 1 for on: `ionizer` on `mb5` and
 `vb4`, `plasma` and `uv` on `meb1`.
-
-## Adding a board
-
-Implement `CosimBoard` (`crates/host/src/cosim/mod.rs`) for it and add a line
-to `BOARDS` (`crates/purifier/src/cosim.rs`). The trait asks for the run to an absolute time, the serial bytes
-with their cycles, the reset log, the EEPROM, the names of inputs and outputs
-and the devices that forget something in a power cut; `cut_power` does the
-chip's part. The protocol and the client need no change.
-
-A program with boards of its own needs none of this repository's: it lists
-them as `BoardEntry` values and calls
-`cortexsim_host::cosim::serve_command_line` with the list, as
-`crates/purifier/src/bin/cortexsim-cosim.rs` does.
