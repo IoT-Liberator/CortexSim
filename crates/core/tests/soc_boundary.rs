@@ -6,14 +6,25 @@
 use cortexsim_core::{f4, soc};
 use std::path::Path;
 
-/// What the sources of one layer must not say.
+/// What the sources of one layer must not say, comments aside.
 struct Layer {
     /// Whether a `crate::` path may start with this name. A group
     /// (`crate::{..}`) or a glob has no name.
     allows: fn(&str) -> bool,
     /// Text that names something out of reach without `crate::`.
     forbids: &'static [&'static str],
+    /// Names out of reach wherever they appear, as parts of longer words too.
+    forbidden_names: &'static [&'static str],
 }
+
+/// The parts a chip description can name.
+/// The shared models serve several families: none of their blocks, none of
+/// the parts.
+const FAMILY_BLOCKS_AND_PARTS: &[&str] = &[
+    "Model::F4", "Model::F0", "Model::Gd", "Model::Rtl",
+    "STM32F412RE", "STM32F030C8", "GD32F303RC", "GD32F303RE", "RTL8762CMF",
+];
+const FAMILIES: [&str; 4] = ["f4", "f0", "gd32f30x", "rtl8762c"];
 
 /// `system` is the one known exception: the device traits take
 /// `system::System` until the board and host interface replaces it.
@@ -21,51 +32,66 @@ struct Layer {
 /// peripherals.
 const SOC: Layer = Layer {
     allows: |name| matches!(name, "soc" | "system"),
-    forbids: &["super::super", "sys.p"],
+    forbids: &["super::super", "sys.p", ".f4", ".f0", ".gd", ".rtl"],
+    forbidden_names: &[],
 };
 
 /// The shared models are told which family they serve only through what
 /// `st` itself declares.
 const ST: Layer = Layer {
     allows: |name| matches!(name, "soc" | "st" | "system" | "chip" | "peripherals"),
-    forbids: &["super::super", "p.f4", "p.f0", "p.gd", "p.rtl", "Family"],
+    forbids: &["super::super", ".f4", ".f0", ".gd", ".rtl", "Family"],
+    forbidden_names: FAMILY_BLOCKS_AND_PARTS,
 };
 
 const RTL: Layer = Layer {
     allows: |name| !matches!(name, "" | "st" | "f4" | "f0" | "gd32f30x"),
-    forbids: &["super::super", "p.st", "p.f4", "p.f0", "p.gd"],
+    forbids: &["super::super", ".st", ".f4", ".f0", ".gd"],
+    forbidden_names: &[],
 };
 
-fn violations(layer: &Layer, line: &str) -> Vec<String> {
+/// `root`: the line is from the layer's `mod.rs`, where `super::` names the
+/// crate itself.
+fn violations(layer: &Layer, line: &str, root: bool) -> Vec<String> {
     let ident = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    let code = line.split("//").next().unwrap();
     let mut found = Vec::new();
-    for (at, _) in line.match_indices("crate::") {
-        let rest = &line[at + "crate::".len()..];
-        let name: String = rest.chars().take_while(|&c| ident(c)).collect();
-        if !(layer.allows)(&name) {
-            found.push(format!("crate::{name}"));
+    for prefix in ["crate::", "super::"] {
+        for (at, _) in code.match_indices(prefix) {
+            let rest = &code[at + prefix.len()..];
+            let name: String = rest.chars().take_while(|&c| ident(c)).collect();
+            let checked = match prefix {
+                "crate::" => true,
+                // Elsewhere `super::` is a sibling, unless it is a family.
+                _ => root && (!name.is_empty() && name != "super" || rest.starts_with('{')) || FAMILIES.contains(&name.as_str()),
+            };
+            if checked && !(layer.allows)(&name) {
+                found.push(format!("{prefix}{name}"));
+            }
         }
     }
     for &word in layer.forbids {
         // Whole words only: `sys.ps` is not `sys.p`.
-        if line.match_indices(word).any(|(at, m)| !line[at + m.len()..].starts_with(ident)) {
+        if code.match_indices(word).any(|(at, m)| !code[at + m.len()..].starts_with(ident)) {
             found.push(word.into());
         }
     }
+    found.extend(layer.forbidden_names.iter().filter(|name| code.contains(*name)).map(|name| name.to_string()));
     found
 }
 
-fn scan(layer: &Layer, dir: &Path, found: &mut Vec<String>, files: &mut usize) {
+fn scan(layer: &Layer, dir: &Path, root: bool, found: &mut Vec<String>, files: &mut usize) {
     for entry in std::fs::read_dir(dir).expect("layer sources") {
         let path = entry.expect("entry").path();
         if path.is_dir() {
-            scan(layer, &path, found, files);
+            scan(layer, &path, false, found, files);
             continue;
         }
         *files += 1;
         let text = std::fs::read_to_string(&path).expect("source");
+        let root = root && path.file_name().is_some_and(|n| n == "mod.rs");
         for (n, line) in text.lines().enumerate() {
-            found.extend(violations(layer, line).iter().map(|v| format!("{}:{}: {v}", path.display(), n + 1)));
+            found.extend(violations(layer, line, root).iter().map(|v| format!("{}:{}: {v}", path.display(), n + 1)));
         }
     }
 }
@@ -73,7 +99,7 @@ fn scan(layer: &Layer, dir: &Path, found: &mut Vec<String>, files: &mut usize) {
 fn check(layer: &Layer, module: &str) {
     let mut found = Vec::new();
     let mut files = 0;
-    scan(layer, &Path::new(env!("CARGO_MANIFEST_DIR")).join("src").join(module), &mut found, &mut files);
+    scan(layer, &Path::new(env!("CARGO_MANIFEST_DIR")).join("src").join(module), true, &mut found, &mut files);
     assert!(files > 0);
     assert!(found.is_empty(), "{module} names what it must not:\n{}", found.join("\n"));
 }
@@ -95,22 +121,43 @@ fn rtl8762c_names_nothing_of_st() {
 
 #[test]
 fn the_scanner_sees_what_a_layer_must_not_say() {
-    assert_eq!(violations(&SOC, "use crate::chip::ChipDesc;"), ["crate::chip"]);
-    assert_eq!(violations(&SOC, "fn f(m: crate::chip::Model) {}"), ["crate::chip"]);
-    assert_eq!(violations(&SOC, "use crate::{soc, f4};"), ["crate::"]);
-    assert_eq!(violations(&SOC, "use super::super::f4;"), ["super::super"]);
-    assert_eq!(violations(&SOC, "sys.p.nvic.borrow_mut();"), ["sys.p"]);
-    assert!(violations(&SOC, "use crate::soc::pin::Wave; use crate::system::System;").is_empty());
-    assert!(violations(&SOC, "sys.ps(cycle); sys.request_resched();").is_empty());
+    let see = |layer: &Layer, line: &str| violations(layer, line, false);
+    assert_eq!(see(&SOC, "use crate::chip::ChipDesc;"), ["crate::chip"]);
+    assert_eq!(see(&SOC, "fn f(m: crate::chip::Model) {}"), ["crate::chip"]);
+    assert_eq!(see(&SOC, "use crate::{soc, f4};"), ["crate::"]);
+    assert_eq!(see(&SOC, "use super::super::f4;"), ["super::f4", "super::super"]);
+    assert_eq!(see(&SOC, "sys.p.nvic.borrow_mut();"), ["sys.p"]);
+    assert!(see(&SOC, "use crate::soc::pin::Wave; use crate::system::System;").is_empty());
+    assert!(see(&SOC, "sys.ps(cycle); sys.request_resched();").is_empty());
+    assert!(see(&SOC, "/// See `crate::f4` and `sys.p`.").is_empty());
 
-    assert_eq!(violations(&ST, "use crate::f4::Clocks;"), ["crate::f4"]);
-    assert_eq!(violations(&ST, "if sys.p.f0.on {}"), ["p.f0"]);
-    assert_eq!(violations(&ST, "c.family == Family::Stm32F0"), ["Family"]);
-    assert!(violations(&ST, "sys.p.f4_service(sys, name); use crate::chip::TimPin;").is_empty());
+    assert_eq!(see(&ST, "use crate::f4::Clocks;"), ["crate::f4"]);
+    assert_eq!(see(&ST, "if sys.p.f0.on {}"), [".f0"]);
+    assert_eq!(see(&ST, "c.family == Family::Stm32F0"), ["Family"]);
+    assert!(see(&ST, "sys.p.f4_service(sys, name); use crate::chip::TimPin;").is_empty());
+}
 
-    assert_eq!(violations(&RTL, "use crate::st::PortState;"), ["crate::st"]);
-    assert_eq!(violations(&RTL, "sys.p.st.ports.borrow();"), ["p.st"]);
-    assert!(violations(&RTL, "use crate::chip::Family; sys.p.rtl.on;").is_empty());
+#[test]
+fn the_scanner_sees_a_family_named_from_inside_a_layer() {
+    // From `mod.rs`, one `super` already leaves the layer.
+    for layer in [&SOC, &ST, &RTL] {
+        assert_eq!(violations(layer, "use super::f4;", true), ["super::f4"]);
+        assert_eq!(violations(layer, "use super::f4::F4Hub;", false), ["super::f4"]);
+    }
+    assert_eq!(violations(&SOC, "use super::chip::ChipDesc;", true), ["super::chip"]);
+    assert_eq!(violations(&SOC, "use super::{chip, system};", true), ["super::"]);
+    assert!(violations(&ST, "use super::signals::HwEvent;", false).is_empty());
+    // A family's state through any receiver.
+    assert_eq!(violations(&ST, "self.f4.flash_pg.get()", false), [".f4"]);
+    assert_eq!(violations(&RTL, "ps.f4.flash_pg.get()", false), [".f4"]);
+    assert_eq!(violations(&RTL, "sys.p.st.ports.borrow();", false), [".st"]);
+    assert_eq!(violations(&RTL, "use crate::st::PortState;", false), ["crate::st"]);
+    assert!(violations(&RTL, "use crate::chip::Family; st.cpu_hz; self.state", false).is_empty());
+    // The shared models name no family's block and no part.
+    assert_eq!(violations(&ST, "Model::F4Rcc => {}", false), ["Model::F4"]);
+    assert_eq!(violations(&ST, "use crate::chip::Model; Model::F0(k)", false), ["Model::F0"]);
+    assert_eq!(violations(&ST, "let c = &crate::chip::STM32F412RE;", false), ["STM32F412RE"]);
+    assert_eq!(violations(&ST, "use crate::chip::{GD32F303RE};", false), ["GD32F303RE"]);
 }
 
 /// Compiles only while the old path and the `soc` path are the same type.
