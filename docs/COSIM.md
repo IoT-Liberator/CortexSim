@@ -200,8 +200,8 @@ filter with the door open, as on a unit. The tag has a made-up UID.
 
 ## Adding a board
 
-Implement `CosimBoard` (`crates/purifier/src/cosim.rs`) for it and add a line
-to `BOARDS`. The trait asks for the run to an absolute time, the serial bytes
+Implement `CosimBoard` (`crates/host/src/cosim.rs`) for it and add a line
+to `BOARDS` (`crates/purifier/src/cosim.rs`). The trait asks for the run to an absolute time, the serial bytes
 with their cycles, the reset log, the EEPROM, the names of inputs and outputs
 and the devices that forget something in a power cut; `cut_power` does the
 chip's part. The protocol and the client need no change.

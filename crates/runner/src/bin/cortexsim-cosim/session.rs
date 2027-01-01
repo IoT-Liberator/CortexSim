@@ -4,9 +4,10 @@ use crate::json::{obj, Json};
 use cortexsim_core::chip::ChipDesc;
 use cortexsim_core::cpu::Memory;
 use cortexsim_core::mcu::{Mcu, Stop};
-use cortexsim_purifier::board::AfterReset;
-use cortexsim_purifier::cosim::{CosimBoard, Setup, BOARDS};
-use cortexsim_purifier::elf::{Elf, Segment};
+use cortexsim_host::cosim::{CosimBoard, Setup};
+use cortexsim_host::elf::{Elf, Segment};
+use cortexsim_host::reset::AfterReset;
+use cortexsim_purifier::cosim::BOARDS;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
 /// Counts up when a request or a reply changes in a way an old client
@@ -310,10 +311,9 @@ fn open(a: &mut Args) -> Result<Unit, Fail> {
         return fail("load", format!("no vector table at {start:#010x}"));
     }
     if let Some(img) = eeprom {
-        let Some(e) = board.eeprom() else { return bad("this board has no EEPROM") };
-        let mut e = e.borrow_mut();
-        if img.len() != e.memory.len() {
-            return bad(format!("the EEPROM holds {} bytes, \"eeprom\" has {}", e.memory.len(), img.len()));
+        let Some(mut e) = board.persistent_memory() else { return bad("this board has no EEPROM") };
+        if img.len() != e.size() {
+            return bad(format!("the EEPROM holds {} bytes, \"eeprom\" has {}", e.size(), img.len()));
         }
         e.load(&img);
     }
@@ -648,9 +648,8 @@ impl Unit {
     }
 
     fn eeprom(&mut self, op: &str, mut a: Args) -> Result<Reply, Fail> {
-        let Some(e) = self.board.eeprom() else { return fail("state", "this board has no EEPROM") };
-        let mut e = e.borrow_mut();
-        let size = e.memory.len();
+        let Some(mut e) = self.board.persistent_memory() else { return fail("state", "this board has no EEPROM") };
+        let size = e.size();
         let fits = |at: u64, len: usize| {
             if at as usize + len > size { bad(format!("the EEPROM holds {size} bytes")) } else { Ok(at as usize) }
         };
@@ -659,13 +658,13 @@ impl Unit {
                 let (at, len) = (a.uint("addr")?, a.opt_uint("len")?.unwrap_or(1).min(MAX_BYTES as u64) as usize);
                 a.end()?;
                 let at = fits(at.min(MAX_BYTES as u64), len)?;
-                Ok(vec![("hex", hex(e.memory[at..at + len].iter().copied()))])
+                Ok(vec![("hex", hex(e.read(at, len)))])
             }
             "eeprom_write" => {
                 let (at, data) = (a.uint("addr")?, a.bytes("hex")?);
                 a.end()?;
                 let at = fits(at.min(MAX_BYTES as u64), data.len())?;
-                e.memory[at..at + data.len()].copy_from_slice(&data);
+                e.write(at, &data);
                 Ok(vec![])
             }
             "eeprom_blank" => {
@@ -675,13 +674,14 @@ impl Unit {
             }
             _ => {
                 a.end()?;
+                let c = e.counts();
                 Ok(vec![
-                    ("reads", e.reads.into()),
-                    ("read_bytes", e.read_bytes.into()),
-                    ("data_writes", e.data_writes.into()),
-                    ("write_cycles", e.write_cycles.into()),
-                    ("busy_nacks", e.busy_nacks.into()),
-                    ("aborted_writes", e.aborted_writes.into()),
+                    ("reads", c.reads.into()),
+                    ("read_bytes", c.read_bytes.into()),
+                    ("data_writes", c.data_writes.into()),
+                    ("write_cycles", c.write_cycles.into()),
+                    ("busy_nacks", c.busy_nacks.into()),
+                    ("aborted_writes", c.aborted_writes.into()),
                 ])
             }
         }

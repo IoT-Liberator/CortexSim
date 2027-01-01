@@ -4,6 +4,7 @@ version = "0.2.0"
 edition = "2021"
 license = "MIT"
 publish = false
-description = "Hosting a board on cortexsim-core: ELF loading, defmt logs, reset semantics"
+description = "Hosting a board on cortexsim-core: ELF loading, defmt logs, reset semantics, co-simulation"
 
 [dependencies]
+cortexsim-core = { path = "../core" }

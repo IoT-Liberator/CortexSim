@@ -1,58 +1,14 @@
-//! What a co-simulation driver needs from a board (docs/COSIM.md): the
-//! runner's `cortexsim-cosim` works on [`CosimBoard`] only. A new board
-//! implements the trait and adds its line to [`BOARDS`].
+//! The boards as `cortexsim-cosim` sees them (docs/COSIM.md): each one
+//! implements [`CosimBoard`] and has its line in [`BOARDS`].
 
-use crate::board::{AfterReset, Board, Options, SLOT_VTOR, SYNTHETIC_TAG_UID};
+use crate::board::{Board, Options, SLOT_VTOR, SYNTHETIC_TAG_UID};
 use crate::devices::{filter_tag, Ee24, Ntag, Password};
-use crate::elf::Elf;
 use crate::product::{Display, Product, ProductBoard, ProductOptions, MB4, MB4A, MB5, MB5A, MEB1, RMB1, VB4, ZA1};
 use cortexsim_core::chip::Family;
 use cortexsim_core::mcu::{Mcu, Stop};
+pub use cortexsim_host::cosim::{cut_power, CosimBoard, MemoryCounts, PersistentMemory, Setup};
 use std::cell::RefCell;
 use std::rc::Rc;
-
-/// The unit at power-on.
-pub struct Setup {
-    /// Everything loaded into memory, at its load address.
-    pub image: Elf,
-    /// The vector table the core starts from.
-    pub start: u32,
-    /// What runs after a system reset.
-    pub after_reset: AfterReset,
-}
-
-/// A board as a co-simulation sees it. The driver keeps the clock, the
-/// serial lines and the errors; the board runs and knows its devices.
-pub trait CosimBoard {
-    fn mcu(&self) -> &Mcu;
-    fn mcu_mut(&mut self) -> &mut Mcu;
-    /// Run until virtual time reaches `ns`, or a stop. Resets the firmware
-    /// asks for are served inside and end up in [`CosimBoard::resets`].
-    fn run_until_ns(&mut self, ns: u64) -> Stop;
-    /// The board's serial ports: (number of the USART, its base address).
-    fn uarts(&self) -> &'static [(usize, u32)];
-    /// The USART the Wi-Fi module is on.
-    fn link_uart(&self) -> usize;
-    /// Everything USART `n` has sent: (cycle the byte ended, byte).
-    fn sent(&self, uart: usize) -> &[(u64, u8)];
-    /// Resets so far: (virtual ns, cause).
-    fn resets(&self) -> &[(u64, &'static str)];
-    /// The reset button (NRST) now.
-    fn pin_reset(&mut self);
-    /// The supply goes and returns now: [`cut_power`] and the devices that
-    /// forget something.
-    fn power_cut(&mut self);
-    fn eeprom(&self) -> Option<Rc<RefCell<Ee24>>>;
-    /// Keys, contacts and sensor values that [`CosimBoard::set_input`] takes.
-    fn inputs(&self) -> &'static [&'static str];
-    fn set_input(&mut self, name: &str, value: i64) -> Result<(), String>;
-    /// What the outputs and devices do: (name, value).
-    fn observe(&self) -> Vec<(&'static str, i64)>;
-    /// An address with the firmware's symbol, if known.
-    fn describe(&self, addr: u32) -> String {
-        format!("{addr:#010x}")
-    }
-}
 
 pub struct BoardEntry {
     pub name: &'static str,
@@ -75,21 +31,36 @@ pub const BOARDS: &[BoardEntry] = &[
     BoardEntry { name: "za1", about: "Smartmi Air Purifier, GD32F303RE (assumed)", app_vectors: ZA1.vectors, open: |s| open_product(&ZA1, s) },
 ];
 
-/// The chip's side of a power cut: flash keeps what it holds (an erase
-/// under way is torn, `Mcu::torn_erase`), SRAM reads 0, bytes on their way
-/// into the chip are lost, every peripheral starts over with the power-on
-/// flags and the core starts from the vector table at `start`.
-pub fn cut_power(mcu: &mut Mcu, start: u32) {
-    for q in mcu.sys.p.f4.uart_rx.borrow_mut().iter_mut() {
-        q.clear();
+/// A board's EEPROM as the co-simulation's persistent memory.
+struct Eeprom(Rc<RefCell<Ee24>>);
+
+impl PersistentMemory for Eeprom {
+    fn size(&self) -> usize {
+        self.0.borrow().memory.len()
     }
-    // PORRSTF and PINRSTF; the F4 has BORRSTF next to them.
-    let flags = if mcu.chip.family == Family::Stm32F4 { 0x0E00_0000 } else { 0x0C00_0000 };
-    mcu.system_reset(flags, None);
-    let (base, size) = (mcu.chip.ram_base, mcu.chip.ram_size as usize);
-    mcu.load(&vec![0; size], base);
-    mcu.halted = false;
-    mcu.start_at_vector_table(start);
+    fn load(&mut self, image: &[u8]) {
+        self.0.borrow_mut().load(image)
+    }
+    fn read(&self, at: usize, len: usize) -> Vec<u8> {
+        self.0.borrow().memory[at..at + len].to_vec()
+    }
+    fn write(&mut self, at: usize, data: &[u8]) {
+        self.0.borrow_mut().memory[at..at + data.len()].copy_from_slice(data)
+    }
+    fn blank(&mut self) {
+        self.0.borrow_mut().blank()
+    }
+    fn counts(&self) -> MemoryCounts {
+        let e = self.0.borrow();
+        MemoryCounts {
+            reads: e.reads,
+            read_bytes: e.read_bytes,
+            data_writes: e.data_writes,
+            write_cycles: e.write_cycles,
+            busy_nacks: e.busy_nacks,
+            aborted_writes: e.aborted_writes,
+        }
+    }
 }
 
 fn open_3h(s: Setup) -> Result<Box<dyn CosimBoard>, String> {
@@ -166,8 +137,8 @@ impl CosimBoard for Board {
         self.sht.borrow_mut().power_cut();
         self.reset_log.push((self.mcu.ns(), "power"));
     }
-    fn eeprom(&self) -> Option<Rc<RefCell<Ee24>>> {
-        Some(self.ee.clone())
+    fn persistent_memory(&self) -> Option<Box<dyn PersistentMemory>> {
+        Some(Box::new(Eeprom(self.ee.clone())))
     }
     fn inputs(&self) -> &'static [&'static str] {
         &["door_open", "button", "touch", "fan_stalled", "pm1", "pm25", "pm10", "pm_period_ms", "temperature_deci_c", "humidity_permille", "filter_tag", "filter_used_s"]
@@ -266,8 +237,8 @@ impl CosimBoard for ProductBoard {
         }
         self.reset_log.push((self.mcu.ns(), "power"));
     }
-    fn eeprom(&self) -> Option<Rc<RefCell<Ee24>>> {
-        Some(self.ee.clone())
+    fn persistent_memory(&self) -> Option<Box<dyn PersistentMemory>> {
+        Some(Box::new(Eeprom(self.ee.clone())))
     }
     fn inputs(&self) -> &'static [&'static str] {
         macro_rules! list {
@@ -376,7 +347,8 @@ impl CosimBoard for ProductBoard {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::elf::Segment;
+    use crate::board::AfterReset;
+    use crate::elf::{Elf, Segment};
 
     /// A vector table and a core that spins.
     fn spinning(at: u32) -> Setup {
