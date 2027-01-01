@@ -45,7 +45,7 @@ impl Peripherals {
         {
             let mut ports = ps.st.ports.borrow_mut();
             for (i, port) in ports.iter_mut().enumerate() {
-                *port = if ps.f0.on { crate::f0::gpio::reset_state(i as u8) } else { f4::gpio::reset_state(i as u8) };
+                *port = if ps.f0.on { crate::f0::gpio::reset_state(i as u8) } else { crate::st::gpio::reset_state(i as u8) };
             }
         }
         if ps.f0.on {
@@ -86,16 +86,16 @@ impl Peripherals {
             let p: Box<dyn Peripheral> = match d.model {
                 Model::F4Rcc => Box::new(f4::rcc::Rcc::new()),
                 Model::F4Flash => Box::new(f4::flash::Flash::new()),
-                Model::GpioV2 { port } => Box::new(f4::gpio::GpioPort::new(port, d.base)),
+                Model::GpioV2 { port } => Box::new(crate::st::gpio::GpioPort::new(port, d.base)),
                 Model::F4Syscfg => Box::new(f4::exti::Syscfg::new(d.base)),
-                Model::Exti { lines } => Box::new(f4::exti::Exti::new(d.base, lines)),
-                Model::UsartV1 { index } => Box::new(f4::usart::Usart::new(index, d.base, irq(0))),
+                Model::Exti { lines } => Box::new(crate::st::exti::Exti::new(d.base, lines)),
+                Model::UsartV1 { index } => Box::new(crate::st::usart::Usart::new(index, d.base, irq(0))),
                 Model::I2cV1 { index, .. } => Box::new(f4::i2c::I2c::new(index, d.base, irq(0), irq(1))),
                 Model::SpiV1 { index } => Box::new(f4::spi::Spi::new(index, d.base, irq(0))),
                 Model::Tim { index, bits, channels, advanced } => {
                     let up = irq(0);
                     let cc = if d.irqs.len() > 1 { irq(1) } else { up };
-                    let mut t = f4::tim::Tim::new(index, d.base, bits == 32, channels, advanced, up, cc);
+                    let mut t = crate::st::tim::Tim::new(index, d.base, bits == 32, channels, advanced, up, cc);
                     // Advanced timers: break, then trigger and commutation.
                     t.set_break_irqs(irq(2), irq(3));
                     t.run_at_zero(chip.family == crate::chip::Family::Gd32F30x);
@@ -103,14 +103,14 @@ impl Peripherals {
                 }
                 Model::Iwdg => Box::new(f4::misc::Iwdg::new(d.base)),
                 Model::F4Pwr => Box::new(f4::misc::Pwr::new(d.base)),
-                Model::F4Rtc => Box::new(f4::rtc::Rtc::new(d.base, irq(0), irq(1))),
+                Model::F4Rtc => Box::new(crate::st::rtc::Rtc::new(d.base, irq(0), irq(1))),
                 Model::F4Dma { index } => Box::new(f4::dma::Dma::new(index, d.base, d.irqs)),
                 Model::F4Adc => Box::new(f4::adc::Adc::new(d.base, irq(0))),
                 Model::F4Crc => Box::new(f4::extra::Crc::new(d.base)),
                 Model::F4Wwdg => Box::new(f4::extra::Wwdg::new(d.base, irq(0))),
                 Model::F4Rng => Box::new(f4::extra::Rng::new(d.base, irq(0))),
                 Model::F0(k) => crate::f0::build(k, d, chip),
-                Model::F4Dbgmcu => Box::new(f4::misc::Dbgmcu::new(d.base, chip.idcode)),
+                Model::F4Dbgmcu => Box::new(crate::st::dbgmcu::Dbgmcu::new(d.base, chip.idcode)),
                 Model::Gd32F30x(b) => crate::gd32f30x::build(b, d, chip),
                 Model::Rtl(k) => crate::rtl8762c::build(k, d, &ps.rtl),
             };

@@ -1,6 +1,6 @@
 //! STM32F4-family peripheral models (RM0402 for the STM32F412), written for
 //! this emulator: strict (every register a model does not implement is
-//! reported), clocked from the RCC model through [`ClockTree`], and
+//! reported), clocked from the RCC model through [`crate::st::ClockTree`], and
 //! scheduled by event time instead of per-batch ticks.
 //!
 //! Time is the core's cycle count (one instruction = one cycle at SYSCLK,
@@ -12,14 +12,10 @@
 
 pub mod rcc;
 pub mod flash;
-pub mod gpio;
 pub mod dma;
 pub mod exti;
-pub mod rtc;
-pub mod usart;
 pub mod i2c;
 pub mod spi;
-pub mod tim;
 pub mod misc;
 pub mod signals;
 pub mod adc;

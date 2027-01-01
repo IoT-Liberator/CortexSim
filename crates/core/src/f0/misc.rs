@@ -6,7 +6,7 @@ use super::{cycle_of, now_ps, ps_at, LSI_HZ, PS};
 use crate::peripherals::Peripheral;
 use crate::system::System;
 
-pub use crate::f4::misc::Dbgmcu;
+pub use crate::st::dbgmcu::Dbgmcu;
 
 /// Independent watchdog on the LSI (nominal 40 kHz). It starts the LSI by
 /// itself. Register updates raise their flag in SR for five LSI periods.
@@ -343,12 +343,12 @@ impl Peripheral for Crc {
 /// and tamper are not modelled.
 pub struct Rtc {
     base: u32,
-    inner: crate::f4::rtc::Rtc,
+    inner: crate::st::rtc::Rtc,
 }
 
 impl Rtc {
     pub fn new(base: u32, irq: u16) -> Self {
-        Rtc { base, inner: crate::f4::rtc::Rtc::new(base, irq, irq) }
+        Rtc { base, inner: crate::st::rtc::Rtc::new(base, irq, irq) }
     }
     fn modelled(offset: u32) -> bool {
         matches!(offset, 0x00..=0x10 | 0x1C | 0x24 | 0x28 | 0x40 | 0x44)

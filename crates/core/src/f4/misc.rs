@@ -1,11 +1,9 @@
-//! Independent watchdog, F4 PWR and DBGMCU.
+//! Independent watchdog and F4 PWR.
 //!
 //! The IWDG counts LSI ticks (32 kHz nominal) and requests a chip reset at
 //! zero; it keeps running in stop and standby. PWR keeps CR/CSR: backup
 //! domain access, the voltage detector, the low-power mode selection the
-//! core's SLEEPDEEP entry uses (`Mcu`), wake-up pins and flags. DBGMCU
-//! returns the chip's IDCODE and keeps its freeze bits (stored only: there
-//! is no debugger that halts the core for them).
+//! core's SLEEPDEEP entry uses (`Mcu`), wake-up pins and flags.
 
 use crate::peripherals::Peripheral;
 use crate::system::System;
@@ -202,51 +200,6 @@ impl Pwr {
             self.csr |= 1;
             sig.wkup_edge.set(false);
             sig.rtc_edge.set(false);
-        }
-    }
-}
-
-pub struct Dbgmcu {
-    base: u32,
-    idcode: u32,
-    cr: u32,
-    apb1_fz: u32,
-    apb2_fz: u32,
-}
-
-impl Dbgmcu {
-    pub fn new(base: u32, idcode: u32) -> Self {
-        Dbgmcu { base, idcode, cr: 0, apb1_fz: 0, apb2_fz: 0 }
-    }
-}
-
-impl Peripheral for Dbgmcu {
-    fn schedules(&self) -> bool {
-        false
-    }
-    /// DBGMCU is reset by power-on only (RM0402 §30.16).
-    fn system_reset(&mut self, _sys: &System) {}
-    fn read(&mut self, sys: &System, offset: u32) -> u32 {
-        match offset {
-            0x00 => self.idcode,
-            0x04 => self.cr,
-            0x08 => self.apb1_fz,
-            0x0C => self.apb2_fz,
-            _ => {
-                sys.strict_unmodelled(self.base + offset, false);
-                0
-            }
-        }
-    }
-    fn write(&mut self, sys: &System, offset: u32, v: u32) {
-        match offset {
-            0x00 => {}
-            // Debug-in-low-power and freeze bits have no effect without a
-            // debugger halting the core.
-            0x04 => self.cr = v & 0xE7,
-            0x08 => self.apb1_fz = v & 0x07E0_1DFF,
-            0x0C => self.apb2_fz = v & 0x0007_0003,
-            _ => sys.strict_unmodelled(self.base + offset, true),
         }
     }
 }

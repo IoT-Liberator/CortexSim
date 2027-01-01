@@ -4,9 +4,15 @@
 //! New code of this repository.
 
 mod clock;
+pub mod dbgmcu;
 pub mod dma;
+pub mod exti;
+pub mod gpio;
 mod hub;
+pub mod rtc;
 pub mod signals;
+pub mod tim;
+pub mod usart;
 
 pub use clock::{ClockTree, Clocks, Domain};
 pub use hub::{Hooks, StHub};

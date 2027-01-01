@@ -20,7 +20,7 @@
 
 use crate::st::dma::TimReq;
 use crate::st::signals::{self, oc_bit, trgo_bit, Edge, HwEvent};
-use super::Wave;
+use crate::soc::Wave;
 use crate::st::{Clocks, Domain};
 use crate::peripherals::Peripheral;
 use crate::system::System;

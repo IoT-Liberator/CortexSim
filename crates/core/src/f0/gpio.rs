@@ -2,7 +2,7 @@
 //! sequence, F0 reset values, and byte lanes. LCKR and AFRL/AFRH exist on
 //! ports A and B only on the F030x8.
 
-use crate::f4::gpio::GpioPort;
+use crate::st::gpio::GpioPort;
 use crate::st::PortState;
 use crate::peripherals::Peripheral;
 use crate::system::System;
