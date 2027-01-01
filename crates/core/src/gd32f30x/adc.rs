@@ -87,7 +87,7 @@ impl Adc {
 
     /// Cycle `halves` half periods of CK_ADC after `from`.
     fn after(&self, sys: &System, from: u64, halves: u64) -> u64 {
-        let hclk = sys.p.f4.clocks.borrow().current().hclk as u64;
+        let hclk = sys.p.f4.clocks.borrow().current().core_hz as u64;
         let den = 2 * sys.p.gd.adc_hz.get().max(1) as u64;
         from + (halves * hclk).div_ceil(den)
     }

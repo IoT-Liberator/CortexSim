@@ -929,7 +929,7 @@ fn a_system_reset_returns_the_blocks_to_their_reset_state() {
 fn the_described_variant_is_the_cmf() {
     let c = &RTL8762CMF;
     let size = |n: &str| c.regions().iter().find(|r| r.name == n).unwrap().size;
-    assert_eq!((c.name, c.reset_clocks.hclk), ("RTL8762CMF", 40_000_000));
+    assert_eq!((c.name, c.reset_clocks.core_hz), ("RTL8762CMF", 40_000_000));
     assert_eq!((c.flash_size, size("FLASH_UNCACHED")), (512 << 10, 512 << 10));
     assert_eq!((c.ram_size, size("BUFFER_RAM"), size("CACHE_RAM")), (112 << 10, 32 << 10, 16 << 10));
     assert_eq!(c.ram_size + size("BUFFER_RAM") + size("CACHE_RAM"), 160 << 10);

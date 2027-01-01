@@ -40,6 +40,15 @@ use crate::chip::{ChipDesc, Family, PeriphDesc, RegionKind};
 use crate::peripherals::Peripheral;
 use crate::system::System;
 
+/// The clock lines this family's blocks count in.
+pub(crate) mod clock {
+    use crate::soc::Line;
+
+    pub const I2C: Line = Line(2);
+    pub const SPI: Line = Line(3);
+    pub const TIMER: Line = Line(4);
+}
+
 /// "The interrupt line of this source is UNKNOWN."
 pub const NO_IRQ: u16 = 0xFFFF;
 
@@ -133,7 +142,7 @@ impl Shared {
     pub fn new(chip: Option<&ChipDesc>) -> Self {
         let Some(c) = chip.filter(|c| c.family == Family::Rtl8762c) else { return Self::default() };
         let rom = c.regions().iter().find(|r| r.kind == RegionKind::MissingRom).map(|r| (r.base, r.size));
-        Shared { on: true, rom, uart_hz: Cell::new(c.reset_clocks.hclk), handshakes: Rc::new(RefCell::new(vec![(1, Req::Uart0Rx)])), ..Self::default() }
+        Shared { on: true, rom, uart_hz: Cell::new(c.reset_clocks.core_hz), handshakes: Rc::new(RefCell::new(vec![(1, Req::Uart0Rx)])), ..Self::default() }
     }
 
     pub(crate) fn uart0_clocked(&self) -> bool {

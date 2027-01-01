@@ -101,7 +101,7 @@ impl Uart {
         bits * u64::from(self.s.divisor) * per_bit
     }
     fn cycles(&self, sys: &System, bits: u64) -> u64 {
-        let hclk = u64::from(sys.p.f4.clocks.borrow().current().hclk);
+        let hclk = u64::from(sys.p.f4.clocks.borrow().current().core_hz);
         let hz = u64::from(sys.p.rtl.uart_hz.get());
         (self.clocks_x11(bits) * hclk).div_ceil(11 * hz)
     }

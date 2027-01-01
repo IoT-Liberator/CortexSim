@@ -120,7 +120,7 @@ fn main() {
     }
     let sys = b.mcu.sys.clone();
     let rd = |a: u32| sys.p.read(&sys, a, 4);
-    println!("RCC CR {:#010x} PLLCFGR {:#010x} CFGR {:#010x} APB1ENR {:#010x} APB2ENR {:#010x} clocks {:?}", rd(0x40023800), rd(0x40023804), rd(0x40023808), rd(0x40023840), rd(0x40023844), sys.p.f4.clocks.borrow().current());
+    println!("RCC CR {:#010x} PLLCFGR {:#010x} CFGR {:#010x} APB1ENR {:#010x} APB2ENR {:#010x} clocks {:?}", rd(0x40023800), rd(0x40023804), rd(0x40023808), rd(0x40023840), rd(0x40023844), cortexsim_core::f4::Clocks::from(sys.p.f4.clocks.borrow().current()));
     println!("NVIC ISER {:#010x} {:#010x} {:#010x} ISPR {:#010x} {:#010x} {:#010x} primask {} basepri {:#x}", rd(0xE000E100), rd(0xE000E104), rd(0xE000E108), rd(0xE000E200), rd(0xE000E204), rd(0xE000E208), b.mcu.cpu.regs.primask, b.mcu.cpu.regs.basepri);
     for (name, base) in [("DMA1", 0x4002_6000u32), ("DMA2", 0x4002_6400)] {
         print!("{name} LISR {:#x} HISR {:#x}", rd(base), rd(base + 4));

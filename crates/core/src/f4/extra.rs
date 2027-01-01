@@ -205,12 +205,12 @@ impl Rng {
     }
     /// CECS: clock detection on and the RNG clock below HCLK/16.
     fn clock_error(&self, sys: &System) -> bool {
-        let hclk = sys.p.f4.clocks.borrow().current().hclk as u64;
+        let hclk = sys.p.f4.clocks.borrow().current().core_hz as u64;
         self.cr & (1 << 5) == 0 && sys.p.f4.sig.pll48_hz.get() as u64 * 16 < hclk
     }
     fn schedule(&mut self, sys: &System, from: u64, clocks: u64) {
         let hz = sys.p.f4.sig.pll48_hz.get() as u64;
-        let hclk = sys.p.f4.clocks.borrow().current().hclk as u64;
+        let hclk = sys.p.f4.clocks.borrow().current().core_hz as u64;
         self.due = (hz != 0).then(|| from + (clocks * hclk).div_ceil(hz));
         sys.request_resched();
     }

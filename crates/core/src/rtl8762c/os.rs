@@ -527,7 +527,7 @@ fn scheduler_start(o: &mut Os, c: &mut RomCall) -> Result<RomReturn, String> {
     g.primask = 0;
     g.basepri = 0;
     c.sys.set_intr_masks(0, 0);
-    let hz = u64::from(c.sys.p.f4.clocks.borrow().current().hclk);
+    let hz = u64::from(c.sys.p.f4.clocks.borrow().current().core_hz);
     c.sys.p.write(c.sys, 0xE000_E014, 4, (hz * u64::from(o.p.tick_ms) / 1000) as u32 - 1);
     c.sys.p.write(c.sys, 0xE000_E018, 4, 0);
     c.sys.p.write(c.sys, 0xE000_E010, 4, 7);

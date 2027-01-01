@@ -87,7 +87,7 @@ pub static RTL8762CMF: ChipDesc = ChipDesc {
     // Cortex-M4 r0p1: PUBLIC, read over SWD by a third party.
     cpuid: 0x410F_C241,
     ccr_reset: 0x200,
-    reset_clocks: Clocks { sysclk: MAX_HZ, hclk: MAX_HZ, pclk1: MAX_HZ, pclk2: MAX_HZ, tim1: MAX_HZ, tim2: MAX_HZ },
+    reset_clocks: Rates::all(MAX_HZ),
     // UART0 checks its own gate (`rtl8762c::sysctl`).
     gates: &[],
     exti_vectors: &[],

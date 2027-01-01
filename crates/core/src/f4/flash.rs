@@ -139,7 +139,7 @@ impl Flash {
     fn start(&mut self, sys: &System, us: u64) -> (u64, u64) {
         let now = F4Hub::now(sys);
         let from = now.max(self.busy_until);
-        let cyc = us * sys.p.f4.clocks.borrow().current().hclk as u64 / 1_000_000;
+        let cyc = us * sys.p.f4.clocks.borrow().current().core_hz as u64 / 1_000_000;
         self.busy_until = from + cyc.max(1);
         sys.request_resched();
         (now, self.busy_until)

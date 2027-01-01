@@ -9,6 +9,42 @@ pub trait ClockRates: Copy + PartialEq + std::fmt::Debug {
     fn hz(&self, domain: Self::Domain) -> u32;
 }
 
+/// Clock lines beside the core clock.
+pub const LINES: usize = 6;
+
+/// One clock line of a chip; the layers above name them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Line(pub u8);
+
+/// The rates of one clock configuration, in Hz.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Rates {
+    /// The core clock, which drives the cycle count.
+    pub core_hz: u32,
+    /// By [`Line`].
+    pub line_hz: [u32; LINES],
+}
+
+impl Rates {
+    /// Everything at `hz`.
+    pub const fn all(hz: u32) -> Rates {
+        Rates { core_hz: hz, line_hz: [hz; LINES] }
+    }
+    pub fn hz(&self, line: impl Into<Line>) -> u32 {
+        self.line_hz[usize::from(line.into().0)]
+    }
+}
+
+impl ClockRates for Rates {
+    type Domain = Line;
+    fn core_hz(&self) -> u32 {
+        self.core_hz
+    }
+    fn hz(&self, line: Line) -> u32 {
+        Rates::hz(self, line)
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 struct Segment<C> {
     start_cycle: u64,
@@ -88,7 +124,8 @@ impl<C: ClockRates> ClockTree<C> {
 
     /// Ticks of `domain` elapsed from cycle `from` to cycle `to` (`to` >=
     /// `from`), exact across segments (floor of the elapsed time).
-    pub fn ticks_between(&self, d: C::Domain, from: u64, to: u64) -> u64 {
+    pub fn ticks_between(&self, d: impl Into<C::Domain>, from: u64, to: u64) -> u64 {
+        let d = d.into();
         // Domain ticks are counted as floor(time * f), with time measured
         // from `from`; within one segment this is (to-from)*f/core_hz.
         let mut acc_num: u128 = 0; // sum of cycles*f over segments, /core_hz each
@@ -117,7 +154,8 @@ impl<C: ClockRates> ClockTree<C> {
     /// Smallest cycle `c >= from` with `ticks_between(d, from, c) >= ticks`,
     /// assuming the configuration current at `from` stays (events are
     /// rescheduled when the clock tree changes).
-    pub fn cycles_for_ticks(&self, d: C::Domain, from: u64, ticks: u64) -> u64 {
+    pub fn cycles_for_ticks(&self, d: impl Into<C::Domain>, from: u64, ticks: u64) -> u64 {
+        let d = d.into();
         let s = self.seg_for(from);
         let f = s.clocks.hz(d) as u128;
         let h = s.clocks.core_hz() as u128;

@@ -32,7 +32,7 @@ use std::collections::VecDeque;
 
 pub use crate::soc::device::{I2cDevice, I2cError, I2cFault, I2cRef, SpiDevice, SpiRef, UartByte};
 pub use crate::soc::pin::{PinEvent, Wave, WaveEvent};
-use crate::soc::time::ClockRates;
+use crate::soc::time::{Line, Rates};
 use crate::system::System;
 
 /// Clock domains a model can count in.
@@ -79,17 +79,28 @@ impl Clocks {
     }
 }
 
-impl ClockRates for Clocks {
-    type Domain = Domain;
-    fn core_hz(&self) -> u32 {
-        self.hclk
-    }
-    fn hz(&self, domain: Domain) -> u32 {
-        Clocks::hz(self, domain)
+impl From<Domain> for Line {
+    fn from(d: Domain) -> Line {
+        Line(d as u8)
     }
 }
 
-pub type ClockTree = crate::soc::time::ClockTree<Clocks>;
+impl Clocks {
+    /// As the clock tree keeps them: the core runs from HCLK, and the lines
+    /// are in the order of [`Domain`].
+    pub const fn rates(self) -> Rates {
+        Rates { core_hz: self.hclk, line_hz: [self.sysclk, self.hclk, self.pclk1, self.pclk2, self.tim1, self.tim2] }
+    }
+}
+
+impl From<Rates> for Clocks {
+    fn from(r: Rates) -> Clocks {
+        let [sysclk, hclk, pclk1, pclk2, tim1, tim2] = r.line_hz;
+        Clocks { sysclk, hclk, pclk1, pclk2, tim1, tim2 }
+    }
+}
+
+pub type ClockTree = crate::soc::time::ClockTree<Rates>;
 
 /// Where the ST controllers, and the GD32's, note a bus error.
 impl I2cError {
@@ -260,7 +271,7 @@ impl F4Hub {
             }
         }
         Self {
-            clocks: RefCell::new(ClockTree::new(chip.map_or(Clocks::HSI_16MHZ, |c| c.reset_clocks))),
+            clocks: RefCell::new(ClockTree::new(chip.map_or(Clocks::HSI_16MHZ.rates(), |c| c.reset_clocks))),
             ports: RefCell::new([PortState::default(); PORTS]),
             exticr: RefCell::new([0; 4]),
             exti: RefCell::new(ExtiState::default()),

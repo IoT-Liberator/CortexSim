@@ -20,7 +20,7 @@
 
 use super::dma::TimReq;
 use super::signals::{self, oc_bit, trgo_bit, Edge, HwEvent};
-use super::{Domain, F4Hub, Wave};
+use super::{Clocks, Domain, F4Hub, Wave};
 use crate::peripherals::Peripheral;
 use crate::system::System;
 
@@ -334,7 +334,7 @@ impl Tim {
     }
 
     fn clk(&self, sys: &System) -> (u32, u32) {
-        let c = sys.p.f4.clocks.borrow().current();
+        let c = Clocks::from(sys.p.f4.clocks.borrow().current());
         (c.hclk, c.hz(self.domain))
     }
 

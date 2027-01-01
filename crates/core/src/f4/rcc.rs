@@ -9,7 +9,7 @@
 //! wake-up from stop are modelled. The LSE is ready at once; spread
 //! spectrum is reported.
 
-use super::{Clocks, F4Hub};
+use super::{Clocks, Domain, F4Hub};
 use crate::peripherals::Peripheral;
 use crate::system::System;
 
@@ -150,7 +150,7 @@ impl Rcc {
 
     fn us(sys: &System, hub: &F4Hub, us: u64) -> u64 {
         let _ = sys;
-        us * hub.clocks.borrow().current().hclk as u64 / 1_000_000
+        us * hub.clocks.borrow().current().core_hz as u64 / 1_000_000
     }
 
     fn hse_hz(sys: &System) -> u32 {
@@ -198,7 +198,7 @@ impl Rcc {
             _ => pll,
         };
         let two = match (self.cfgr >> 30) & 3 {
-            0 => sys.p.f4.clocks.borrow().current().sysclk,
+            0 => sys.p.f4.clocks.borrow().current().hz(Domain::Sysclk),
             1 => if self.plli2s.ready(now) { self.pll_tap(sys, self.plli2scfgr, 28, 7) } else { 0 },
             2 => hse,
             _ => pll,
@@ -312,7 +312,7 @@ impl Rcc {
             sys.strict_unmodelled(0x4002_3808, true);
             return;
         }
-        sys.p.f4.clocks.borrow_mut().set(now, c);
+        sys.p.f4.clocks.borrow_mut().set(now, c.rates());
         // Every model that scheduled an event in cycles must recompute it.
         sys.request_resched();
     }

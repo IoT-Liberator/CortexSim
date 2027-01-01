@@ -114,7 +114,7 @@ fn the_probe_measures_what_the_manual_says() {
                 let w = hub.tim_wave.borrow();
                 waves = [w[3][0], w[1][0], w[1][4]];
                 drop(w);
-                assert_eq!(hub.clocks.borrow().current().hclk, 48_000_000);
+                assert_eq!(hub.clocks.borrow().current().core_hz, 48_000_000);
                 m.system_reset(CSR_IWDGRSTF, Some(0x0800_0000));
             }
             s => panic!("{s:?} in step {}", get(&m, slots::STEP)),

@@ -77,7 +77,7 @@ pub static STM32F412RE: ChipDesc = ChipDesc {
     // Cortex-M4 r0p1.
     cpuid: 0x410F_C241,
     ccr_reset: 0x0000_0200,
-    reset_clocks: Clocks::HSI_16MHZ,
+    reset_clocks: Rates::all(16_000_000),
     gates: GATES,
     // Lines 16 PVD, 17 RTC alarm, 18 OTG FS wake-up, 21 tamper and time
     // stamp, 22 RTC wake-up.

@@ -398,7 +398,7 @@ impl Mcu {
             (true, false) => 208,
             (true, true) => 1129,
         };
-        let hclk = sys.p.f4.clocks.borrow().current().hclk as u64;
+        let hclk = sys.p.f4.clocks.borrow().current().core_hz as u64;
         let wait = tenth_us * hclk / 10_000_000;
         sys.advance_instruction_count(wait);
         self.stats.slept += wait;

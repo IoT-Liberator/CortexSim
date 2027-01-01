@@ -20,4 +20,4 @@ pub use device::{I2cDevice, I2cError, I2cFault, I2cRef, SpiDevice, SpiRef, UartB
 pub use dma::{Beat, FifoOp, Step};
 pub use pin::{PinEvent, Wave, WaveEvent};
 pub use signals::{Edge, Signal, SignalQueue};
-pub use time::{ClockRates, ClockTree};
+pub use time::{ClockRates, ClockTree, Line, Rates};

@@ -43,7 +43,7 @@ pub fn run(args: &[String]) {
     }
 
     println!("{} on {}: {stop:?} at {} ms, pc {}", product.name, product.chip.name, b.now_ms(), b.describe(b.mcu.cpu.regs.r[15] & !1));
-    println!("clocks: {:?}", b.mcu.sys.p.f4.clocks.borrow().current());
+    println!("clocks: {:?}", cortexsim_core::f4::Clocks::from(b.mcu.sys.p.f4.clocks.borrow().current()));
     let errors = b.mcu.sys.strict.errors.borrow();
     println!("strict errors: {}", errors.len());
     let mut seen = std::collections::BTreeMap::new();

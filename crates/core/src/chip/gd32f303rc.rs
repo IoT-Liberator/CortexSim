@@ -5,6 +5,7 @@
 //!
 //! New code of this repository.
 
+use crate::f4::Clocks;
 use super::*;
 use crate::gd32f30x::{rcu, Block};
 
@@ -152,7 +153,8 @@ const fn hd(name: &'static str, flash_kib: u32, ram_kib: u32, id_words: &'static
             pclk2: rcu::IRC8M_HZ,
             tim1: rcu::IRC8M_HZ,
             tim2: rcu::IRC8M_HZ,
-        },
+        }
+        .rates(),
         gates: GATES,
         // Lines 16 LVD, 17 RTC alarm, 18 USB wake-up.
         exti_vectors: &[

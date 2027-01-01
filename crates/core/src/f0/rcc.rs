@@ -171,9 +171,9 @@ impl Rcc {
         let pclk = hclk >> pshift;
         let tim = if pshift == 0 { pclk } else { pclk * 2 };
         let new = Clocks { sysclk, hclk, pclk1: pclk, pclk2: pclk, tim1: tim, tim2: tim };
-        let old = hub.clocks.borrow().current();
+        let old = Clocks::from(hub.clocks.borrow().current());
         if new != old {
-            hub.clocks.borrow_mut().set(F4Hub::now(sys), new);
+            hub.clocks.borrow_mut().set(F4Hub::now(sys), new.rates());
             sys.request_resched();
             if sysclk > 48_000_000 || (hclk > 24_000_000 && sys.p.f0.latency.get() == 0) {
                 sys.strict_unmodelled(self.base + 4, true);
@@ -411,7 +411,7 @@ mod tests {
         assert_eq!(r(&m, RCC) >> 25 & 1, 1, "locked after 200 us");
         w(&m, RCC + 4, 10 << 18 | 2 | 4 << 8);
         assert_eq!(r(&m, RCC + 4) & 0xC, 8);
-        let c = m.sys.p.f4.clocks.borrow().current();
+        let c = crate::f4::Clocks::from(m.sys.p.f4.clocks.borrow().current());
         assert_eq!((c.sysclk, c.hclk, c.pclk1, c.tim1), (48_000_000, 48_000_000, 24_000_000, 48_000_000));
         assert_clean(&m);
     }
@@ -433,7 +433,7 @@ mod tests {
         w(&m, RCC, 1 << 24 | 1 << 16 | 0x83);
         w(&m, RCC + 4, 1 << 16 | 1 << 17 | 4 << 18 | 2);
         run(&mut m, 2_000);
-        assert_eq!(m.sys.p.f4.clocks.borrow().current().hclk, 48_000_000);
+        assert_eq!(m.sys.p.f4.clocks.borrow().current().core_hz, 48_000_000);
         assert_clean(&m);
     }
 

@@ -22,7 +22,8 @@
 //! New code of this repository.
 
 use super::{narrow, Req};
-use crate::f4::{Domain, F4Hub};
+use super::clock;
+use crate::f4::F4Hub;
 use crate::soc::I2cRef;
 use crate::peripherals::Peripheral;
 use crate::system::System;
@@ -133,7 +134,7 @@ impl I2c {
             Op::Stop => 1,
         };
         let ticks = bits * self.bit().unwrap_or(1);
-        self.op = Some((op, sys.p.f4.clocks.borrow().cycles_for_ticks(Domain::Pclk1, at, ticks)));
+        self.op = Some((op, sys.p.f4.clocks.borrow().cycles_for_ticks(clock::I2C, at, ticks)));
         self.latched |= ACTIVITY | if matches!(op, Op::Address { .. }) { START_DET } else { 0 };
         sys.request_resched();
     }

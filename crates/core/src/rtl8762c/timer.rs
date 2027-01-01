@@ -17,7 +17,8 @@
 //! New code of this repository.
 
 use super::{narrow, NO_IRQ};
-use crate::f4::{Domain, F4Hub};
+use super::clock;
+use crate::f4::F4Hub;
 use crate::peripherals::Peripheral;
 use crate::system::System;
 
@@ -42,7 +43,7 @@ impl Timer {
         if self.ctrl & USER != 0 { u64::from(self.load) + 1 } else { 1 << 32 }
     }
     fn ticks(&self, sys: &System, now: u64) -> u64 {
-        sys.p.f4.clocks.borrow().ticks_between(Domain::Tim1, self.since, now.max(self.since))
+        sys.p.f4.clocks.borrow().ticks_between(clock::TIMER, self.since, now.max(self.since))
     }
     fn count(&self, sys: &System, now: u64) -> u32 {
         let t = self.ticks(sys, now);
@@ -62,7 +63,7 @@ impl Timer {
             return None;
         }
         let at = u64::from(self.first) + self.seen * self.period();
-        Some(sys.p.f4.clocks.borrow().cycles_for_ticks(Domain::Tim1, self.since, at))
+        Some(sys.p.f4.clocks.borrow().cycles_for_ticks(clock::TIMER, self.since, at))
     }
     fn status(&self) -> bool {
         self.latched && self.ctrl & MASK == 0

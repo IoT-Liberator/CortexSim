@@ -18,7 +18,7 @@ pub use stm32f030::STM32F030C8;
 mod rtl8762c;
 pub use rtl8762c::RTL8762CMF;
 
-use crate::f4::Clocks;
+use crate::soc::Rates;
 
 /// The CPU core of a chip.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -172,7 +172,7 @@ pub struct ChipDesc {
     /// CCR reset value (STKALIGN on Cortex-M4).
     pub ccr_reset: u32,
     /// Bus clocks out of reset.
-    pub reset_clocks: Clocks,
+    pub reset_clocks: Rates,
     /// Reset and enable bits of the peripherals in the RCC.
     pub gates: &'static [Gate],
     /// EXTI vectors: (first line, last line, interrupt). A line in no entry

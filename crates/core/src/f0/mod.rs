@@ -299,7 +299,7 @@ pub fn cycle_of(sys: &System, ps: u128) -> u64 {
     sys.p.f4.clocks.borrow().cycle_at_ps(ps)
 }
 pub fn clocks(sys: &System) -> Clocks {
-    sys.p.f4.clocks.borrow().current()
+    Clocks::from(sys.p.f4.clocks.borrow().current())
 }
 pub fn min_event(a: Option<u64>, b: Option<u64>) -> Option<u64> {
     match (a, b) {

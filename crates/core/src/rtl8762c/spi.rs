@@ -17,7 +17,8 @@
 //! New code of this repository.
 
 use super::{narrow, Req};
-use crate::f4::{Domain, F4Hub};
+use super::clock;
+use crate::f4::F4Hub;
 use crate::peripherals::Peripheral;
 use crate::system::System;
 use std::collections::VecDeque;
@@ -138,7 +139,7 @@ impl Spi {
         self.select(sys, next.is_some());
         if let Some((f, keep)) = next {
             let ticks = u64::from(self.baud * self.bits());
-            let end = sys.p.f4.clocks.borrow().cycles_for_ticks(Domain::Pclk2, at, ticks);
+            let end = sys.p.f4.clocks.borrow().cycles_for_ticks(clock::SPI, at, ticks);
             self.shift = Some((f, keep, end));
             sys.request_resched();
         }
