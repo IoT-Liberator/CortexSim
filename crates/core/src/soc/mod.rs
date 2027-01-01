@@ -4,6 +4,7 @@
 //! New code of this repository.
 
 pub mod device;
+pub mod dma;
 pub mod pin;
 pub mod time;
 
