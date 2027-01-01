@@ -119,6 +119,8 @@ pub struct Cpu {
     /// Diagnostic only.
     pub still_rounds: u64,
     pub still_instructions: u64,
+    /// Stretches `Check` has verified: it compares RAM for some of them.
+    still_stretches: u64,
 }
 
 /// Effective privilege for MPU checks: handlers always run privileged;
@@ -159,6 +161,7 @@ impl Cpu {
             still: StillRounds::from_env(),
             still_rounds: 0,
             still_instructions: 0,
+            still_stretches: 0,
         }
     }
     pub fn reset(&mut self, sys: &WasmSystem, sp: u32, pc: u32) {

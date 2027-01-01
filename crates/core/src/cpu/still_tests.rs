@@ -405,3 +405,24 @@ fn batches_of_128_end_a_still_wait_as_executing_it_does() {
         assert!(on.2 > 0, "{mode:?}");
     }
 }
+
+/// `Check` on a proof made wrong by hiding the marks.
+fn check_a_wrong_proof(code: &[u16]) {
+    let mut m = machine(code, CODE, StillRounds::Check);
+    m.mem.blind.set(true);
+    slice(&mut m, 128);
+}
+
+#[test]
+#[should_panic(expected = "differs: RAM")]
+fn check_sees_a_store_the_marks_miss() {
+    // ldr r0,[r1]; adds r0,#1; str r0,[r1]; movs r0,#0; b
+    check_a_wrong_proof(&[0x6808, 0x3001, 0x6008, 0x2000, 0xE7FA]);
+}
+
+#[test]
+#[should_panic(expected = "differs: PSP")]
+fn check_sees_a_special_register_the_marks_miss() {
+    // mrs r0,psp; adds r0,#4; msr psp,r0; movs r0,#0; b
+    check_a_wrong_proof(&[0xF3EF, 0x8009, 0x3004, 0xF380, 0x8809, 0x2000, 0xE7F8]);
+}

@@ -68,6 +68,9 @@ pub struct FlatMemory {
     /// any store, a load outside flash and RAM, and any change to CPU state
     /// beyond r0-r15 and xPSR. A new such path must set it.
     pub(crate) touched: Cell<bool>,
+    /// A test's wrong proof: the still-round rule reads no mark.
+    #[cfg(test)]
+    pub(super) blind: Cell<bool>,
     /// The system this memory belongs to: peripheral windows, the MPU and
     /// watchpoints are reached through it.
     pub(crate) sys: Rc<WasmSystem>,
@@ -87,6 +90,8 @@ impl FlatMemory {
             boot_alias: false,
             flash_mirror: None,
             touched: Cell::new(false),
+            #[cfg(test)]
+            blind: Cell::new(false),
             sys,
         }
     }
@@ -94,6 +99,16 @@ impl FlatMemory {
     #[inline(always)]
     pub(super) fn touch(&self) {
         self.touched.set(true);
+    }
+
+    /// The mark as the still-round rule reads it.
+    #[inline(always)]
+    pub(super) fn marked(&self) -> bool {
+        #[cfg(test)]
+        if self.blind.get() {
+            return false;
+        }
+        self.touched.get()
     }
 
     pub(super) fn in_flash(&self, addr: u32) -> bool {
