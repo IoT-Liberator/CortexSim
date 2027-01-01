@@ -5,6 +5,7 @@
 
 pub mod device;
 pub mod dma;
+pub mod irq;
 pub mod pin;
 pub mod signals;
 pub mod time;
