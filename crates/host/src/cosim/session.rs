@@ -4,6 +4,7 @@ use super::json::{obj, Json};
 use super::{BoardEntry, CosimBoard, Setup};
 use crate::elf::{Elf, Segment};
 use crate::reset::AfterReset;
+use cortexsim_core::board::Board;
 use cortexsim_core::chip::ChipDesc;
 use cortexsim_core::cpu::Memory;
 use cortexsim_core::mcu::{Mcu, Stop};
@@ -418,10 +419,7 @@ impl Unit {
     fn put(&mut self, uart: usize, data: &[u8]) -> Result<(), Fail> {
         let (n, base) = self.uart(uart as u64)?;
         let sys = self.mcu().sys.clone();
-        sys.p.st.uart_rx.borrow_mut()[n].extend(data.iter().copied());
-        // Wakes the receiver; it takes its bytes from the queue above.
-        sys.p.rx_byte(&sys, base, 0);
-        Ok(())
+        sys.uart_send(n, base, data).or_else(|e| bad(e.to_string()))
     }
 
     /// The core wrote to a trapped address: hold it there. Everything else
