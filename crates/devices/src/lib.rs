@@ -30,7 +30,7 @@ pub use led_digits::LedDigits;
 pub use ntag213::{Ntag, NtagConfig, Password};
 pub use pms::{CubicAnswers, Pms, PmsConfig};
 pub use pwm_out::PwmOut;
-pub use sgp30::Sgp30;
+pub use sgp30::{RawSignals, Sgp30};
 pub use sht3x::Sht3x;
 pub use sht4x::Sht4x;
 pub use ssd1320::Ssd1320;

@@ -11,7 +11,7 @@
 //! here; this crate adds the devices of its own boards.
 
 pub use cortexsim_devices::{clrc663, ee24, led_digits, ntag213, pms, sgp30, sht3x, sht4x, ssd1320, ssd1327, switch, uart_peer};
-pub use cortexsim_devices::{CubicAnswers, Clrc663, Device, Ee24, Io, LedDigits, Ntag, NtagConfig, Password, Pms, PmsConfig, PwmOut, Sgp30, Sht3x, Sht4x, Ssd1320, Ssd1327, UartPeer};
+pub use cortexsim_devices::{CubicAnswers, Clrc663, Device, Ee24, Io, LedDigits, Ntag, NtagConfig, Password, Pms, PmsConfig, PwmOut, RawSignals, Sgp30, Sht3x, Sht4x, Ssd1320, Ssd1327, UartPeer};
 
 mod chime;
 pub mod fan;
@@ -50,6 +50,17 @@ pub fn particle_sensor(header: u8) -> PmsConfig {
     }
 }
 
+/// The gas sensor as the purifiers start with it: 400 ppm and 0 ppb, a
+/// constant hydrogen signal and an ethanol signal that falls by 100 per
+/// measurement and starts over after 12 (the firmware repository's Renode
+/// model).
+pub fn gas_sensor() -> Sgp30 {
+    let mut s = Sgp30::new();
+    (s.eco2_ppm, s.tvoc_ppb) = (400, 0);
+    s.raw = (0..12).map(|i| RawSignals { hydrogen: 12345, ethanol: 19500 - 100 * i }).collect();
+    s
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -60,6 +71,14 @@ mod tests {
         assert_eq!(t.pages[ntag213::PAGE_CFG0], [0x04, 0x00, 0x00, 0x04]);
         assert_eq!(t.pages[ntag213::PAGE_ACCESS], [0x80, 0x05, 0x00, 0x00]);
         assert_eq!(t.pack, [0x80, 0x80]);
+    }
+
+    #[test]
+    fn the_gas_sensor_repeats_its_raw_signals_every_12() {
+        let s = gas_sensor();
+        assert_eq!((s.eco2_ppm, s.tvoc_ppb, s.raw.len()), (400, 0, 12));
+        assert_eq!((s.raw[0].ethanol, s.raw[1].ethanol, s.raw[11].ethanol), (19500, 19400, 18400));
+        assert!(s.raw.iter().all(|r| r.hydrogen == 12345));
     }
 
     #[test]
