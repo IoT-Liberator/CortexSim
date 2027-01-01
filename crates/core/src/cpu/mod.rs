@@ -26,6 +26,8 @@ mod isa_tests;
 mod census;
 #[cfg(test)]
 mod diffuzz;
+#[cfg(test)]
+mod still_tests;
 
 pub use regs::Regs;
 pub use mem::{FlatMemory, Memory};
@@ -251,6 +253,7 @@ impl Cpu {
     /// handler from the vector table (VTOR), enters handler mode on MSP and
     /// sets EXC_RETURN in LR. Nesting works the same way from handler mode.
     pub fn take_exception(&mut self, sys: &WasmSystem, mem: &mut FlatMemory, irq: i32) {
+        mem.touch();
         let vector = (16 + irq) as u32;
         if let Some(l) = self.exc_log.as_mut() {
             l.push((irq, self.regs.r[15], self.regs.r[13]));
@@ -374,6 +377,7 @@ impl Cpu {
         exc: u32,
         pc: u32,
     ) -> bool {
+        mem.touch();
         let base = exc | 0x10;
         let extended = exc & 0x10 == 0;
         let ok_base = base == EXC_RETURN_HANDLER || base == EXC_RETURN_MSP || base == EXC_RETURN_PSP;

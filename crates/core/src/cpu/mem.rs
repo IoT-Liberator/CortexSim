@@ -64,6 +64,10 @@ pub struct FlatMemory {
     pub boot_alias: bool,
     /// Base of a second read window onto the flash (RTL8762C).
     pub flash_mirror: Option<u32>,
+    /// Set by everything that keeps a round of a loop from being still:
+    /// any store, a load outside flash and RAM, and any change to CPU state
+    /// beyond r0-r15 and xPSR. A new such path must set it.
+    pub(crate) touched: Cell<bool>,
     /// The system this memory belongs to: peripheral windows, the MPU and
     /// watchpoints are reached through it.
     pub(crate) sys: Rc<WasmSystem>,
@@ -82,8 +86,14 @@ impl FlatMemory {
             bad: Cell::new(None),
             boot_alias: false,
             flash_mirror: None,
+            touched: Cell::new(false),
             sys,
         }
+    }
+
+    #[inline(always)]
+    pub(super) fn touch(&self) {
+        self.touched.set(true);
     }
 
     pub(super) fn in_flash(&self, addr: u32) -> bool {
@@ -233,6 +243,7 @@ impl Memory for FlatMemory {
 
     fn read16(&self, addr: u32) -> u16 {
         if is_periph(addr) {
+            self.touch();
             return self.sys.p.read(&self.sys, addr, 2) as u16;
         }
         // Gates armed (MPU enforcement / GDB watchpoints): exact per-byte
@@ -277,6 +288,7 @@ impl Memory for FlatMemory {
         // Single region resolve: fetches run every instruction, and the old
         // body paid 3x is_periph + 2x raw byte paths per halfword.
         if is_periph(addr) {
+            self.touch();
             return self.sys.p.read(&self.sys, addr, 2) as u16;
         }
         if self.in_flash(addr) {
@@ -311,6 +323,7 @@ impl Memory for FlatMemory {
             return u32::from((self.read8(byte) >> bit) & 1);
         }
         if is_periph(addr) {
+            self.touch();
             return self.sys.p.read(&self.sys, addr, 4);
         }
         // One region resolve per word (old body: 4x gated byte reads).
@@ -356,6 +369,7 @@ impl Memory for FlatMemory {
         0
     }
     fn write8(&mut self, addr: u32, v: u8) {
+        self.touch();
         // MPU data-write gate (denials drop the store).
         if self.sys.mpu_gate_on() {
             core::hint::cold_path();
@@ -377,6 +391,7 @@ impl Memory for FlatMemory {
     }
 
     fn write8_raw(&mut self, addr: u32, v: u8) {
+        self.touch();
         if is_periph(addr) {
             return self.write8_periph_cold(addr, v);
         }
@@ -384,6 +399,7 @@ impl Memory for FlatMemory {
     }
 
     fn write16(&mut self, addr: u32, v: u16) {
+        self.touch();
         if is_periph(addr) {
             self.sys.p.write(&self.sys, addr, 2, v as u32);
             return;
@@ -433,6 +449,7 @@ impl Memory for FlatMemory {
         self.mark_bad(addr, 2, true);
     }
     fn write32(&mut self, addr: u32, v: u32) {
+        self.touch();
         if (0x2200_0000..0x2400_0000).contains(&addr) {
             if self.sys.p.rtl.on {
                 return self.mark_bad(addr, 4, true);
@@ -595,6 +612,7 @@ impl FlatMemory {
             if addr < self.flash.len() as u32 {
                 self.flash[addr as usize].get()
             } else {
+                self.touch();
                 self.sys.p.read(&self.sys, addr, 1) as u8
             }
         } else {
@@ -638,6 +656,7 @@ impl FlatMemory {
     #[cold]
     #[inline(never)]
     fn mark_bad(&self, addr: u32, len: u32, write: bool) {
+        self.touch();
         let last = addr.wrapping_add(len - 1);
         self.bad.set(Some(last));
         let addr = if self.sys.p.rtl.on { addr } else { last };
@@ -698,6 +717,7 @@ impl FlatMemory {
     #[cold]
     #[inline(never)]
     fn read8_periph_cold(&self, addr: u32) -> u8 {
+        self.touch();
         // Single width-1 model read (mirrors the JS memReadHook, which
         // takes the low byte). The model aligns internally.
         self.sys.p.read(&self.sys, addr, 1) as u8
