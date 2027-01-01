@@ -5,22 +5,52 @@
 //!
 //! - Plantower commands (`42 4D cmd dh dl sum`): 0xE4 sleep (00) / wake
 //!   (01), 0xE1 passive (00) / active (01), 0xE2 read in passive mode;
-//! - the header-0x43 kind is the Cubic PM2008MZ of the bench unit: it also
-//!   answers Cubic read requests (`11 LEN CMD .. CS`: 0x1E version, 0x1F
-//!   serial number, 0x07 calibration, 0x0B measurement without data), and
-//!   its first request stops its stream until a low pulse of at least
-//!   1 s on the SET line (bench, 2026-12-04, DRIVER_PMS.md);
+//! - the header-0x43 kind is a Cubic PM2008MZ: it also answers Cubic read
+//!   requests (`11 LEN CMD .. CS`: 0x1E version, 0x1F serial number, 0x07
+//!   calibration, 0x0B measurement without data), and its first request
+//!   stops its stream until a low pulse of at least 1 s on the SET line
+//!   (observed on a real sensor);
 //! - the SET line low puts a Plantower sensor to sleep; it streams again
 //!   `wake_ms` after SET goes high.
 //!
-//! The serial number is synthetic. Scriptable faults: corrupt checksum,
-//! garbage bytes, truncated frames, silence.
+//! What a particular sensor reports (frame kind, readings, answers to Cubic
+//! requests) is the consumer's [`PmsConfig`]. Scriptable faults: corrupt
+//! checksum, garbage bytes, truncated frames, silence.
 
 use super::{Device, Io};
 use cortexsim_core::f4::PinEvent;
 use std::collections::VecDeque;
 
 const PS_PER_MS: u64 = 1_000_000_000;
+
+/// The payload of the answer to each Cubic request; empty by default.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CubicAnswers {
+    /// To 0x1E (version).
+    pub version: Vec<u8>,
+    /// To 0x1F (serial number).
+    pub serial: Vec<u8>,
+    /// To 0x07 (calibration).
+    pub calibration: Vec<u8>,
+}
+
+/// What a particular sensor reports. The default is a Plantower sensor
+/// (frame kind 0x42) that reads zero and has no Cubic answers.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PmsConfig {
+    /// Frame kind byte: 0x42, 0x43 (Cubic) or 0x44.
+    pub header: u8,
+    pub pm1: u16,
+    pub pm25: u16,
+    pub pm10: u16,
+    pub cubic: CubicAnswers,
+}
+
+impl Default for PmsConfig {
+    fn default() -> Self {
+        PmsConfig { header: 0x42, pm1: 0, pm25: 0, pm10: 0, cubic: CubicAnswers::default() }
+    }
+}
 
 pub struct Pms {
     pub uart: usize,
@@ -36,6 +66,7 @@ pub struct Pms {
     /// Data words 4-13: what they mean depends on the sensor (H44 frames
     /// carry a coarse index in word 4 and a flag in word 13).
     pub words: [u16; 10],
+    pub cubic: CubicAnswers,
     pub period_ms: u64,
     pub enabled: bool,
     pub corrupt_checksum: bool,
@@ -58,17 +89,19 @@ pub struct Pms {
 }
 
 impl Pms {
-    pub fn new(uart: usize, uart_base: u32, set_pin: (u8, u8)) -> Self {
+    pub fn new(uart: usize, uart_base: u32, set_pin: (u8, u8), config: PmsConfig) -> Self {
+        let PmsConfig { header, pm1, pm25, pm10, cubic } = config;
         Pms {
             uart,
             uart_base,
             set_pin,
             baud: 9600,
-            header: 0x42,
-            pm1: 0,
-            pm25: 86,
-            pm10: 0,
+            header,
+            pm1,
+            pm25,
+            pm10,
             words: [0; 10],
+            cubic,
             period_ms: 1000,
             enabled: true,
             corrupt_checksum: false,
@@ -87,7 +120,7 @@ impl Pms {
         }
     }
 
-    /// Asleep until the SET line rises: for a line that the firmware may
+    /// Asleep until the SET line rises: for a line that the host may
     /// hold low from the start, which is no change of its level.
     pub fn start_asleep(&mut self) {
         self.awake = false;
@@ -103,7 +136,7 @@ impl Pms {
         f[1] = 0x4D;
         f[3] = 0x1C;
         // Data words 1-3 (standard particle, CF=1): PM1.0, PM2.5, PM10;
-        // the other ten words are zero by default, as in the Renode model.
+        // the other ten words are zero by default.
         for (i, v) in [self.pm1, self.pm25, self.pm10].iter().chain(&self.words).enumerate() {
             f[4 + 2 * i] = (v >> 8) as u8;
             f[5 + 2 * i] = *v as u8;
@@ -138,9 +171,9 @@ impl Pms {
 
     fn cubic_answer(&mut self, now_ps: u64, cmd: u8) {
         let data: Vec<u8> = match cmd {
-            0x1E => b"PM V3.01.1.01".to_vec(),
-            0x1F => vec![0, 0, 0, 1, 0, 2, 0, 3, 0, 4],
-            0x07 => vec![115],
+            0x1E => self.cubic.version.clone(),
+            0x1F => self.cubic.serial.clone(),
+            0x07 => self.cubic.calibration.clone(),
             0x0B => vec![],
             _ => return,
         };
@@ -272,19 +305,23 @@ impl Device for Pms {
 mod tests {
     use super::*;
 
+    fn sensor(config: PmsConfig) -> Pms {
+        Pms::new(6, 0, (0, 15), config)
+    }
+
     #[test]
     fn plantower_frame_layout_and_sum() {
-        let p = Pms::new(6, 0, (0, 15));
+        let p = sensor(PmsConfig { pm25: 1234, ..PmsConfig::default() });
         let f = p.frame();
         assert_eq!(&f[..4], &[0x42, 0x4D, 0x00, 0x1C]);
-        assert_eq!((f[6] as u16) << 8 | f[7] as u16, 86);
+        assert_eq!((f[6] as u16) << 8 | f[7] as u16, 1234);
         let sum: u32 = f[..30].iter().map(|&b| b as u32).sum();
         assert_eq!((f[30] as u32) << 8 | f[31] as u32, sum);
     }
 
     #[test]
     fn bytes_are_paced_at_the_character_time() {
-        let mut p = Pms::new(6, 0, (0, 15));
+        let mut p = sensor(PmsConfig::default());
         p.send(0, &[1, 2, 3]);
         let t: Vec<u64> = p.tx.iter().map(|b| b.0).collect();
         assert_eq!(t[1] - t[0], 1_041_666_666);
@@ -293,21 +330,22 @@ mod tests {
 
     #[test]
     fn cubic_request_stops_the_stream_and_answers() {
-        let mut p = Pms::new(6, 0, (0, 15));
-        p.header = 0x43;
+        let cubic = CubicAnswers { serial: vec![9, 8, 7, 6, 5, 4, 3, 2, 1, 0], ..CubicAnswers::default() };
+        let mut p = sensor(PmsConfig { header: 0x43, cubic, ..PmsConfig::default() });
         for b in [0x11, 0x01, 0x1F, 0xCF] {
             p.receive(0, b);
         }
         assert!(p.stopped_by_request);
         let a: Vec<u8> = p.tx.iter().map(|b| b.1).collect();
         assert_eq!(&a[..3], &[0x16, 0x0B, 0x1F]);
+        assert_eq!(a[3..a.len() - 1], [9, 8, 7, 6, 5, 4, 3, 2, 1, 0]);
         assert_eq!(a.iter().map(|&b| b as u32).sum::<u32>() % 256, 0);
     }
 
     #[test]
     fn a_sensor_started_asleep_waits_for_its_line() {
         let m = cortexsim_core::mcu::Mcu::new(&cortexsim_core::chip::STM32F412RE);
-        let mut p = Pms::new(6, 0, (0, 15));
+        let mut p = sensor(PmsConfig::default());
         p.start_asleep();
         assert_eq!(p.next_ps(), None);
         p.pin(&Io::new(&m.sys), &PinEvent { cycle: 0, port: 0, pin: 15, level: true });
@@ -316,7 +354,7 @@ mod tests {
 
     #[test]
     fn plantower_sleep_command() {
-        let mut p = Pms::new(6, 0, (0, 15));
+        let mut p = sensor(PmsConfig::default());
         let mut c = vec![0x42, 0x4D, 0xE4, 0x00, 0x00];
         let s: u32 = c.iter().map(|&b| b as u32).sum();
         c.extend([(s >> 8) as u8, s as u8]);

@@ -14,7 +14,7 @@ use crate::devices::fan::{Fan, FanParams};
 use crate::devices::led_digits::Wires;
 use crate::devices::switch::Switch;
 use crate::devices::{
-    clrc663, filter_tag, touch_keys, Chime, Clrc663, Device, Ee24, Io, LedDigits, Ntag, Password, Pms, PwmOut, Sgp30, Sht3x, Sht4x, Ssd1320, Ssd1327, TouchKeys, UartPeer,
+    clrc663, filter_tag, particle_sensor, touch_keys, Chime, Clrc663, Device, Ee24, Io, LedDigits, Ntag, Password, Pms, PwmOut, Sgp30, Sht3x, Sht4x, Ssd1320, Ssd1327, TouchKeys, UartPeer,
 };
 use crate::elf::{Elf, Segment};
 use crate::miio::MiioHost;
@@ -734,10 +734,9 @@ impl ProductBoard {
         hub.pin_events.borrow_mut().clear();
 
         let set = if opts.pms_control { p.particle_control } else { NONE };
-        let pms = Rc::new(RefCell::new(Pms::new(p.particles, p.uart_base(p.particles), set)));
+        let pms = Rc::new(RefCell::new(Pms::new(p.particles, p.uart_base(p.particles), set, particle_sensor(0x44))));
         {
             let mut s = pms.borrow_mut();
-            s.header = 0x44;
             s.period_ms = opts.pms_period_ms;
             if set != NONE {
                 s.start_asleep();

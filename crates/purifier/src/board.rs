@@ -6,7 +6,7 @@
 
 use crate::devices::fan::{Fan, FanParams};
 use crate::devices::switch::Switch;
-use crate::devices::{Clrc663, filter_tag, Device, Ee24, Io, Ntag, Password, Pms, PwmOut, Ssd1327, Sht3x, Touch};
+use crate::devices::{Clrc663, filter_tag, particle_sensor, Device, Ee24, Io, Ntag, Password, Pms, PwmOut, Ssd1327, Sht3x, Touch};
 use crate::elf::Elf;
 use crate::miio::MiioHost;
 use cortexsim_core::chip::STM32F412RE;
@@ -219,7 +219,7 @@ impl Board {
         hub.drive_pin(&sys, 0, 0, Some(false));
         hub.pin_events.borrow_mut().clear();
         // PM sensor on USART6, SET line PA15.
-        let pms = Rc::new(RefCell::new(Pms::new(6, USART6, (0, 15))));
+        let pms = Rc::new(RefCell::new(Pms::new(6, USART6, (0, 15), particle_sensor(0x42))));
         pms.borrow_mut().period_ms = opts.pms_period_ms;
         let buzzer = Rc::new(RefCell::new(PwmOut::new(2, 8)));
         let leds = [(0, 6), (0, 7), (1, 0)].map(|(p, n)| Rc::new(RefCell::new(PwmOut::new(p, n))));
