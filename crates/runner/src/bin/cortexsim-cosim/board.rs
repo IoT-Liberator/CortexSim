@@ -7,7 +7,6 @@ use cortexsim_core::board::Board as _;
 use cortexsim_core::chip::STM32F412RE;
 use cortexsim_core::f4::rcc::{CSR_IWDGRSTF, CSR_PINRSTF, CSR_SFTRSTF};
 use cortexsim_core::mcu::{Mcu, Stop};
-use cortexsim_core::soc::Context as _;
 use cortexsim_core::system::System;
 use cortexsim_devices::switch::Switch;
 use cortexsim_devices::{Device, Devices, Ee24, Io, Output, Sht3x};
