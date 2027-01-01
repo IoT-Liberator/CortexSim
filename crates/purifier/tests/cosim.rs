@@ -116,8 +116,13 @@ fn the_python_client() {
     python("test_purifier_cosim", &[("CORTEXSIM_COSIM_PROBE", p)]);
 }
 
-/// Needs the images e2e_update.rs names (`PEMU_E2E_*`); skipped without.
+/// Needs the inputs e2e_update.rs names; without them the Python side would
+/// skip and this test would pass having run nothing, so it fails instead.
 #[test]
+#[ignore = "needs PEMU_E2E_*"]
 fn the_3h_update_through_the_python_client() {
+    for name in ["PEMU_E2E_STANDIN_DIR", "PEMU_E2E_APP_SLOT", "PEMU_E2E_APP_KEY", "PEMU_E2E_HOST"] {
+        assert!(std::env::var_os(name).is_some_and(|v| !v.is_empty()), "{name} is not set");
+    }
     python("test_cosim_update", &[]);
 }
