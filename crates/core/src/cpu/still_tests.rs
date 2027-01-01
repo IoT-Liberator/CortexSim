@@ -103,61 +103,83 @@ fn same(code: &[u16], budgets: &[u32], setup: &dyn Fn(&mut Machine)) -> u64 {
     same_with(code, CODE, budgets, setup, &|_, _| {})
 }
 
-/// Every budget around a few rounds, then repeated batches.
-fn sweep(code: &[u16], setup: &dyn Fn(&mut Machine)) -> u64 {
-    let mut skipped = 0;
-    for budget in 1..=60 {
-        skipped += same(code, &[budget, budget, 2, 1, 5], setup);
+/// Every budget around a few rounds, then repeated batches: the rounds
+/// skipped at budgets 1..=60, and last in the batches.
+fn sweep(code: &[u16], setup: &dyn Fn(&mut Machine)) -> Vec<u64> {
+    let mut skipped: Vec<u64> = (1..=60).map(|b| same(code, &[b, b, 2, 1, 5], setup)).collect();
+    skipped.push(same(code, &[128, 128, 128, 1000], setup));
+    skipped
+}
+
+/// With 20 instructions in a slice, every short still loop is skipped.
+#[track_caller]
+fn skips_from_20(skipped: &[u64]) {
+    for (i, &n) in skipped.iter().enumerate().skip(19) {
+        assert!(n > 0, "budget {}", i + 1);
     }
-    skipped + same(code, &[128, 128, 128, 1000], setup)
+}
+
+#[track_caller]
+fn never_skips(skipped: &[u64]) {
+    for (i, &n) in skipped.iter().enumerate() {
+        assert_eq!(n, 0, "budget {}", i + 1);
+    }
 }
 
 fn none(_: &mut Machine) {}
 
 #[test]
 fn branch_to_itself() {
-    assert!(sweep(&[0xE7FE], &none) > 0);
+    skips_from_20(&sweep(&[0xE7FE], &none));
 }
 
 #[test]
 fn still_loops_are_skipped() {
     // ldr r0,[r1]; cmp r0,#0; beq
     let poll: &[u16] = &[0x6808, 0x2800, 0xD0FC];
-    assert!(sweep(poll, &none) > 0, "RAM");
+    skips_from_20(&sweep(poll, &none));
     let flash = |m: &mut Machine| {
         m.mem.load(&[0; 4], CODE + 0x100);
         m.cpu.regs.r[1] = CODE + 0x100;
     };
-    assert!(sweep(poll, &flash) > 0, "flash");
+    skips_from_20(&sweep(poll, &flash));
     // cmp r0,#0; it eq; moveq r2,#0; b
-    assert!(sweep(&[0x2800, 0xBF08, 0x2200, 0xE7FB], &none) > 0, "IT");
+    skips_from_20(&sweep(&[0x2800, 0xBF08, 0x2200, 0xE7FB], &none));
     // ldm.w r1,{r2,r3}; b
-    assert!(sweep(&[0xE891, 0x000C, 0xE7FC], &none) > 0, "LDM");
+    skips_from_20(&sweep(&[0xE891, 0x000C, 0xE7FC], &none));
     // ldr r0,[r1]; ldr r2,[r1,#4]; cmp r0,r2; bne.n +0; cmp r0,#0; beq
-    assert!(sweep(&[0x6808, 0x684A, 0x4290, 0xD1FF, 0x2800, 0xD0F9], &none) > 0, "fused");
+    skips_from_20(&sweep(&[0x6808, 0x684A, 0x4290, 0xD1FF, 0x2800, 0xD0F9], &none));
 }
 
 #[test]
 fn calls_inside_the_round() {
     // bl leaf; b; leaf: ldr r0,[r1]; bx lr
-    assert!(sweep(&[0xF000, 0xF801, 0xE7FC, 0x6808, 0x4770], &none) > 0);
+    skips_from_20(&sweep(&[0xF000, 0xF801, 0xE7FC, 0x6808, 0x4770], &none));
     // leaf: ldr r0,[r1]; bx lr; entry: bl leaf; b entry
     let below: &[u16] = &[0x6808, 0x4770, 0xF7FF, 0xFFFC, 0xE7FC];
-    assert!(sweep(below, &|m| m.cpu.regs.r[15] = (CODE + 4) | 1) > 0);
+    skips_from_20(&sweep(below, &|m| m.cpu.regs.r[15] = (CODE + 4) | 1));
 }
 
 #[test]
 fn a_loop_in_a_loop() {
     // movs r2,#3; subs r2,#1; bne; ldr r0,[r1]; b
-    sweep(&[0x2203, 0x3A01, 0xD1FD, 0x6808, 0xE7FA], &none);
+    let skipped = sweep(&[0x2203, 0x3A01, 0xD1FD, 0x6808, 0xE7FA], &none);
+    // Only one place is remembered. An inner target is replaced by each inner
+    // arrival, with r2 at 2 and then at 1, so outer rounds (9 instructions)
+    // are skipped only in a slice whose first backward jump is the outer one:
+    // here in the second slice of four budgets out of nine, from 23 on.
+    let by_budget: Vec<u64> = (1..=60).map(|b| if b >= 23 && (b - 23) % 9 < 4 { (b - 23) / 9 + 1 } else { 0 }).collect();
+    assert_eq!(skipped[..60], by_budget);
+    // The batches [128, 128, 128, 1000].
+    assert_eq!(skipped[60], 109);
 }
 
 #[test]
 fn counting_and_changing_flags_are_not_still() {
     // adds r0,#1; b
-    assert_eq!(sweep(&[0x3001, 0xE7FD], &none), 0);
+    never_skips(&sweep(&[0x3001, 0xE7FD], &none));
     // bcs L; cmp r0,r0; b top; L: cmp r0,#1; b top
-    assert_eq!(sweep(&[0xD201, 0x4280, 0xE7FC, 0x2801, 0xE7FA], &none), 0);
+    never_skips(&sweep(&[0xD201, 0x4280, 0xE7FC, 0x2801, 0xE7FA], &none));
 }
 
 /// Rounds that leave registers and flags alone but do something else.
@@ -425,4 +447,71 @@ fn check_sees_a_store_the_marks_miss() {
 fn check_sees_a_special_register_the_marks_miss() {
     // mrs r0,psp; adds r0,#4; msr psp,r0; movs r0,#0; b
     check_a_wrong_proof(&[0xF3EF, 0x8009, 0x3004, 0xF380, 0x8809, 0x2000, 0xE7F8]);
+}
+
+#[test]
+fn a_load_through_the_bit_band_alias_is_still() {
+    let alias = |m: &mut Machine| m.cpu.regs.r[1] = 0x2200_0000 + (WORD - RAM) * 32;
+    // ldr r0,[r1]; cmp r0,#0; beq
+    skips_from_20(&sweep(&[0x6808, 0x2800, 0xD0FC], &alias));
+}
+
+/// The vector of exception `number` points at a handler of `bx lr` at 0x80.
+fn returning_handler(m: &mut Machine, number: u32) {
+    m.mem.load(&(CODE + 0x81).to_le_bytes(), CODE + number * 4);
+    m.mem.load(&0x4770u16.to_le_bytes(), CODE + 0x80);
+}
+
+#[test]
+fn rounds_with_svc_are_not_skipped() {
+    let svc = |m: &mut Machine| {
+        m.cpu.deliver_irqs = true;
+        returning_handler(m, 11);
+    };
+    // svc #0; b
+    for budget in [31, 128] {
+        assert_eq!(same_with(&[0xDF00, 0xE7FD], CODE + 0x100, &[budget; 3], &svc, &|_, _| {}), 0);
+    }
+}
+
+#[test]
+fn rounds_with_udf_are_not_skipped() {
+    // HardFault returns to the UDF, which faults again.
+    let udf = |m: &mut Machine| {
+        m.cpu.deliver_irqs = true;
+        returning_handler(m, 3);
+    };
+    for budget in [31, 128] {
+        assert_eq!(same_with(&[0xDE00], CODE + 0x100, &[budget; 3], &udf, &|_, _| {}), 0);
+    }
+}
+
+#[test]
+fn an_interrupt_inside_a_slice_ends_the_wait() {
+    // str r5,[r3] pends IRQ6; ldr r0,[r1]; cmp r0,#0; beq; movs r4,#1; b .
+    let code: &[u16] = &[0x601D, 0x6808, 0x2800, 0xD0FC, 0x2401, 0xE7FE];
+    let pending = |m: &mut Machine| {
+        handler(m);
+        m.cpu.regs.r[3] = 0xE000_E200;
+        m.cpu.regs.r[5] = 1 << 6;
+    };
+    assert!(same_with(code, CODE + 0x100, &[128], &pending, &|_, _| {}) > 0);
+    let mut m = machine(code, CODE + 0x100, StillRounds::Skip);
+    pending(&mut m);
+    slice(&mut m, 128);
+    assert_eq!((m.cpu.regs.r[4], m.cpu.ipsr, m.mem.read32(WORD)), (1, 0, 1), "entered and returned");
+}
+
+#[test]
+fn rounds_with_an_fp_load_or_store_are_not_skipped() {
+    let fp = |m: &mut Machine| {
+        m.cpu.fpu = true;
+        m.sys.p.write(m.sys, 0xE000_ED88, 4, 0x00F0_0000);
+    };
+    // vldr s0,[r1]; b   and   vstr s0,[r1]; b
+    for code in [[0xED91, 0x0A00, 0xE7FC], [0xED81, 0x0A00, 0xE7FC]] {
+        for budget in [31, 128] {
+            assert_eq!(same(&code, &[budget; 3], &fp), 0, "{code:x?}");
+        }
+    }
 }
