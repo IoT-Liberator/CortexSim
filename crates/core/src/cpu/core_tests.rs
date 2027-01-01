@@ -828,6 +828,7 @@ fn systick_val_moves_mid_batch() {
 /// WFI fast-forward: one rustcpu_run slice spans the whole sleep to the
 /// next SysTick deadline (credited as executed instructions), and the
 /// driver's process_batch then pends the tick that wakes the core.
+#[cfg(feature = "stm32f1")]
 #[test]
 fn wfi_run_fast_forwards_to_next_systick() {
     let _held = crate::test_util::lock();

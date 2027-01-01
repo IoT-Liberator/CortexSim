@@ -1,9 +1,11 @@
-//! ARMv6-M core tests on the STM32F030C8, expectations from DDI 0419.
+//! ARMv6-M core tests on a Cortex-M0 without a family, expectations from
+//! DDI 0419.
 
-use crate::chip::STM32F030C8;
+use crate::chip::bare::CORTEX_M0;
+use crate::chip::ChipDesc;
 use crate::cpu::Memory;
-use crate::f0::testkit::{errors, run, w};
 use crate::mcu::{Mcu, Stop};
+use crate::test_util::machine::{errors, run, w};
 
 const CODE: u32 = 0x0800_0100;
 const HANDLERS: u32 = 0x0800_0800;
@@ -13,7 +15,11 @@ const SPIN: u16 = 0xE7FE;
 /// `code` at CODE; the handler of vector n is at HANDLERS + 16 n and spins,
 /// or is what `handlers` gives.
 fn prog(code: &[u16], handlers: &[(u32, &[u16])]) -> Mcu {
-    let mut m = Mcu::new(&STM32F030C8);
+    prog_on(&CORTEX_M0, code, handlers)
+}
+
+fn prog_on(chip: &'static ChipDesc, code: &[u16], handlers: &[(u32, &[u16])]) -> Mcu {
+    let mut m = Mcu::new(chip);
     let mut img = vec![0xFFu8; 0x1000];
     let mut put = |a: u32, h: u16| img[a as usize..a as usize + 2].copy_from_slice(&h.to_le_bytes());
     let mut word = |a: u32, v: u32| {
@@ -227,10 +233,19 @@ fn wfi_wakes_with_primask_set_without_taking_the_interrupt() {
 }
 
 #[test]
-fn vectors_follow_the_memory_remap() {
-    let mut m = prog(&[], &[]);
+fn there_is_no_vtor_and_flash_is_at_zero() {
+    let m = prog(&[], &[]);
     w(&m, 0xE000_ED08, 0x2000_0000);
     assert_eq!(m.sys.p.read(&m.sys, 0xE000_ED08, 4), 0, "no VTOR");
+    let m2 = exec(&[0x6801], &[0], 1);
+    assert_eq!(m2.cpu.regs.r[1], 0x2000_1000, "flash at 0");
+}
+
+/// SYSCFG of the STM32F0 puts SRAM at address 0, and the vectors with it.
+#[cfg(feature = "stm32f0")]
+#[test]
+fn vectors_follow_the_memory_remap() {
+    let mut m = prog_on(&crate::chip::STM32F030C8, &[], &[]);
     m.mem.write32(0x2000_0000 + 16 * 4, HANDLERS + 16 * 20 | 1);
     w(&m, 0x4002_1018, 1);
     w(&m, 0x4001_0000, 3);
@@ -238,8 +253,6 @@ fn vectors_follow_the_memory_remap() {
     w(&m, 0xE000_E200, 1);
     run(&mut m, 2);
     assert_eq!((m.cpu.ipsr, m.cpu.regs.r[15]), (16, HANDLERS + 16 * 20 | 1));
-    let m2 = exec(&[0x6801], &[0], 1);
-    assert_eq!(m2.cpu.regs.r[1], 0x2000_1000, "flash at 0");
 }
 
 #[test]
@@ -274,7 +287,7 @@ fn a_busy_flash_stalls_fetches_but_not_ram_code() {
 
 mod scs {
     use super::*;
-    use crate::f0::testkit::r;
+    use crate::test_util::machine::r;
 
     #[test]
     fn systick_counts_reloads_and_flags() {

@@ -368,11 +368,10 @@ fn waiting_firmware() -> Vec<u8> {
 const SYSTICK_CTRL: u32 = 0xE000_E010;
 const SYSTICK_LOAD: u32 = 0xE000_E014;
 
-#[cfg(feature = "stm32f4")]
 #[test]
 fn run_until_ends_a_still_wait_as_executing_it_does() {
     let run = |mode| {
-        let mut m = crate::mcu::Mcu::new(&crate::chip::STM32F412RE);
+        let mut m = crate::mcu::Mcu::new(&crate::chip::bare::CORTEX_M4F);
         m.load(&waiting_firmware(), CODE);
         m.start_at_vector_table(CODE);
         m.sys.p.write(&m.sys, SYSTICK_LOAD, 4, 999);
@@ -397,6 +396,7 @@ fn run_until_ends_a_still_wait_as_executing_it_does() {
     }
 }
 
+#[cfg(feature = "stm32f1")]
 #[test]
 fn batches_of_128_end_a_still_wait_as_executing_it_does() {
     let run = |mode| {
@@ -517,6 +517,7 @@ fn rounds_with_an_fp_load_or_store_are_not_skipped() {
     }
 }
 
+#[cfg(feature = "stm32f1")]
 #[test]
 fn the_host_sets_the_rule_on_the_old_road() {
     let mut m = crate::Mcu::new();

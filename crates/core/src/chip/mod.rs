@@ -29,6 +29,9 @@ pub use rtl8762c::RTL8762CMF;
 #[cfg(feature = "rtl8762c")]
 pub(crate) use rtl8762c::REGIONS as RTL8762C_REGIONS;
 
+#[cfg(test)]
+pub(crate) mod bare;
+
 use crate::soc::Rates;
 
 /// The CPU core of a chip.
@@ -58,6 +61,11 @@ pub enum Family {
     /// Realtek RTL8762C: Synopsys DesignWare blocks on a Cortex-M4F.
     #[cfg(feature = "rtl8762c")]
     Rtl8762c,
+    /// The test chips without a family.
+    #[cfg(test)]
+    Bare,
+    #[cfg(test)]
+    BareM0,
 }
 
 /// Which model serves a peripheral window: a block of the list it is from.

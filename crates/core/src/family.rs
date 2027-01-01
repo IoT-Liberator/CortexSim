@@ -138,6 +138,10 @@ pub(crate) fn of(family: Family) -> &'static dyn Descriptor {
         Family::Gd32F30x => &crate::gd32f30x::Gd32F30x,
         #[cfg(feature = "rtl8762c")]
         Family::Rtl8762c => &crate::rtl8762c::Rtl8762c,
+        #[cfg(test)]
+        Family::Bare => &crate::chip::bare::Bare,
+        #[cfg(test)]
+        Family::BareM0 => &crate::chip::bare::BareM0,
     }
 }
 

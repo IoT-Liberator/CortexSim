@@ -1109,33 +1109,21 @@ pub fn pwr_estimate_ua(mode: u32, sysclk_hz: u32, lpds: bool) -> u32 {
 }
 
 /// The crate's tests were written against a process-wide emulator: free
-/// functions such as `init()` and `sys()`. Here each test thread gets an
-/// `Mcu` of its own behind those same names, so the tests run unchanged and
-/// no longer need a lock to keep them apart.
-#[cfg(all(test, feature = "stm32f1"))]
+/// functions such as `init()` and `sys()`. Here each test thread gets a
+/// system of its own behind those same names, so the tests run unchanged and
+/// no longer need a lock to keep them apart. With the F103 road it is the one
+/// of an [`Mcu`]; without, a bare system with the same peripheral map.
+#[cfg(test)]
 #[allow(dead_code)]
 pub(crate) mod test_util {
     use crate::cpu::mem::FlatMemory;
     use crate::system::WasmSystem;
-    use crate::{Mcu, VmEvent};
-    use std::cell::{Cell, RefCell};
+    use std::cell::RefCell;
     use std::rc::Rc;
 
     thread_local! {
-        static CURRENT: Cell<*mut Mcu> = const { Cell::new(std::ptr::null_mut()) };
         /// The system `flat_memory` attaches new guest memory to.
         static SYSTEM: RefCell<Option<Rc<WasmSystem>>> = const { RefCell::new(None) };
-    }
-
-    /// This test thread's emulator. Created on first use and never freed:
-    /// tests keep `'static` references into it, as they did into the global.
-    pub(crate) fn mcu() -> &'static mut Mcu {
-        CURRENT.with(|current| {
-            if current.get().is_null() {
-                current.set(Box::leak(Box::new(Mcu::new())));
-            }
-            unsafe { &mut *current.get() }
-        })
     }
 
     fn adopt(sys: &Rc<WasmSystem>) {
@@ -1145,15 +1133,15 @@ pub(crate) mod test_util {
     }
 
     pub(crate) fn sys() -> &'static WasmSystem {
-        let m = mcu();
-        adopt(&m.sys);
-        unsafe { &*Rc::as_ptr(&m.sys) }
+        let sys = current();
+        adopt(&sys);
+        unsafe { &*Rc::as_ptr(&sys) }
     }
 
     /// Start the test from a brand-new emulator. Used to take the lock that
     /// serialized tests of the process-wide one.
     pub(crate) fn lock() {
-        CURRENT.with(|current| current.set(Box::leak(Box::new(Mcu::new()))));
+        renew();
         sys();
     }
 
@@ -1176,12 +1164,7 @@ pub(crate) mod test_util {
     }
 
     pub(crate) fn init() {
-        mcu().init();
-        sys();
-    }
-
-    pub(crate) fn init_svd(svd_xml: &str) {
-        mcu().init_svd(svd_xml);
+        reinit();
         sys();
     }
 
@@ -1191,396 +1174,493 @@ pub(crate) mod test_util {
         sys.intr.borrow_mut().next(sys)
     }
 
-    pub(crate) fn set_dbg_idcode(code: u32) {
-        mcu().set_dbg_idcode(code)
-    }
-    pub(crate) fn board_nrst() -> u32 {
-        mcu().board_nrst()
-    }
-    pub(crate) fn reset_ext_devices() {
-        mcu().reset_ext_devices()
-    }
-    pub(crate) fn periph_peek(addr: u32) -> Option<u32> {
-        mcu().periph_peek(addr)
-    }
-    pub(crate) fn periph_read(addr: u32, width: u32) -> u32 {
-        mcu().periph_read(addr, width)
-    }
-    pub(crate) fn periph_write(addr: u32, width: u32, value: u32) {
-        mcu().periph_write(addr, width, value)
-    }
-    pub(crate) fn dma_absorb_periph(addr: u32, size: u32) -> Vec<u8> {
-        mcu().dma_absorb_periph(addr, size)
-    }
-    pub(crate) fn dma_push_periph(addr: u32, data: &[u8]) {
-        mcu().dma_push_periph(addr, data)
-    }
-    pub(crate) fn tick() {
-        mcu().tick()
-    }
-    pub(crate) fn step(primask: u32, basepri: u32) -> u32 {
-        mcu().step(primask, basepri)
-    }
-    pub(crate) fn step_batch(count: u32) -> u32 {
-        mcu().step_batch(count)
-    }
-    pub(crate) fn instruction_count_now() -> u64 {
-        mcu().instruction_count_now()
-    }
-    pub(crate) fn process_batch(count: u32) -> u32 {
-        mcu().process_batch(count)
-    }
-    pub(crate) fn has_pending_interrupt() -> bool {
-        mcu().has_pending_interrupt()
-    }
-    pub(crate) fn get_next_pending_interrupt() -> i32 {
-        mcu().get_next_pending_interrupt()
-    }
     pub(crate) fn set_intr_masks(primask: u32, basepri: u32) {
-        mcu().set_intr_masks(primask, basepri)
-    }
-    pub(crate) fn clear_current_interrupt() {
-        mcu().clear_current_interrupt()
-    }
-    pub(crate) fn finish_interrupt(irq: i32) {
-        mcu().finish_interrupt(irq)
-    }
-    pub(crate) fn dma_get_pending_count() -> u32 {
-        mcu().dma_get_pending_count()
-    }
-    pub(crate) fn dma_pump_all() -> Vec<u32> {
-        mcu().dma_pump_all()
-    }
-    pub(crate) fn dma_take_absorbed(offset: u32, len: u32) -> Vec<u8> {
-        mcu().dma_take_absorbed(offset, len)
-    }
-    pub(crate) fn dma_get_pending(index: u32) -> Vec<u32> {
-        mcu().dma_get_pending(index)
-    }
-    pub(crate) fn dma_get_all_pending() -> Vec<u32> {
-        mcu().dma_get_all_pending()
-    }
-    pub(crate) fn dma_set_completed(stream_idx: u32, success: bool) {
-        mcu().dma_set_completed(stream_idx, success)
-    }
-    pub(crate) fn dma_set_completed_many(bits: u32) {
-        mcu().dma_set_completed_many(bits)
-    }
-    pub(crate) fn gpio_read_output(port: u32, pin: u32) -> bool {
-        mcu().gpio_read_output(port, pin)
-    }
-    pub(crate) fn gpio_set_slew(inst: u32) {
-        mcu().gpio_set_slew(inst)
-    }
-    pub(crate) fn gpio_set_input(port: u32, pin: u32, value: bool) {
-        mcu().gpio_set_input(port, pin, value)
-    }
-    pub(crate) fn gpio_read_input(port: u32, pin: u32) -> bool {
-        mcu().gpio_read_input(port, pin)
-    }
-    pub(crate) fn gpio_take_pin_events() -> Vec<u32> {
-        mcu().gpio_take_pin_events()
-    }
-    pub(crate) fn take_events() -> Vec<VmEvent> {
-        mcu().take_events()
-    }
-    pub(crate) fn take_events_into(buffer: &mut Vec<VmEvent>) {
-        mcu().take_events_into(buffer)
-    }
-    pub(crate) fn drain_events() -> Vec<i32> {
-        mcu().drain_events()
-    }
-    pub(crate) fn usb_bus_reset() -> bool {
-        mcu().usb_bus_reset()
-    }
-    pub(crate) fn usb_inject_setup(data: &[u8], addr: Option<u8>) -> bool {
-        mcu().usb_inject_setup(data, addr)
-    }
-    pub(crate) fn usb_inject_out(ep: u8, data: &[u8], addr: Option<u8>) -> bool {
-        mcu().usb_inject_out(ep, data, addr)
-    }
-    pub(crate) fn usb_detach() -> bool {
-        mcu().usb_detach()
-    }
-    pub(crate) fn otg_inject_setup(data: &[u8], addr: Option<u8>) -> bool {
-        mcu().otg_inject_setup(data, addr)
-    }
-    pub(crate) fn otg_inject_out(ep: u8, data: &[u8], addr: Option<u8>) -> bool {
-        mcu().otg_inject_out(ep, data, addr)
-    }
-    pub(crate) fn otg_bus_reset() -> bool {
-        mcu().otg_bus_reset()
-    }
-    pub(crate) fn otg_detach() -> bool {
-        mcu().otg_detach()
-    }
-    pub(crate) fn otg_host_feed_in(ep: u8, data: &[u8], stall: bool) -> bool {
-        mcu().otg_host_feed_in(ep, data, stall)
-    }
-    pub(crate) fn otg_host_attach(present: bool) -> bool {
-        mcu().otg_host_attach(present)
-    }
-    pub(crate) fn spi_inject_miso(channel: u8, bytes: &[u8]) {
-        mcu().spi_inject_miso(channel, bytes)
-    }
-    pub(crate) fn i2c_inject_rx(channel: u8, bytes: &[u8]) {
-        mcu().i2c_inject_rx(channel, bytes)
-    }
-    pub(crate) fn i2c_clear_rx(channel: u8) {
-        mcu().i2c_clear_rx(channel)
-    }
-    pub(crate) fn i2c_inject_start(channel: u8, addr: u16, is_read: bool) -> bool {
-        mcu().i2c_inject_start(channel, addr, is_read)
-    }
-    pub(crate) fn i2c_inject_write(channel: u8, byte: u8) -> bool {
-        mcu().i2c_inject_write(channel, byte)
-    }
-    pub(crate) fn i2c_inject_read(channel: u8) -> i32 {
-        mcu().i2c_inject_read(channel)
-    }
-    pub(crate) fn i2c_inject_stop(channel: u8) -> bool {
-        mcu().i2c_inject_stop(channel)
-    }
-    pub(crate) fn i2c_inject_alert(channel: u8) -> bool {
-        mcu().i2c_inject_alert(channel)
-    }
-    pub(crate) fn gpio_set_analog(port: u32, pin: u32, level: u32) {
-        mcu().gpio_set_analog(port, pin, level)
-    }
-    pub(crate) fn adc_set_rc_tau(cycles: u32) {
-        mcu().adc_set_rc_tau(cycles)
-    }
-    pub(crate) fn rcc_sysclk_hz() -> u32 {
-        mcu().rcc_sysclk_hz()
-    }
-    pub(crate) fn rcc_clocks_hz() -> Vec<u32> {
-        mcu().rcc_clocks_hz()
-    }
-    pub(crate) fn rcc_mco_hz() -> u32 {
-        mcu().rcc_mco_hz()
-    }
-    pub(crate) fn pwm_duty(addr: u32, channel: u32) -> u32 {
-        mcu().pwm_duty(addr, channel)
-    }
-    pub(crate) fn tim_chan_pin(timer: u8, channel: u8) -> i32 {
-        mcu().tim_chan_pin(timer, channel)
-    }
-    pub(crate) fn is_watchdog_reset_requested() -> bool {
-        mcu().is_watchdog_reset_requested()
-    }
-    pub(crate) fn rcc_reset_flags(flags: u32) {
-        mcu().rcc_reset_flags(flags)
-    }
-    pub(crate) fn uart_rx_byte(addr: u32, byte: u8) -> bool {
-        mcu().uart_rx_byte(addr, byte)
-    }
-    pub(crate) fn uart_inject_break(addr: u32) -> bool {
-        mcu().uart_inject_break(addr)
-    }
-    pub(crate) fn uart_rx_pending(addr: u32) -> u32 {
-        mcu().uart_rx_pending(addr)
-    }
-    pub(crate) fn can_inject_message(addr: u32, tir: u32, tdtr: u32, tdlr: u32, tdhr: u32) -> bool {
-        mcu().can_inject_message(addr, tir, tdtr, tdlr, tdhr)
-    }
-    pub(crate) fn rcc_fail_hse() -> bool {
-        mcu().rcc_fail_hse()
-    }
-    pub(crate) fn pwr_set_supply_mv(mv: u32) -> bool {
-        mcu().pwr_set_supply_mv(mv)
-    }
-    pub(crate) fn bootloader_enable(on: bool) {
-        mcu().bootloader_enable(on)
-    }
-    pub(crate) fn bootloader_go_addr() -> i32 {
-        mcu().bootloader_go_addr()
-    }
-    pub(crate) fn board_boot0(high: bool) {
-        mcu().board_boot0(high)
-    }
-    pub(crate) fn board_boot0_get() -> bool {
-        mcu().board_boot0_get()
-    }
-    pub(crate) fn pwr_mode() -> u32 {
-        mcu().pwr_mode()
-    }
-    pub(crate) fn pwr_estimate() -> u32 {
-        mcu().pwr_estimate()
-    }
-    pub(crate) fn get_uart_output() -> String {
-        mcu().get_uart_output()
-    }
-    pub(crate) fn add_spi_flash(peripheral: &str, jedec_id: u32, data: &[u8], cs: Option<String>) {
-        mcu().add_spi_flash(peripheral, jedec_id, data, cs)
-    }
-    pub(crate) fn add_i2c_eeprom(peripheral: &str, address: u8, data: &[u8]) {
-        mcu().add_i2c_eeprom(peripheral, address, data)
-    }
-    pub(crate) fn raise_fault(kind: u32, addr: u32) {
-        mcu().raise_fault(kind, addr)
-    }
-    pub(crate) fn add_sd_card(peripheral: &str, data: &[u8]) {
-        mcu().add_sd_card(peripheral, data)
-    }
-    pub(crate) fn add_fsmc_bank(name: &str, data: &[u8]) {
-        mcu().add_fsmc_bank(name, data)
-    }
-    pub(crate) fn fsmc_write_byte(name: &str, offset: u32, value: u8) -> bool {
-        mcu().fsmc_write_byte(name, offset, value)
-    }
-    pub(crate) fn fsmc_read_byte(name: &str, offset: u32) -> i32 {
-        mcu().fsmc_read_byte(name, offset)
-    }
-    pub(crate) fn adc_set_sim_value(val: u16) {
-        mcu().adc_set_sim_value(val)
-    }
-    pub(crate) fn adc_set_internal(channel: u8, val: u16) {
-        mcu().adc_set_internal(channel, val)
-    }
-    pub(crate) fn add_software_spi(name: &str, cs: Option<String>, clk: &str, miso: &str, mosi: &str) {
-        mcu().add_software_spi(name, cs, clk, miso, mosi)
-    }
-    pub(crate) fn add_lcd(peripheral: &str, cs: Option<String>) {
-        mcu().add_lcd(peripheral, cs)
-    }
-    pub(crate) fn add_i2c_oled(peripheral: &str, address: u8, width: u16, height: u16) {
-        mcu().add_i2c_oled(peripheral, address, width, height)
-    }
-    pub(crate) fn add_touchscreen(peripheral: &str, touch_detected_pin: Option<String>, cs: Option<String>) {
-        mcu().add_touchscreen(peripheral, touch_detected_pin, cs)
-    }
-    pub(crate) fn touchscreen_set_touch(peripheral: &str, x: u16, y: u16, pressure: u16) {
-        mcu().touchscreen_set_touch(peripheral, x, y, pressure)
-    }
-    pub(crate) fn lcd_fb(peripheral: &str) -> Vec<u8> {
-        mcu().lcd_fb(peripheral)
-    }
-    pub(crate) fn i2c_oled_fb(peripheral: &str, address: u32) -> Vec<u8> {
-        mcu().i2c_oled_fb(peripheral, address)
-    }
-    pub(crate) fn i2c_oled_writes(peripheral: &str, address: u32) -> u64 {
-        mcu().i2c_oled_writes(peripheral, address)
+        sys().set_intr_masks(primask, basepri)
     }
 
-    /// The former `native` free functions.
-    pub(crate) mod native {
-        use super::mcu;
+    /// Helpers for tests that drive a described chip.
+    pub(crate) mod machine {
+        use crate::mcu::{Mcu, Stop};
 
-        pub(crate) fn rustcpu_init(sp: u32, pc: u32, flash_size: u32, ram_size: u32) {
-            mcu().rustcpu_init(sp, pc, flash_size, ram_size)
+        pub fn r(m: &Mcu, a: u32) -> u32 {
+            m.sys.p.read(&m.sys, a, 4)
         }
-        pub(crate) fn rustcpu_load(data: &[u8], base: u32) {
-            mcu().rustcpu_load(data, base)
+        pub fn w(m: &Mcu, a: u32, v: u32) {
+            m.sys.p.write(&m.sys, a, 4, v)
         }
-        pub(crate) fn rustcpu_run(slice: u32) -> u32 {
-            mcu().rustcpu_run(slice)
+        pub fn run(m: &mut Mcu, cycles: u64) {
+            let until = m.now() + cycles;
+            assert_eq!(m.run_until(until, &mut |_, _| Ok(None)), Stop::Reached);
         }
-        pub(crate) fn rustcpu_dispatch() -> u32 {
-            mcu().rustcpu_dispatch()
-        }
-        pub(crate) fn rustcpu_fault() -> Vec<u32> {
-            mcu().rustcpu_fault()
-        }
-        pub(crate) fn rustcpu_fault_clear() {
-            mcu().rustcpu_fault_clear()
-        }
-        pub(crate) fn rustcpu_regs() -> Vec<u32> {
-            mcu().rustcpu_regs()
-        }
-        pub(crate) fn live_regs() -> Vec<u32> {
-            mcu().live_regs()
-        }
-        pub(crate) fn rustcpu_pc() -> u32 {
-            mcu().rustcpu_pc()
-        }
-        pub(crate) fn rustcpu_set_pc(pc: u32) {
-            mcu().rustcpu_set_pc(pc)
-        }
-        pub(crate) fn rustcpu_set_reg(i: u32, v: u32) {
-            mcu().rustcpu_set_reg(i, v)
-        }
-        pub(crate) fn rustcpu_mem_write_raw(addr: u32, data: &[u8]) {
-            mcu().rustcpu_mem_write_raw(addr, data)
-        }
-        pub(crate) fn rustcpu_mem_read(addr: u32, len: u32) -> Vec<u8> {
-            mcu().rustcpu_mem_read(addr, len)
-        }
-        pub(crate) fn rustcpu_mem_write(addr: u32, data: &[u8]) {
-            mcu().rustcpu_mem_write(addr, data)
-        }
-        pub(crate) fn rustcpu_dma_pump() {
-            mcu().rustcpu_dma_pump()
-        }
-        pub(crate) fn rustcpu_i2c_hook_fired() -> bool {
-            mcu().rustcpu_i2c_hook_fired()
-        }
-        pub(crate) fn rustcpu_write_tap(on: bool) {
-            mcu().rustcpu_write_tap(on)
-        }
-        pub(crate) fn rustcpu_take_writes() -> Vec<u32> {
-            mcu().rustcpu_take_writes()
-        }
-        pub(crate) fn swd_dp_read(addr: u32) -> u32 {
-            mcu().swd_dp_read(addr)
-        }
-        pub(crate) fn swd_dp_write(addr: u32, value: u32) {
-            mcu().swd_dp_write(addr, value)
-        }
-        pub(crate) fn swd_ap_read(bank: u32, reg: u32) -> u32 {
-            mcu().swd_ap_read(bank, reg)
-        }
-        pub(crate) fn swd_ap_write(bank: u32, reg: u32, value: u32) {
-            mcu().swd_ap_write(bank, reg, value)
-        }
-        pub(crate) fn swd_add_watchpoint(kind: u32, addr: u32, len: u32) -> i32 {
-            mcu().swd_add_watchpoint(kind, addr, len)
-        }
-        pub(crate) fn swd_remove_watchpoint(slot: u32) {
-            mcu().swd_remove_watchpoint(slot)
-        }
-        pub(crate) fn swd_take_trip() -> Vec<u32> {
-            mcu().swd_take_trip()
-        }
-        pub(crate) fn swd_halted() -> bool {
-            mcu().swd_halted()
-        }
-        pub(crate) fn swd_halt() {
-            mcu().swd_halt()
-        }
-        pub(crate) fn swd_resume() {
-            mcu().swd_resume()
-        }
-        pub(crate) fn swd_step() -> u32 {
-            mcu().swd_step()
-        }
-        pub(crate) fn swd_reg_read(idx: u32) -> u32 {
-            mcu().swd_reg_read(idx)
-        }
-        pub(crate) fn swd_reg_write(idx: u32, value: u32) {
-            mcu().swd_reg_write(idx, value)
-        }
-        pub(crate) fn swd_jtag_reset() {
-            mcu().swd_jtag_reset()
-        }
-        pub(crate) fn swd_jtag_ir(ir: u32) {
-            mcu().swd_jtag_ir(ir)
-        }
-        pub(crate) fn swd_jtag_idcode() -> u32 {
-            mcu().swd_jtag_idcode()
-        }
-        pub(crate) fn swd_jtag_dp(addr: u32, rnw: bool, wdata: u32) -> u32 {
-            mcu().swd_jtag_dp(addr, rnw, wdata)
-        }
-        pub(crate) fn swd_jtag_ap(bank: u32, reg: u32, rnw: bool, wdata: u32) -> u32 {
-            mcu().swd_jtag_ap(bank, reg, rnw, wdata)
-        }
-        pub(crate) fn board_step(slice: u32) -> u32 {
-            mcu().board_step(slice)
+        pub fn errors(m: &Mcu) -> Vec<u32> {
+            m.sys.strict.errors.borrow().iter().map(|e| e.addr).collect()
         }
     }
+
+    #[cfg(not(feature = "stm32f1"))]
+    use bare::{current, reinit, renew};
+
+    #[cfg(not(feature = "stm32f1"))]
+    mod bare {
+        use crate::system::WasmSystem;
+        use std::cell::RefCell;
+        use std::rc::Rc;
+
+        thread_local! {
+            static CURRENT: RefCell<Rc<WasmSystem>> = RefCell::new(Rc::new(WasmSystem::new()));
+        }
+
+        pub(super) fn current() -> Rc<WasmSystem> {
+            CURRENT.with(|slot| slot.borrow().clone())
+        }
+
+        pub(super) fn renew() {
+            CURRENT.with(|slot| *slot.borrow_mut() = Rc::new(WasmSystem::new()));
+        }
+
+        /// As `Mcu::init`: the peripherals start over, what the host set stays.
+        pub(super) fn reinit() {
+            let old = current();
+            old.dbg_idcode.set(0x1001_6410);
+            let sys = Rc::new(WasmSystem::build(old.into_kept(), None));
+            CURRENT.with(|slot| *slot.borrow_mut() = sys);
+        }
+    }
+
+    #[cfg(feature = "stm32f1")]
+    pub(crate) use f103::*;
+
+    /// The F103 road: the free functions of its `Mcu`.
+    #[cfg(feature = "stm32f1")]
+    mod f103 {
+        use crate::system::WasmSystem;
+        use crate::{Mcu, VmEvent};
+        use std::cell::Cell;
+        use std::rc::Rc;
+
+        thread_local! {
+            static CURRENT: Cell<*mut Mcu> = const { Cell::new(std::ptr::null_mut()) };
+        }
+
+        /// This test thread's emulator. Created on first use and never freed:
+        /// tests keep `'static` references into it, as they did into the global.
+        pub(crate) fn mcu() -> &'static mut Mcu {
+            CURRENT.with(|current| {
+                if current.get().is_null() {
+                    current.set(Box::leak(Box::new(Mcu::new())));
+                }
+                unsafe { &mut *current.get() }
+            })
+        }
+
+        pub(super) fn current() -> Rc<WasmSystem> {
+            mcu().sys.clone()
+        }
+
+        pub(super) fn renew() {
+            CURRENT.with(|current| current.set(Box::leak(Box::new(Mcu::new()))));
+        }
+
+        pub(super) fn reinit() {
+            mcu().init();
+        }
+
+        pub(crate) fn init_svd(svd_xml: &str) {
+            mcu().init_svd(svd_xml);
+            super::sys();
+        }
+
+        pub(crate) fn set_dbg_idcode(code: u32) {
+            mcu().set_dbg_idcode(code)
+        }
+        pub(crate) fn board_nrst() -> u32 {
+            mcu().board_nrst()
+        }
+        pub(crate) fn reset_ext_devices() {
+            mcu().reset_ext_devices()
+        }
+        pub(crate) fn periph_peek(addr: u32) -> Option<u32> {
+            mcu().periph_peek(addr)
+        }
+        pub(crate) fn periph_read(addr: u32, width: u32) -> u32 {
+            mcu().periph_read(addr, width)
+        }
+        pub(crate) fn periph_write(addr: u32, width: u32, value: u32) {
+            mcu().periph_write(addr, width, value)
+        }
+        pub(crate) fn dma_absorb_periph(addr: u32, size: u32) -> Vec<u8> {
+            mcu().dma_absorb_periph(addr, size)
+        }
+        pub(crate) fn dma_push_periph(addr: u32, data: &[u8]) {
+            mcu().dma_push_periph(addr, data)
+        }
+        pub(crate) fn tick() {
+            mcu().tick()
+        }
+        pub(crate) fn step(primask: u32, basepri: u32) -> u32 {
+            mcu().step(primask, basepri)
+        }
+        pub(crate) fn step_batch(count: u32) -> u32 {
+            mcu().step_batch(count)
+        }
+        pub(crate) fn instruction_count_now() -> u64 {
+            mcu().instruction_count_now()
+        }
+        pub(crate) fn process_batch(count: u32) -> u32 {
+            mcu().process_batch(count)
+        }
+        pub(crate) fn has_pending_interrupt() -> bool {
+            mcu().has_pending_interrupt()
+        }
+        pub(crate) fn get_next_pending_interrupt() -> i32 {
+            mcu().get_next_pending_interrupt()
+        }
+        pub(crate) fn clear_current_interrupt() {
+            mcu().clear_current_interrupt()
+        }
+        pub(crate) fn finish_interrupt(irq: i32) {
+            mcu().finish_interrupt(irq)
+        }
+        pub(crate) fn dma_get_pending_count() -> u32 {
+            mcu().dma_get_pending_count()
+        }
+        pub(crate) fn dma_pump_all() -> Vec<u32> {
+            mcu().dma_pump_all()
+        }
+        pub(crate) fn dma_take_absorbed(offset: u32, len: u32) -> Vec<u8> {
+            mcu().dma_take_absorbed(offset, len)
+        }
+        pub(crate) fn dma_get_pending(index: u32) -> Vec<u32> {
+            mcu().dma_get_pending(index)
+        }
+        pub(crate) fn dma_get_all_pending() -> Vec<u32> {
+            mcu().dma_get_all_pending()
+        }
+        pub(crate) fn dma_set_completed(stream_idx: u32, success: bool) {
+            mcu().dma_set_completed(stream_idx, success)
+        }
+        pub(crate) fn dma_set_completed_many(bits: u32) {
+            mcu().dma_set_completed_many(bits)
+        }
+        pub(crate) fn gpio_read_output(port: u32, pin: u32) -> bool {
+            mcu().gpio_read_output(port, pin)
+        }
+        pub(crate) fn gpio_set_slew(inst: u32) {
+            mcu().gpio_set_slew(inst)
+        }
+        pub(crate) fn gpio_set_input(port: u32, pin: u32, value: bool) {
+            mcu().gpio_set_input(port, pin, value)
+        }
+        pub(crate) fn gpio_read_input(port: u32, pin: u32) -> bool {
+            mcu().gpio_read_input(port, pin)
+        }
+        pub(crate) fn gpio_take_pin_events() -> Vec<u32> {
+            mcu().gpio_take_pin_events()
+        }
+        pub(crate) fn take_events() -> Vec<VmEvent> {
+            mcu().take_events()
+        }
+        pub(crate) fn take_events_into(buffer: &mut Vec<VmEvent>) {
+            mcu().take_events_into(buffer)
+        }
+        pub(crate) fn drain_events() -> Vec<i32> {
+            mcu().drain_events()
+        }
+        pub(crate) fn usb_bus_reset() -> bool {
+            mcu().usb_bus_reset()
+        }
+        pub(crate) fn usb_inject_setup(data: &[u8], addr: Option<u8>) -> bool {
+            mcu().usb_inject_setup(data, addr)
+        }
+        pub(crate) fn usb_inject_out(ep: u8, data: &[u8], addr: Option<u8>) -> bool {
+            mcu().usb_inject_out(ep, data, addr)
+        }
+        pub(crate) fn usb_detach() -> bool {
+            mcu().usb_detach()
+        }
+        pub(crate) fn otg_inject_setup(data: &[u8], addr: Option<u8>) -> bool {
+            mcu().otg_inject_setup(data, addr)
+        }
+        pub(crate) fn otg_inject_out(ep: u8, data: &[u8], addr: Option<u8>) -> bool {
+            mcu().otg_inject_out(ep, data, addr)
+        }
+        pub(crate) fn otg_bus_reset() -> bool {
+            mcu().otg_bus_reset()
+        }
+        pub(crate) fn otg_detach() -> bool {
+            mcu().otg_detach()
+        }
+        pub(crate) fn otg_host_feed_in(ep: u8, data: &[u8], stall: bool) -> bool {
+            mcu().otg_host_feed_in(ep, data, stall)
+        }
+        pub(crate) fn otg_host_attach(present: bool) -> bool {
+            mcu().otg_host_attach(present)
+        }
+        pub(crate) fn spi_inject_miso(channel: u8, bytes: &[u8]) {
+            mcu().spi_inject_miso(channel, bytes)
+        }
+        pub(crate) fn i2c_inject_rx(channel: u8, bytes: &[u8]) {
+            mcu().i2c_inject_rx(channel, bytes)
+        }
+        pub(crate) fn i2c_clear_rx(channel: u8) {
+            mcu().i2c_clear_rx(channel)
+        }
+        pub(crate) fn i2c_inject_start(channel: u8, addr: u16, is_read: bool) -> bool {
+            mcu().i2c_inject_start(channel, addr, is_read)
+        }
+        pub(crate) fn i2c_inject_write(channel: u8, byte: u8) -> bool {
+            mcu().i2c_inject_write(channel, byte)
+        }
+        pub(crate) fn i2c_inject_read(channel: u8) -> i32 {
+            mcu().i2c_inject_read(channel)
+        }
+        pub(crate) fn i2c_inject_stop(channel: u8) -> bool {
+            mcu().i2c_inject_stop(channel)
+        }
+        pub(crate) fn i2c_inject_alert(channel: u8) -> bool {
+            mcu().i2c_inject_alert(channel)
+        }
+        pub(crate) fn gpio_set_analog(port: u32, pin: u32, level: u32) {
+            mcu().gpio_set_analog(port, pin, level)
+        }
+        pub(crate) fn adc_set_rc_tau(cycles: u32) {
+            mcu().adc_set_rc_tau(cycles)
+        }
+        pub(crate) fn rcc_sysclk_hz() -> u32 {
+            mcu().rcc_sysclk_hz()
+        }
+        pub(crate) fn rcc_clocks_hz() -> Vec<u32> {
+            mcu().rcc_clocks_hz()
+        }
+        pub(crate) fn rcc_mco_hz() -> u32 {
+            mcu().rcc_mco_hz()
+        }
+        pub(crate) fn pwm_duty(addr: u32, channel: u32) -> u32 {
+            mcu().pwm_duty(addr, channel)
+        }
+        pub(crate) fn tim_chan_pin(timer: u8, channel: u8) -> i32 {
+            mcu().tim_chan_pin(timer, channel)
+        }
+        pub(crate) fn is_watchdog_reset_requested() -> bool {
+            mcu().is_watchdog_reset_requested()
+        }
+        pub(crate) fn rcc_reset_flags(flags: u32) {
+            mcu().rcc_reset_flags(flags)
+        }
+        pub(crate) fn uart_rx_byte(addr: u32, byte: u8) -> bool {
+            mcu().uart_rx_byte(addr, byte)
+        }
+        pub(crate) fn uart_inject_break(addr: u32) -> bool {
+            mcu().uart_inject_break(addr)
+        }
+        pub(crate) fn uart_rx_pending(addr: u32) -> u32 {
+            mcu().uart_rx_pending(addr)
+        }
+        pub(crate) fn can_inject_message(addr: u32, tir: u32, tdtr: u32, tdlr: u32, tdhr: u32) -> bool {
+            mcu().can_inject_message(addr, tir, tdtr, tdlr, tdhr)
+        }
+        pub(crate) fn rcc_fail_hse() -> bool {
+            mcu().rcc_fail_hse()
+        }
+        pub(crate) fn pwr_set_supply_mv(mv: u32) -> bool {
+            mcu().pwr_set_supply_mv(mv)
+        }
+        pub(crate) fn bootloader_enable(on: bool) {
+            mcu().bootloader_enable(on)
+        }
+        pub(crate) fn bootloader_go_addr() -> i32 {
+            mcu().bootloader_go_addr()
+        }
+        pub(crate) fn board_boot0(high: bool) {
+            mcu().board_boot0(high)
+        }
+        pub(crate) fn board_boot0_get() -> bool {
+            mcu().board_boot0_get()
+        }
+        pub(crate) fn pwr_mode() -> u32 {
+            mcu().pwr_mode()
+        }
+        pub(crate) fn pwr_estimate() -> u32 {
+            mcu().pwr_estimate()
+        }
+        pub(crate) fn get_uart_output() -> String {
+            mcu().get_uart_output()
+        }
+        pub(crate) fn add_spi_flash(peripheral: &str, jedec_id: u32, data: &[u8], cs: Option<String>) {
+            mcu().add_spi_flash(peripheral, jedec_id, data, cs)
+        }
+        pub(crate) fn add_i2c_eeprom(peripheral: &str, address: u8, data: &[u8]) {
+            mcu().add_i2c_eeprom(peripheral, address, data)
+        }
+        pub(crate) fn raise_fault(kind: u32, addr: u32) {
+            mcu().raise_fault(kind, addr)
+        }
+        pub(crate) fn add_sd_card(peripheral: &str, data: &[u8]) {
+            mcu().add_sd_card(peripheral, data)
+        }
+        pub(crate) fn add_fsmc_bank(name: &str, data: &[u8]) {
+            mcu().add_fsmc_bank(name, data)
+        }
+        pub(crate) fn fsmc_write_byte(name: &str, offset: u32, value: u8) -> bool {
+            mcu().fsmc_write_byte(name, offset, value)
+        }
+        pub(crate) fn fsmc_read_byte(name: &str, offset: u32) -> i32 {
+            mcu().fsmc_read_byte(name, offset)
+        }
+        pub(crate) fn adc_set_sim_value(val: u16) {
+            mcu().adc_set_sim_value(val)
+        }
+        pub(crate) fn adc_set_internal(channel: u8, val: u16) {
+            mcu().adc_set_internal(channel, val)
+        }
+        pub(crate) fn add_software_spi(name: &str, cs: Option<String>, clk: &str, miso: &str, mosi: &str) {
+            mcu().add_software_spi(name, cs, clk, miso, mosi)
+        }
+        pub(crate) fn add_lcd(peripheral: &str, cs: Option<String>) {
+            mcu().add_lcd(peripheral, cs)
+        }
+        pub(crate) fn add_i2c_oled(peripheral: &str, address: u8, width: u16, height: u16) {
+            mcu().add_i2c_oled(peripheral, address, width, height)
+        }
+        pub(crate) fn add_touchscreen(peripheral: &str, touch_detected_pin: Option<String>, cs: Option<String>) {
+            mcu().add_touchscreen(peripheral, touch_detected_pin, cs)
+        }
+        pub(crate) fn touchscreen_set_touch(peripheral: &str, x: u16, y: u16, pressure: u16) {
+            mcu().touchscreen_set_touch(peripheral, x, y, pressure)
+        }
+        pub(crate) fn lcd_fb(peripheral: &str) -> Vec<u8> {
+            mcu().lcd_fb(peripheral)
+        }
+        pub(crate) fn i2c_oled_fb(peripheral: &str, address: u32) -> Vec<u8> {
+            mcu().i2c_oled_fb(peripheral, address)
+        }
+        pub(crate) fn i2c_oled_writes(peripheral: &str, address: u32) -> u64 {
+            mcu().i2c_oled_writes(peripheral, address)
+        }
+
+        /// The former `native` free functions.
+        pub(crate) mod native {
+            use super::mcu;
+
+            pub(crate) fn rustcpu_init(sp: u32, pc: u32, flash_size: u32, ram_size: u32) {
+                mcu().rustcpu_init(sp, pc, flash_size, ram_size)
+            }
+            pub(crate) fn rustcpu_load(data: &[u8], base: u32) {
+                mcu().rustcpu_load(data, base)
+            }
+            pub(crate) fn rustcpu_run(slice: u32) -> u32 {
+                mcu().rustcpu_run(slice)
+            }
+            pub(crate) fn rustcpu_dispatch() -> u32 {
+                mcu().rustcpu_dispatch()
+            }
+            pub(crate) fn rustcpu_fault() -> Vec<u32> {
+                mcu().rustcpu_fault()
+            }
+            pub(crate) fn rustcpu_fault_clear() {
+                mcu().rustcpu_fault_clear()
+            }
+            pub(crate) fn rustcpu_regs() -> Vec<u32> {
+                mcu().rustcpu_regs()
+            }
+            pub(crate) fn live_regs() -> Vec<u32> {
+                mcu().live_regs()
+            }
+            pub(crate) fn rustcpu_pc() -> u32 {
+                mcu().rustcpu_pc()
+            }
+            pub(crate) fn rustcpu_set_pc(pc: u32) {
+                mcu().rustcpu_set_pc(pc)
+            }
+            pub(crate) fn rustcpu_set_reg(i: u32, v: u32) {
+                mcu().rustcpu_set_reg(i, v)
+            }
+            pub(crate) fn rustcpu_mem_write_raw(addr: u32, data: &[u8]) {
+                mcu().rustcpu_mem_write_raw(addr, data)
+            }
+            pub(crate) fn rustcpu_mem_read(addr: u32, len: u32) -> Vec<u8> {
+                mcu().rustcpu_mem_read(addr, len)
+            }
+            pub(crate) fn rustcpu_mem_write(addr: u32, data: &[u8]) {
+                mcu().rustcpu_mem_write(addr, data)
+            }
+            pub(crate) fn rustcpu_dma_pump() {
+                mcu().rustcpu_dma_pump()
+            }
+            pub(crate) fn rustcpu_i2c_hook_fired() -> bool {
+                mcu().rustcpu_i2c_hook_fired()
+            }
+            pub(crate) fn rustcpu_write_tap(on: bool) {
+                mcu().rustcpu_write_tap(on)
+            }
+            pub(crate) fn rustcpu_take_writes() -> Vec<u32> {
+                mcu().rustcpu_take_writes()
+            }
+            pub(crate) fn swd_dp_read(addr: u32) -> u32 {
+                mcu().swd_dp_read(addr)
+            }
+            pub(crate) fn swd_dp_write(addr: u32, value: u32) {
+                mcu().swd_dp_write(addr, value)
+            }
+            pub(crate) fn swd_ap_read(bank: u32, reg: u32) -> u32 {
+                mcu().swd_ap_read(bank, reg)
+            }
+            pub(crate) fn swd_ap_write(bank: u32, reg: u32, value: u32) {
+                mcu().swd_ap_write(bank, reg, value)
+            }
+            pub(crate) fn swd_add_watchpoint(kind: u32, addr: u32, len: u32) -> i32 {
+                mcu().swd_add_watchpoint(kind, addr, len)
+            }
+            pub(crate) fn swd_remove_watchpoint(slot: u32) {
+                mcu().swd_remove_watchpoint(slot)
+            }
+            pub(crate) fn swd_take_trip() -> Vec<u32> {
+                mcu().swd_take_trip()
+            }
+            pub(crate) fn swd_halted() -> bool {
+                mcu().swd_halted()
+            }
+            pub(crate) fn swd_halt() {
+                mcu().swd_halt()
+            }
+            pub(crate) fn swd_resume() {
+                mcu().swd_resume()
+            }
+            pub(crate) fn swd_step() -> u32 {
+                mcu().swd_step()
+            }
+            pub(crate) fn swd_reg_read(idx: u32) -> u32 {
+                mcu().swd_reg_read(idx)
+            }
+            pub(crate) fn swd_reg_write(idx: u32, value: u32) {
+                mcu().swd_reg_write(idx, value)
+            }
+            pub(crate) fn swd_jtag_reset() {
+                mcu().swd_jtag_reset()
+            }
+            pub(crate) fn swd_jtag_ir(ir: u32) {
+                mcu().swd_jtag_ir(ir)
+            }
+            pub(crate) fn swd_jtag_idcode() -> u32 {
+                mcu().swd_jtag_idcode()
+            }
+            pub(crate) fn swd_jtag_dp(addr: u32, rnw: bool, wdata: u32) -> u32 {
+                mcu().swd_jtag_dp(addr, rnw, wdata)
+            }
+            pub(crate) fn swd_jtag_ap(bank: u32, reg: u32, rnw: bool, wdata: u32) -> u32 {
+                mcu().swd_jtag_ap(bank, reg, rnw, wdata)
+            }
+            pub(crate) fn board_step(slice: u32) -> u32 {
+                mcu().board_step(slice)
+            }
+        }
+    }
+
+    #[cfg(feature = "stm32f1")]
+    use f103::{current, reinit, renew};
 }
 
-#[cfg(all(test, feature = "stm32f1"))]
+#[cfg(test)]
 #[allow(unused_imports)]
 pub(crate) use test_util::*;
 

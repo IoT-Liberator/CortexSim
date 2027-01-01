@@ -530,17 +530,148 @@ impl Mcu {
     }
 }
 
+/// The runner and the core under it, on chips without a family.
+#[cfg(test)]
+mod core_tests {
+    use super::*;
+    use crate::chip::bare::{CORTEX_M0, CORTEX_M4F};
+    use crate::test_util::machine::{r, run as run_for, w};
+
+    /// A core spinning in place (`b .`) from a minimal vector table.
+    pub(super) fn spinning(chip: &'static ChipDesc) -> Mcu {
+        let mut m = Mcu::new(chip);
+        let mut img = Vec::new();
+        img.extend(0x2000_1000u32.to_le_bytes());
+        img.extend(0x0800_0009u32.to_le_bytes());
+        img.extend([0xFE, 0xE7]);
+        m.load(&img, 0x0800_0000);
+        m.start_at_vector_table(0x0800_0000);
+        m
+    }
+
+    /// An interrupt handler that uses the FPU saves the interrupted code's
+    /// FPSCR in the lazily stacked frame, and the return restores it
+    /// (ARMv7-M PreserveFPState, PopStack).
+    #[test]
+    fn lazy_stacking_keeps_the_interrupted_fpscr() {
+        let mut m = Mcu::new(&CORTEX_M4F);
+        let mut img = vec![0u8; 0x200];
+        let mut put = |at: usize, hw: &[u16]| {
+            for (i, h) in hw.iter().enumerate() {
+                img[at + 2 * i..at + 2 * i + 2].copy_from_slice(&h.to_le_bytes());
+            }
+        };
+        put(0, &[0x1000, 0x2000, 0x0101, 0x0800]); // SP, reset -> 0x100
+        put(0x40 + 4 * 6, &[0x0141, 0x0800]); // IRQ 6 -> 0x140
+        // vmsr fpscr, r0; nop x4; vmrs r2, fpscr; b .
+        put(0x100, &[0xEEE1, 0x0A10, 0xBF00, 0xBF00, 0xBF00, 0xBF00, 0xEEF1, 0x2A10, 0xE7FE]);
+        // vmsr fpscr, r1; bx lr
+        put(0x140, &[0xEEE1, 0x1A10, 0x4770]);
+        m.load(&img, 0x0800_0000);
+        m.start_at_vector_table(0x0800_0000);
+        w(&m, 0xE000_ED88, 0xF << 20); // CPACR
+        w(&m, 0xE000_E100, 1 << 6);
+        m.cpu.regs.r[0] = 0x0240_0000; // DN, RMode = plus infinity
+        m.cpu.regs.r[1] = 0x0100_0000; // FZ
+        m.step();
+        w(&m, 0xE000_E200, 1 << 6);
+        run_for(&mut m, 40);
+        assert_eq!(m.cpu.fault.map(|f| f.pc), None);
+        assert_eq!(m.cpu.regs.r[2], 0x0240_0000);
+    }
+
+    /// A handler that returns with its line still asserted is entered again;
+    /// after the line drops it is not (ARMv7-M, level-sensitive interrupts).
+    #[test]
+    fn an_asserted_line_pends_again_after_the_handler() {
+        let mut m = Mcu::new(&CORTEX_M4F);
+        let mut img = vec![0u8; 0x200];
+        let mut put = |at: usize, hw: &[u16]| {
+            for (i, h) in hw.iter().enumerate() {
+                img[at + 2 * i..at + 2 * i + 2].copy_from_slice(&h.to_le_bytes());
+            }
+        };
+        put(0, &[0x1000, 0x2000, 0x0101, 0x0800]);
+        put(0x40 + 4 * 6, &[0x0141, 0x0800]);
+        put(0x100, &[0xE7FE]); // b .
+        put(0x140, &[0x3401, 0x4770]); // adds r4, #1; bx lr
+        m.load(&img, 0x0800_0000);
+        m.start_at_vector_table(0x0800_0000);
+        m.cpu.regs.r[4] = 0;
+        w(&m, 0xE000_E100, 1 << 6);
+        m.sys.p.soc.irq_level(&m.sys, 6, 1, true);
+        run_for(&mut m, 500);
+        let n = m.cpu.regs.r[4];
+        assert!(n > 3, "entered {n} times");
+        m.sys.p.soc.irq_level(&m.sys, 6, 1, false);
+        run_for(&mut m, 100);
+        let n = m.cpu.regs.r[4];
+        run_for(&mut m, 500);
+        assert_eq!(m.cpu.regs.r[4], n);
+    }
+
+    #[test]
+    fn the_observer_sees_each_exception_entry_and_its_cycle() {
+        for chip in [&CORTEX_M4F, &CORTEX_M0] {
+            let mut m = Mcu::new(chip);
+            let mut img = vec![0u8; 0x200];
+            let mut put = |at: usize, hw: &[u16]| {
+                for (i, h) in hw.iter().enumerate() {
+                    img[at + 2 * i..at + 2 * i + 2].copy_from_slice(&h.to_le_bytes());
+                }
+            };
+            put(0, &[0x1000, 0x2000, 0x0101, 0x0800]);
+            put(0x40 + 4 * 6, &[0x0141, 0x0800]); // IRQ 6 -> 0x140
+            put(0x100, &[0xE7FE]); // b .
+            put(0x140, &[0x4770]); // bx lr
+            m.load(&img, 0x0800_0000);
+            m.start_at_vector_table(0x0800_0000);
+            let seen = Rc::new(std::cell::RefCell::new(Vec::new()));
+            let log = seen.clone();
+            m.cpu.exception_observer = Some(Box::new(move |number, cycle| log.borrow_mut().push((number, cycle))));
+            w(&m, 0xE000_E100, 1 << 6);
+            run_for(&mut m, 100);
+            assert!(seen.borrow().is_empty(), "{}", chip.name);
+            w(&m, 0xE000_E200, 1 << 6);
+            run_for(&mut m, 100);
+            let seen = seen.borrow();
+            assert_eq!(seen.len(), 1, "{}", chip.name);
+            assert_eq!(seen[0].0, 16 + 6, "{}: the exception number", chip.name);
+            assert!((100..=200).contains(&seen[0].1), "{}: at cycle {}", chip.name, seen[0].1);
+        }
+    }
+
+    #[test]
+    fn systick_without_tickint_counts_but_raises_nothing() {
+        for (csr, want) in [(5, false), (7, true)] {
+            let mut m = spinning(&CORTEX_M4F);
+            m.cpu.regs.primask = 1;
+            w(&m, 0xE000_E014, 99);
+            w(&m, 0xE000_E018, 0);
+            w(&m, 0xE000_E010, csr);
+            run_for(&mut m, 500);
+            assert_eq!(r(&m, 0xE000_ED04) & (1 << 26) != 0, want, "PENDSTSET");
+            assert_ne!(r(&m, 0xE000_E010) & (1 << 16), 0, "COUNTFLAG");
+        }
+    }
+
+    #[test]
+    fn reads_at_address_zero_see_the_flash() {
+        let mut m = spinning(&CORTEX_M4F);
+        assert_eq!(m.mem.read32(0), 0x2000_1000, "initial SP through the boot alias");
+        assert_eq!(m.mem.read16(8), 0xE7FE);
+        assert_eq!(m.mem.read8(4), 0x09);
+        assert_eq!(m.mem.bad.get(), None);
+        run_for(&mut m, 100);
+    }
+}
+
 #[cfg(all(test, feature = "stm32f4"))]
 mod tests {
     use super::*;
+    use super::core_tests::spinning;
     use crate::chip::STM32F412RE;
-
-    fn w(m: &Mcu, a: u32, v: u32) {
-        m.sys.p.write(&m.sys, a, 4, v);
-    }
-    fn r(m: &Mcu, a: u32) -> u32 {
-        m.sys.p.read(&m.sys, a, 4)
-    }
+    use crate::test_util::machine::{r, run as run_for, w};
 
     const FLASH_CR: u32 = 0x4002_3C10;
 
@@ -610,37 +741,6 @@ mod tests {
         }
     }
 
-    /// An interrupt handler that uses the FPU saves the interrupted code's
-    /// FPSCR in the lazily stacked frame, and the return restores it
-    /// (ARMv7-M PreserveFPState, PopStack).
-    #[test]
-    fn lazy_stacking_keeps_the_interrupted_fpscr() {
-        let mut m = Mcu::new(&STM32F412RE);
-        let mut img = vec![0u8; 0x200];
-        let mut put = |at: usize, hw: &[u16]| {
-            for (i, h) in hw.iter().enumerate() {
-                img[at + 2 * i..at + 2 * i + 2].copy_from_slice(&h.to_le_bytes());
-            }
-        };
-        put(0, &[0x1000, 0x2000, 0x0101, 0x0800]); // SP, reset -> 0x100
-        put(0x40 + 4 * 6, &[0x0141, 0x0800]); // IRQ 6 -> 0x140
-        // vmsr fpscr, r0; nop x4; vmrs r2, fpscr; b .
-        put(0x100, &[0xEEE1, 0x0A10, 0xBF00, 0xBF00, 0xBF00, 0xBF00, 0xEEF1, 0x2A10, 0xE7FE]);
-        // vmsr fpscr, r1; bx lr
-        put(0x140, &[0xEEE1, 0x1A10, 0x4770]);
-        m.load(&img, 0x0800_0000);
-        m.start_at_vector_table(0x0800_0000);
-        w(&m, 0xE000_ED88, 0xF << 20); // CPACR
-        w(&m, 0xE000_E100, 1 << 6);
-        m.cpu.regs.r[0] = 0x0240_0000; // DN, RMode = plus infinity
-        m.cpu.regs.r[1] = 0x0100_0000; // FZ
-        m.step();
-        w(&m, 0xE000_E200, 1 << 6);
-        run_for(&mut m, 40);
-        assert_eq!(m.cpu.fault.map(|f| f.pc), None);
-        assert_eq!(m.cpu.regs.r[2], 0x0240_0000);
-    }
-
     #[test]
     fn core_registers_follow_the_implemented_bits() {
         let m = Mcu::new(&STM32F412RE);
@@ -654,113 +754,9 @@ mod tests {
         assert_eq!(r(&m, 0x4200_0000 + 0x23830 * 32 + 22 * 4), 1);
     }
 
-    /// A handler that returns with its line still asserted is entered again;
-    /// after the line drops it is not (ARMv7-M, level-sensitive interrupts).
-    #[test]
-    fn an_asserted_line_pends_again_after_the_handler() {
-        let mut m = Mcu::new(&STM32F412RE);
-        let mut img = vec![0u8; 0x200];
-        let mut put = |at: usize, hw: &[u16]| {
-            for (i, h) in hw.iter().enumerate() {
-                img[at + 2 * i..at + 2 * i + 2].copy_from_slice(&h.to_le_bytes());
-            }
-        };
-        put(0, &[0x1000, 0x2000, 0x0101, 0x0800]);
-        put(0x40 + 4 * 6, &[0x0141, 0x0800]);
-        put(0x100, &[0xE7FE]); // b .
-        put(0x140, &[0x3401, 0x4770]); // adds r4, #1; bx lr
-        m.load(&img, 0x0800_0000);
-        m.start_at_vector_table(0x0800_0000);
-        m.cpu.regs.r[4] = 0;
-        w(&m, 0xE000_E100, 1 << 6);
-        m.sys.p.soc.irq_level(&m.sys, 6, 1, true);
-        run_for(&mut m, 500);
-        let n = m.cpu.regs.r[4];
-        assert!(n > 3, "entered {n} times");
-        m.sys.p.soc.irq_level(&m.sys, 6, 1, false);
-        run_for(&mut m, 100);
-        let n = m.cpu.regs.r[4];
-        run_for(&mut m, 500);
-        assert_eq!(m.cpu.regs.r[4], n);
-    }
-
-    #[cfg(feature = "stm32f0")]
-    #[test]
-    fn the_observer_sees_each_exception_entry_and_its_cycle() {
-        use crate::chip::STM32F030C8;
-        for chip in [&STM32F412RE, &STM32F030C8] {
-            let mut m = Mcu::new(chip);
-            let mut img = vec![0u8; 0x200];
-            let mut put = |at: usize, hw: &[u16]| {
-                for (i, h) in hw.iter().enumerate() {
-                    img[at + 2 * i..at + 2 * i + 2].copy_from_slice(&h.to_le_bytes());
-                }
-            };
-            put(0, &[0x1000, 0x2000, 0x0101, 0x0800]);
-            put(0x40 + 4 * 6, &[0x0141, 0x0800]); // IRQ 6 -> 0x140
-            put(0x100, &[0xE7FE]); // b .
-            put(0x140, &[0x4770]); // bx lr
-            m.load(&img, 0x0800_0000);
-            m.start_at_vector_table(0x0800_0000);
-            let seen = Rc::new(std::cell::RefCell::new(Vec::new()));
-            let log = seen.clone();
-            m.cpu.exception_observer = Some(Box::new(move |number, cycle| log.borrow_mut().push((number, cycle))));
-            w(&m, 0xE000_E100, 1 << 6);
-            run_for(&mut m, 100);
-            assert!(seen.borrow().is_empty(), "{}", chip.name);
-            w(&m, 0xE000_E200, 1 << 6);
-            run_for(&mut m, 100);
-            let seen = seen.borrow();
-            assert_eq!(seen.len(), 1, "{}", chip.name);
-            assert_eq!(seen[0].0, 16 + 6, "{}: the exception number", chip.name);
-            assert!((100..=200).contains(&seen[0].1), "{}: at cycle {}", chip.name, seen[0].1);
-        }
-    }
-
-    #[test]
-    fn systick_without_tickint_counts_but_raises_nothing() {
-        for (csr, want) in [(5, false), (7, true)] {
-            let mut m = spinning();
-            m.cpu.regs.primask = 1;
-            w(&m, 0xE000_E014, 99);
-            w(&m, 0xE000_E018, 0);
-            w(&m, 0xE000_E010, csr);
-            run_for(&mut m, 500);
-            assert_eq!(r(&m, 0xE000_ED04) & (1 << 26) != 0, want, "PENDSTSET");
-            assert_ne!(r(&m, 0xE000_E010) & (1 << 16), 0, "COUNTFLAG");
-        }
-    }
-
-    /// A core spinning in place (`b .`) from a minimal vector table.
-    fn spinning() -> Mcu {
-        let mut m = Mcu::new(&STM32F412RE);
-        let mut img = Vec::new();
-        img.extend(0x2000_1000u32.to_le_bytes());
-        img.extend(0x0800_0009u32.to_le_bytes());
-        img.extend([0xFE, 0xE7]);
-        m.load(&img, 0x0800_0000);
-        m.start_at_vector_table(0x0800_0000);
-        m
-    }
-
-    fn run_for(m: &mut Mcu, cycles: u64) {
-        let until = m.now() + cycles;
-        assert_eq!(m.run_until(until, &mut |_, _| Ok(None)), Stop::Reached);
-    }
-
-    #[test]
-    fn reads_at_address_zero_see_the_flash() {
-        let mut m = spinning();
-        assert_eq!(m.mem.read32(0), 0x2000_1000, "initial SP through the boot alias");
-        assert_eq!(m.mem.read16(8), 0xE7FE);
-        assert_eq!(m.mem.read8(4), 0x09);
-        assert_eq!(m.mem.bad.get(), None);
-        run_for(&mut m, 100);
-    }
-
     #[test]
     fn dma_moves_usart_receive_bytes_into_a_circular_buffer() {
-        let mut m = spinning();
+        let mut m = spinning(&STM32F412RE);
         // Clocks of DMA2 and USART6; USART6 at 115200 Bd from 16 MHz.
         w(&m, 0x4002_3830, 1 << 22);
         w(&m, 0x4002_3844, 1 << 5);
@@ -798,7 +794,7 @@ mod tests {
     #[test]
     fn usart_receive_overruns_unless_the_fifo_mode_is_on() {
         for fifo in [false, true] {
-            let mut m = spinning();
+            let mut m = spinning(&STM32F412RE);
             w(&m, 0x4002_3844, 1 << 4);
             let u = 0x4001_1000;
             m.sys.p.st.uart_rx_fifo.set(if fifo { 1 << 1 } else { 0 });
@@ -826,7 +822,7 @@ mod tests {
 
     #[test]
     fn dma_memory_to_memory_copies_at_once_and_stops() {
-        let mut m = spinning();
+        let mut m = spinning(&STM32F412RE);
         w(&m, 0x4002_3830, 1 << 22);
         for (i, b) in [1u8, 2, 3, 4, 5, 6, 7, 8].iter().enumerate() {
             m.mem.write8(0x2000_0200 + i as u32, *b);
@@ -846,7 +842,7 @@ mod tests {
 
     #[test]
     fn the_rtc_counts_on_the_lsi_and_survives_a_system_reset() {
-        let mut m = spinning();
+        let mut m = spinning(&STM32F412RE);
         // PWR clock, DBP, LSI on, RTCSEL = LSI, RTCEN.
         w(&m, 0x4002_3840, 1 << 28 | 1 << 10);
         w(&m, 0x4000_7000, 1 << 8);
@@ -893,7 +889,7 @@ mod tests {
     #[test]
     fn the_sector_erase_time_follows_the_parallelism() {
         for (psize, ms) in [(0, 400), (1, 300), (2, 250)] {
-            let mut m = spinning();
+            let mut m = spinning(&STM32F412RE);
             start_sector2_erase(&mut m, psize);
             run_for(&mut m, (ms - 1) * MS);
             assert_ne!(r(&m, 0x4002_3C0C) & FLASH_SR_BSY, 0, "x{} busy before {ms} ms", 8 << psize);
@@ -912,7 +908,7 @@ mod tests {
             (erased, 0x4000 - erased)
         };
         // x32: 250 ms; reset after 100 ms (40 %).
-        let mut m = spinning();
+        let mut m = spinning(&STM32F412RE);
         start_sector2_erase(&mut m, 2);
         run_for(&mut m, 100 * MS);
         m.system_reset(crate::f4::rcc::CSR_SFTRSTF, Some(0x0800_0000));
@@ -922,7 +918,7 @@ mod tests {
         assert_eq!(m.mem.read8(0x0800_BFFF), 0x00, "old content at the end");
         assert_eq!(m.torn_erases, 1);
 
-        let mut m = spinning();
+        let mut m = spinning(&STM32F412RE);
         m.torn_erase = TornErase::Untouched;
         start_sector2_erase(&mut m, 2);
         run_for(&mut m, 100 * MS);
@@ -930,7 +926,7 @@ mod tests {
         assert_eq!(sector(&m), (0, 0x4000));
 
         // A reset after the erase finished changes nothing.
-        let mut m = spinning();
+        let mut m = spinning(&STM32F412RE);
         start_sector2_erase(&mut m, 2);
         run_for(&mut m, 260 * MS);
         m.system_reset(crate::f4::rcc::CSR_SFTRSTF, Some(0x0800_0000));

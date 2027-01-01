@@ -19,15 +19,15 @@ mod still;
 mod smoke;
 #[cfg(all(test, feature = "stm32f1"))]
 mod board_tests;
-#[cfg(all(test, feature = "stm32f1"))]
+#[cfg(test)]
 mod core_tests;
-#[cfg(all(test, feature = "stm32f1"))]
+#[cfg(test)]
 mod isa_tests;
-#[cfg(all(test, feature = "stm32f1"))]
+#[cfg(test)]
 mod census;
-#[cfg(all(test, feature = "stm32f1"))]
+#[cfg(test)]
 mod diffuzz;
-#[cfg(all(test, feature = "stm32f1"))]
+#[cfg(test)]
 mod still_tests;
 
 pub use regs::Regs;
