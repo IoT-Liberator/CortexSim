@@ -172,6 +172,7 @@ impl StHub {
         }
     }
 
+    #[cfg(any(feature = "stm32f4", feature = "gd32f30x"))]
     /// A STOP after a received byte that was acknowledged. The device already
     /// sends the next one, `byte`. With its first bit low there is no STOP: SDA
     /// stays low until a bit is high, and the controller keeps the bus busy.

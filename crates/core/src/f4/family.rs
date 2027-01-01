@@ -10,8 +10,8 @@ use crate::peripherals::Peripherals;
 pub(crate) struct Stm32F4;
 
 impl Descriptor for Stm32F4 {
-    fn identity(&self) -> Family {
-        Family::Stm32F4
+    fn identity(&self) -> &'static Family {
+        &Family::Stm32F4
     }
 
     fn policies(&self) -> Policies {

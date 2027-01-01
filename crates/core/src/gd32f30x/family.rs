@@ -10,8 +10,8 @@ use crate::peripherals::{Peripheral, Peripherals};
 pub(crate) struct Gd32F30x;
 
 impl Descriptor for Gd32F30x {
-    fn identity(&self) -> Family {
-        Family::Gd32F30x
+    fn identity(&self) -> &'static Family {
+        &Family::Gd32F30x
     }
 
     fn policies(&self) -> Policies {

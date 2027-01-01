@@ -187,10 +187,12 @@ pub struct TimPin {
     pub channel: u8,
 }
 
+#[cfg(feature = "st")]
 pub(crate) const fn tp(port: u8, pin: u8, af: u8, timer: u8, channel: u8) -> TimPin {
     TimPin { port, pin, af, timer, channel }
 }
 
+#[cfg(any(feature = "st", feature = "rtl8762c"))]
 pub(crate) const fn p(name: &'static str, model: Model, base: u32, size: u32, irqs: &'static [u16]) -> PeriphDesc {
     PeriphDesc { name, model, base, size, irqs }
 }
@@ -212,6 +214,7 @@ pub fn part(name: &str) -> Option<&'static ChipDesc> {
     parts.iter().copied().find(|c| c.name == name)
 }
 
+#[cfg(feature = "st")]
 pub(crate) const fn g(name: &'static str, reg: u8, bit: u8) -> Gate {
     Gate { name, reg, bit }
 }
@@ -220,7 +223,7 @@ impl ChipDesc {
     /// Memory regions besides the main flash and RAM (by family, so chips
     /// without any need not say so).
     pub fn regions(&self) -> &'static [Region] {
-        crate::family::of(self.family).regions()
+        crate::family::of(&self.family).regions()
     }
 
     pub fn gate_of(&self, name: &str) -> Option<&Gate> {
@@ -237,10 +240,10 @@ impl ChipDesc {
 
     /// Names of the DMA controllers and of the flash controller.
     pub fn dma_names(&self) -> [&'static str; 2] {
-        crate::family::of(self.family).dma_names()
+        crate::family::of(&self.family).dma_names()
     }
     pub fn flash_name(&self) -> &'static str {
-        crate::family::of(self.family).flash_name()
+        crate::family::of(&self.family).flash_name()
     }
 
     pub fn find(&self, name: &str) -> Option<&PeriphDesc> {

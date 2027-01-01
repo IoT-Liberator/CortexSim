@@ -10,8 +10,8 @@ use crate::soc::Rates;
 pub(crate) struct Bare;
 
 impl Descriptor for Bare {
-    fn identity(&self) -> Family {
-        Family::Bare
+    fn identity(&self) -> &'static Family {
+        &Family::Bare
     }
 
     fn policies(&self) -> Policies {
@@ -23,8 +23,8 @@ impl Descriptor for Bare {
 pub(crate) struct BareM0;
 
 impl Descriptor for BareM0 {
-    fn identity(&self) -> Family {
-        Family::BareM0
+    fn identity(&self) -> &'static Family {
+        &Family::BareM0
     }
 
     fn policies(&self) -> Policies {

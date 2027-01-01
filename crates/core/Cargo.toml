@@ -9,7 +9,8 @@ publish = false
 
 [features]
 default = ["stm32f1", "stm32f4", "stm32f0", "gd32f30x", "rtl8762c"]
-# What the ST-lineage families share. A family that is built on it asks for it.
+# What the ST-lineage families share. A family that is built on it asks for it;
+# it is not a configuration of its own, so do not select it directly.
 st = []
 # The STM32F103 road: `Mcu` and `native`, on the models in `peripherals/`.
 stm32f1 = []

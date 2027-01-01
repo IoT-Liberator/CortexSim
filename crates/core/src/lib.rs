@@ -4,6 +4,7 @@
 //! several and each runs on whichever thread created it. An `Mcu` is not
 //! `Send`: its parts share state through `Rc` and `Cell`.
 
+#[cfg(feature = "stm32f1")]
 use std::rc::Rc;
 
 pub mod chip;

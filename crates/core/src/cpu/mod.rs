@@ -545,6 +545,7 @@ impl Cpu {
         sys.p.nvic.borrow().has_pending_masked(0, self.regs.basepri)
     }
 
+    #[cfg(feature = "rtl8762c")]
     /// Take a pending exception now, as [`Cpu::run`] does after each
     /// instruction: for a runner that did the work of one itself.
     pub(crate) fn deliver_pending(&mut self, sys: &WasmSystem, mem: &mut FlatMemory) {

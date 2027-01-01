@@ -15,8 +15,8 @@ const PINS: Pins = Pins::new(
 );
 
 impl Descriptor for Rtl8762c {
-    fn identity(&self) -> Family {
-        Family::Rtl8762c
+    fn identity(&self) -> &'static Family {
+        &Family::Rtl8762c
     }
 
     fn policies(&self) -> Policies {

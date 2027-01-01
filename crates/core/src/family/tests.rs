@@ -34,8 +34,8 @@ fn each_chip_keeps_its_policies() {
         (&RTL8762CMF, (Y, N, N, Y, N, N, N, Y, Some((0, 0x0006_0000)))),
     ];
     for (chip, values_expected) in expected {
-        let d = of(chip.family);
-        assert_eq!(d.identity(), chip.family, "{}", chip.name);
+        let d = of(&chip.family);
+        assert_eq!(*d.identity(), chip.family, "{}", chip.name);
         assert_eq!(values(d.policies()), values_expected, "{}", chip.name);
     }
     assert_eq!(values(Policies::PLAIN), (N, N, Y, N, N, N, N, N, None));
@@ -45,7 +45,7 @@ fn each_chip_keeps_its_policies() {
 fn a_bus_keeps_the_policies_of_its_chip() {
     for chip in [&STM32F412RE, &STM32F030C8, &GD32F303RC, &RTL8762CMF] {
         let sys = crate::system::System::new_chip(chip);
-        assert_eq!(values(sys.p.policies), values(of(chip.family).policies()), "{}", chip.name);
+        assert_eq!(values(sys.p.policies), values(of(&chip.family).policies()), "{}", chip.name);
     }
 }
 

@@ -83,7 +83,7 @@ impl Policies {
 
 /// A chip family. It holds no state: that belongs to the instance.
 pub(crate) trait Descriptor: Sync {
-    fn identity(&self) -> Family;
+    fn identity(&self) -> &'static Family;
 
     fn policies(&self) -> Policies;
 
@@ -128,8 +128,8 @@ pub(crate) trait Descriptor: Sync {
 }
 
 /// The registry of the families.
-pub(crate) fn of(family: Family) -> &'static dyn Descriptor {
-    match family {
+pub(crate) fn of(family: &Family) -> &'static dyn Descriptor {
+    match *family {
         #[cfg(feature = "stm32f4")]
         Family::Stm32F4 => &crate::f4::Stm32F4,
         #[cfg(feature = "stm32f0")]
@@ -170,6 +170,8 @@ impl Model {
 
     /// The model of the window `d` of `chip`, for the bus `ps`.
     pub(crate) fn build(self, d: &PeriphDesc, chip: &'static ChipDesc, ps: &Peripherals) -> Box<dyn Peripheral> {
+        // Which of them a model takes depends on the families built in.
+        let _ = (d, chip, ps);
         match self {
             #[cfg(feature = "st")]
             Model::St(b) => b.build(d, chip.idcode, ps.policies.timers_run_with_zero_reload),

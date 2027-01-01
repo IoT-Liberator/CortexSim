@@ -11,8 +11,8 @@ use crate::st::{Hooks, PortState};
 pub(crate) struct Stm32F0;
 
 impl Descriptor for Stm32F0 {
-    fn identity(&self) -> Family {
-        Family::Stm32F0
+    fn identity(&self) -> &'static Family {
+        &Family::Stm32F0
     }
 
     fn policies(&self) -> Policies {
