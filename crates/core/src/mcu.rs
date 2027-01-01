@@ -346,7 +346,7 @@ impl Mcu {
     /// and the core goes on.
     fn enter_low_power(&mut self, now: u64) -> bool {
         let sys = self.sys.clone();
-        if self.low_power.is_some() || self.halted || !sys.p.policies.deep_sleep_stops_clocks || !sys.p.in_deep_sleep() {
+        if self.low_power.is_some() || self.halted || !sys.p.policies.models_stop_mode || !sys.p.in_deep_sleep() {
             return true;
         }
         let hub = &sys.p.st;

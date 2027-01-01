@@ -2,7 +2,7 @@
 //!
 //! New code of this repository.
 
-use crate::chip::{ChipDesc, Family};
+use crate::chip::Family;
 use crate::family::{Descriptor, Policies};
 use crate::peripherals::Peripherals;
 use crate::st::{Hooks, PortState};
@@ -14,9 +14,9 @@ impl Descriptor for Stm32F0 {
         Family::Stm32F0
     }
 
-    fn policies(&self, _chip: &ChipDesc) -> Policies {
+    fn policies(&self) -> Policies {
         // The models' bridge knows what a narrow write does.
-        Policies { narrow_stores_reach_model: true, ..Policies::PLAIN }
+        Policies { narrow_stores_reach_model: true, has_sram_bitband: false, ..Policies::PLAIN }
     }
 
     fn st_hooks(&self) -> Hooks {

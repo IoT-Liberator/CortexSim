@@ -17,7 +17,7 @@ impl Peripherals {
     pub fn from_chip(chip: &'static ChipDesc, gpio: super::gpio::GpioPorts, ext: &ExtDevices) -> Self {
         let family = crate::family::of(chip.family);
         debug_assert_eq!(family.identity(), chip.family);
-        let policies = family.policies(chip);
+        let policies = family.policies();
         let mut ps = Peripherals {
             bus: RefCell::new(Bus::new()),
             nvic: RefCell::new({

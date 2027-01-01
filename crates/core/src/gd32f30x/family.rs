@@ -13,7 +13,7 @@ impl Descriptor for Gd32F30x {
         Family::Gd32F30x
     }
 
-    fn policies(&self, _chip: &ChipDesc) -> Policies {
+    fn policies(&self) -> Policies {
         Policies { sysmem_stores_go_to_flash_controller: true, timers_run_with_zero_reload: true, ..Policies::PLAIN }
     }
 

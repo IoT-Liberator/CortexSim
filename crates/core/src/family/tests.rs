@@ -14,7 +14,7 @@ fn values(p: Policies) -> Values {
         p.has_sram_bitband,
         p.unmapped_reported_by_first_byte,
         p.sysmem_stores_go_to_flash_controller,
-        p.deep_sleep_stops_clocks,
+        p.models_stop_mode,
         p.timers_run_with_zero_reload,
         p.core_refusal.is_some(),
         p.host_rom,
@@ -28,7 +28,7 @@ fn each_chip_keeps_its_policies() {
     let gd: Values = (N, N, Y, N, Y, N, Y, N, None);
     let expected: [(&ChipDesc, Values); 5] = [
         (&STM32F412RE, (N, Y, Y, N, N, Y, N, N, None)),
-        (&STM32F030C8, (Y, N, Y, N, N, N, N, N, None)),
+        (&STM32F030C8, (Y, N, N, N, N, N, N, N, None)),
         (&GD32F303RC, gd),
         (&GD32F303RE, gd),
         (&RTL8762CMF, (Y, N, N, Y, N, N, N, Y, Some((0, 0x0006_0000)))),
@@ -36,7 +36,7 @@ fn each_chip_keeps_its_policies() {
     for (chip, values_expected) in expected {
         let d = of(chip.family);
         assert_eq!(d.identity(), chip.family, "{}", chip.name);
-        assert_eq!(values(d.policies(chip)), values_expected, "{}", chip.name);
+        assert_eq!(values(d.policies()), values_expected, "{}", chip.name);
     }
     assert_eq!(values(Policies::PLAIN), (N, N, Y, N, N, N, N, N, None));
 }
@@ -45,7 +45,7 @@ fn each_chip_keeps_its_policies() {
 fn a_bus_keeps_the_policies_of_its_chip() {
     for chip in [&STM32F412RE, &STM32F030C8, &GD32F303RC, &RTL8762CMF] {
         let sys = crate::system::System::new_chip(chip);
-        assert_eq!(values(sys.p.policies), values(of(chip.family).policies(chip)), "{}", chip.name);
+        assert_eq!(values(sys.p.policies), values(of(chip.family).policies()), "{}", chip.name);
     }
 }
 

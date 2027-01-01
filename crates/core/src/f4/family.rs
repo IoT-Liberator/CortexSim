@@ -2,7 +2,7 @@
 //!
 //! New code of this repository.
 
-use crate::chip::{ChipDesc, Family};
+use crate::chip::Family;
 use crate::family::{Descriptor, Policies};
 use crate::peripherals::Peripherals;
 
@@ -13,8 +13,8 @@ impl Descriptor for Stm32F4 {
         Family::Stm32F4
     }
 
-    fn policies(&self, _chip: &ChipDesc) -> Policies {
-        Policies { merged_store_is_word: true, deep_sleep_stops_clocks: true, ..Policies::PLAIN }
+    fn policies(&self) -> Policies {
+        Policies { merged_store_is_word: true, models_stop_mode: true, ..Policies::PLAIN }
     }
 
     /// The clock enable registers out of reset gate the models.

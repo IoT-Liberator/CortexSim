@@ -2,7 +2,7 @@
 //!
 //! New code of this repository.
 
-use crate::chip::{ChipDesc, Family, Region, RegionKind};
+use crate::chip::{Family, Region, RegionKind};
 use crate::family::{Descriptor, Policies};
 
 pub(crate) struct Rtl8762c;
@@ -12,7 +12,7 @@ impl Descriptor for Rtl8762c {
         Family::Rtl8762c
     }
 
-    fn policies(&self, _chip: &ChipDesc) -> Policies {
+    fn policies(&self) -> Policies {
         let rom = self.regions().iter().find(|r| r.kind == RegionKind::MissingRom).map(|r| (r.base, r.size));
         Policies {
             // The models refuse narrow writes, without a read first.

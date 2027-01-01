@@ -14,30 +14,42 @@ use crate::system::System;
 mod tests;
 
 /// How a chip behaves where families differ, read once when the bus is built
-/// and kept beside it.
+/// and kept beside it. [`Policies::PLAIN`] holds the default of each field,
+/// which a bus without a chip description keeps; a family's descriptor
+/// changes what its parts do otherwise.
 #[derive(Clone, Copy)]
 pub struct Policies {
-    /// A byte or halfword store to a peripheral reaches its model as it is,
-    /// without being merged into a word first.
+    /// A byte or halfword store to a peripheral reaches its model as it is.
+    /// Off (default): it is merged into a word first. On: STM32F030,
+    /// RTL8762CMF.
     pub narrow_stores_reach_model: bool,
-    /// A sub-word store merged into a word is given to the model as a word.
+    /// A sub-word store merged into a word is given to the model as a word,
+    /// not with the size of the store. Off (default). On: STM32F412.
     pub merged_store_is_word: bool,
-    /// The bit-band alias of SRAM exists.
+    /// The bit-band alias of SRAM exists. On (default): STM32F412, GD32F30x,
+    /// the F103. Off: STM32F030, a Cortex-M0 without bit-banding, and
+    /// RTL8762CMF, where the option is unknown.
     pub has_sram_bitband: bool,
-    /// An access to unmapped memory is reported by its first byte, not by its
-    /// last one.
+    /// An access to unmapped memory is reported by its first byte. Off
+    /// (default): by its last one. On: RTL8762CMF.
     pub unmapped_reported_by_first_byte: bool,
-    /// A CPU store into system memory goes through the flash controller.
+    /// A CPU store into system memory goes through the flash controller. Off
+    /// (default). On: GD32F30x.
     pub sysmem_stores_go_to_flash_controller: bool,
-    /// Deep sleep enters stop or standby.
-    pub deep_sleep_stops_clocks: bool,
-    /// A timer with a zero reload value keeps counting steps.
+    /// The STM32F4's stop and standby modes are modelled: deep sleep enters
+    /// them by PWR_CR, only the RTC and the IWDG run on, and a wake-up
+    /// restarts the clocks. Off (default): deep sleep is a sleep like any
+    /// other. On: STM32F412.
+    pub models_stop_mode: bool,
+    /// A timer with a zero reload value keeps counting steps. Off (default).
+    /// On: GD32F30x.
     pub timers_run_with_zero_reload: bool,
     /// Refuses accesses to core addresses the part is not known to have:
-    /// (address, value written) and true when refused.
+    /// (address, value written) and true when refused. None (default).
+    /// Set: RTL8762CMF.
     pub core_refusal: Option<fn(&System, u32, Option<u32>) -> bool>,
     /// (base, size) of a mask ROM without content: a fetch from it enters the
-    /// host.
+    /// host. None (default). Set: RTL8762CMF.
     pub host_rom: Option<(u32, u32)>,
 }
 
@@ -50,7 +62,7 @@ impl Policies {
         has_sram_bitband: true,
         unmapped_reported_by_first_byte: false,
         sysmem_stores_go_to_flash_controller: false,
-        deep_sleep_stops_clocks: false,
+        models_stop_mode: false,
         timers_run_with_zero_reload: false,
         core_refusal: None,
         host_rom: None,
@@ -61,7 +73,7 @@ impl Policies {
 pub(crate) trait Descriptor: Sync {
     fn identity(&self) -> Family;
 
-    fn policies(&self, chip: &ChipDesc) -> Policies;
+    fn policies(&self) -> Policies;
 
     /// Memory regions besides the main flash and RAM.
     fn regions(&self) -> &'static [Region] {
@@ -111,7 +123,10 @@ pub(crate) fn of(family: Family) -> &'static dyn Descriptor {
     }
 }
 
-/// The block lists of the families, for what is done with any block.
+/// The block lists of the families, for what is done with any block. This
+/// stays on [`Model`], not on the descriptor: a model names its block list,
+/// not its family (the ST blocks serve several), so a descriptor would have to
+/// refuse the other lists at run time where this match is checked when built.
 impl Model {
     /// Order of a system reset: timers first, so their pins stop before the
     /// GPIO ports return to inputs; the clock controller last, so the other
