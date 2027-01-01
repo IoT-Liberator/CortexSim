@@ -84,39 +84,54 @@ pub(super) struct Notes {
     /// Where the last proof was made without its reads noted: the next round
     /// looked for there notes them.
     hot: u32,
-    /// Where the last recording that gave no proof began, how many in a row
-    /// did, and how many proofs there are still to pass over.
-    missed: u32,
+    /// The two addresses whose recordings last gave no proof, the latest
+    /// first, so that two failing loops in turn do not clear each other's
+    /// count.
+    failed: [Failed; 2],
+}
+
+/// The recordings at one address that gave no proof.
+#[derive(Default)]
+struct Failed {
+    at: u32,
+    /// How many in a row.
     misses: u32,
+    /// Proofs there still to pass over.
     wait: u32,
 }
 
 impl Notes {
     fn backing_off(&self, pc: u32) -> bool {
-        pc == self.missed && self.wait > 0
+        self.failed.iter().any(|f| f.at == pc && f.wait > 0)
     }
 
     fn proven_unnoted(&mut self, pc: u32) {
-        if self.backing_off(pc) {
-            self.wait -= 1;
-        } else {
-            self.hot = pc;
+        match self.failed.iter_mut().find(|f| f.at == pc && f.wait > 0) {
+            Some(f) => f.wait -= 1,
+            None => self.hot = pc,
         }
     }
 
     fn miss(&mut self, pc: u32) {
-        if pc != self.missed {
-            (self.missed, self.misses) = (pc, 0);
+        if self.failed[0].at != pc {
+            self.failed.swap(0, 1);
+            if self.failed[0].at != pc {
+                self.failed[0] = Failed { at: pc, ..Failed::default() };
+            }
         }
-        self.misses += 1;
-        if self.misses >= MISSES {
-            (self.hot, self.wait) = (0, BACK_OFF);
+        let f = &mut self.failed[0];
+        f.misses += 1;
+        if f.misses >= MISSES {
+            f.wait = BACK_OFF;
+            if self.hot == pc {
+                self.hot = 0;
+            }
         }
     }
 
     fn hit(&mut self, pc: u32) {
-        if pc == self.missed {
-            self.misses = 0;
+        if let Some(f) = self.failed.iter_mut().find(|f| f.at == pc) {
+            f.misses = 0;
         }
     }
 }
@@ -533,5 +548,33 @@ impl Rounds {
                 cpu.sleeping,
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Notes, MISSES};
+
+    const A: u32 = 0x0800_0100;
+    const B: u32 = 0x0800_0200;
+
+    #[test]
+    fn a_miss_elsewhere_does_not_take_over_a_pause() {
+        let mut n = Notes::default();
+        (0..MISSES).for_each(|_| n.miss(A));
+        assert!(n.backing_off(A));
+        n.miss(B);
+        assert!(!n.backing_off(B));
+        assert!(n.backing_off(A));
+    }
+
+    #[test]
+    fn two_loops_failing_in_turn_both_back_off() {
+        let mut n = Notes::default();
+        for _ in 0..MISSES {
+            n.miss(A);
+            n.miss(B);
+        }
+        assert!(n.backing_off(A) && n.backing_off(B));
     }
 }
