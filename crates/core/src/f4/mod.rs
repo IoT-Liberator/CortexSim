@@ -29,7 +29,6 @@ mod tests;
 
 use std::cell::RefCell;
 use std::collections::VecDeque;
-use std::rc::Rc;
 
 pub use crate::soc::device::{I2cDevice, I2cError, I2cFault, I2cRef, SpiDevice, SpiRef, UartByte};
 pub use crate::soc::pin::{PinEvent, Wave, WaveEvent};

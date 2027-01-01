@@ -18,7 +18,7 @@ fn scan(dir: &Path, found: &mut Vec<String>, files: &mut usize) {
         let text = std::fs::read_to_string(&path).expect("source");
         for (n, line) in text.lines().enumerate() {
             let words = line.split(|c: char| !c.is_ascii_alphanumeric() && c != '_');
-            for word in words.filter(|w| FORBIDDEN.contains(w)) {
+            for word in words.filter(|w| FORBIDDEN.contains(w) || FORBIDDEN.contains(&w.to_ascii_lowercase().as_str())) {
                 found.push(format!("{}:{}: {word}", path.display(), n + 1));
             }
         }

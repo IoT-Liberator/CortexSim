@@ -42,7 +42,7 @@ pub struct I2cFault {
 /// A device on an SPI controller (full duplex, one byte per transfer).
 pub trait SpiDevice {
     fn transfer(&mut self, sys: &System, mosi: u8) -> u8;
-    /// Chip select driven by the controller itself (RTL8762C model only).
+    /// Chip select driven by the controller itself. Not every controller does.
     fn select(&mut self, _sys: &System, _on: bool) {}
 }
 

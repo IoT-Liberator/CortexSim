@@ -17,9 +17,9 @@ struct Segment<C> {
     clocks: C,
 }
 
-/// Piecewise clock configuration over core cycles. One
-/// instruction per cycle of the core clock; a configuration change opens a new
-/// segment at the cycle it takes effect.
+/// Piecewise clock configuration over core cycles (one instruction per cycle
+/// of the core clock). A configuration change opens a new segment at the cycle
+/// it takes effect.
 #[derive(Debug)]
 pub struct ClockTree<C: ClockRates> {
     segs: Vec<Segment<C>>,
