@@ -10,8 +10,11 @@
 //!
 //! New code of this repository.
 
-use crate::soc::{Context, I2cRef, Machine, PinEvent, Soc, SpiRef, UartByte, WaveEvent};
+use crate::soc::{Context, I2cRef, Machine, Mmio, PinEvent, Soc, SpiRef, UartByte, WaveEvent};
 use crate::system::System;
+
+pub use crate::chip::part;
+pub use crate::mcu::{Mcu, Stop};
 
 #[cfg(test)]
 mod tests;
@@ -94,6 +97,11 @@ pub trait Board: Machine {
         self.soc().spi_devs.borrow_mut()[index] = Some(device);
     }
 
+    /// Put `model` at `size` bytes from `base`, in the peripheral space and
+    /// where the chip has no model. A described chip only; to be called
+    /// while the machine is not running.
+    fn map(&self, base: u32, size: u32, model: Box<dyn Mmio>) -> Result<(), MapError>;
+
     /// Queue `bytes` for the receiver of the ST-lineage USART `index`, whose
     /// registers are at `base`, and start receiving.
     fn uart_send(&self, index: usize, base: u32, bytes: &[u8]) -> Result<(), NoUarts>;
@@ -102,6 +110,34 @@ pub trait Board: Machine {
     /// (USART index, byte), by USART and then in order.
     fn uart_take_sent(&self) -> Result<Vec<(usize, UartByte)>, NoUarts>;
 }
+
+/// The peripheral space a model can be mapped into, without the bit-band
+/// alias.
+const MAPPABLE: [(u32, u32); 4] =
+    [(0x4000_0000, 0x4200_0000), (0x4400_0000, 0x5100_0000), (0x6000_0000, 0x6200_0000), (0xA000_0000, 0xA200_0000)];
+
+/// Why [`Board::map`] did not place a model.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MapError {
+    /// The range is empty or not in the peripheral space.
+    Outside,
+    /// A model is there already.
+    Taken,
+    /// The machine has no chip description.
+    NoChip,
+}
+
+impl std::fmt::Display for MapError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            MapError::Outside => "the range is not in the peripheral space",
+            MapError::Taken => "a model is mapped there already",
+            MapError::NoChip => "only a described chip takes models from outside",
+        })
+    }
+}
+
+impl std::error::Error for MapError {}
 
 /// The UARTs of this chip are not among those [`Board`] reaches.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -116,6 +152,25 @@ impl std::fmt::Display for NoUarts {
 impl std::error::Error for NoUarts {}
 
 impl Board for System {
+    fn map(&self, base: u32, size: u32, model: Box<dyn Mmio>) -> Result<(), MapError> {
+        if self.p.chip.is_none() {
+            return Err(MapError::NoChip);
+        }
+        let end = base.checked_add(size).filter(|_| size != 0).ok_or(MapError::Outside)?;
+        if !MAPPABLE.iter().any(|&(from, to)| from <= base && end <= to) {
+            return Err(MapError::Outside);
+        }
+        let mut bus = self.p.bus.borrow_mut();
+        if bus.iter().any(|s| s.start < end && base < s.end) {
+            return Err(MapError::Taken);
+        }
+        bus.register(base, end, false, Box::new(model));
+        self.p.mapped.borrow_mut().push(base);
+        // The slots have moved.
+        self.p.soc.scheduled.borrow_mut().clear();
+        Ok(())
+    }
+
     fn uart_send(&self, index: usize, base: u32, bytes: &[u8]) -> Result<(), NoUarts> {
         if !self.p.policies.board_uarts {
             return Err(NoUarts);

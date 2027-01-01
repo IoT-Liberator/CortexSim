@@ -42,6 +42,7 @@ impl Peripherals {
             policies,
             chip: Some(chip),
             fpexc: core::cell::Cell::new(true),
+            mapped: RefCell::default(),
         };
         ps.st.timer_pins.set(chip.timer_pins);
         {
@@ -382,6 +383,11 @@ impl Peripherals {
                     p.system_reset(sys);
                     self.restart_off_time(d.name, crate::soc::Soc::now(sys));
                 }
+            }
+        }
+        for &base in self.mapped.borrow().iter() {
+            if let Some(s) = self.bus.borrow().get(base) {
+                s.peripheral.borrow_mut().system_reset(sys);
             }
         }
         {

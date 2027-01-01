@@ -32,6 +32,7 @@ pub mod itm;
 pub mod swd;
 pub mod fpu_regs;
 pub mod chip_bus;
+mod mmio;
 pub mod scs_v6m;
 
 use std::cell::{Cell, RefCell};
@@ -300,6 +301,8 @@ pub struct Peripherals {
     pub chip: Option<&'static crate::chip::ChipDesc>,
     /// FPEXC.EN as the ported FP decoder sees it (always set on ARMv7-M).
     pub fpexc: core::cell::Cell<bool>,
+    /// Where models from outside are mapped.
+    pub(crate) mapped: RefCell<Vec<u32>>,
 }
 
 fn extract_svd_max_offset(p: &PeripheralInfo) -> u32 {
@@ -419,6 +422,7 @@ impl Peripherals {
             policies: crate::family::Policies::PLAIN,
             chip: None,
             fpexc: core::cell::Cell::new(true),
+            mapped: RefCell::default(),
         };
 
         let svd_map: HashMap<&str, &PeripheralInfo> = device.peripherals.iter()
@@ -544,6 +548,7 @@ impl Peripherals {
             policies: crate::family::Policies::PLAIN,
             chip: None,
             fpexc: core::cell::Cell::new(true),
+            mapped: RefCell::default(),
         };
 
         let mut regs: Vec<(u32, &str)> = vec![

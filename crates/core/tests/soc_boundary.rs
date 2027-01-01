@@ -159,6 +159,31 @@ fn the_scanner_sees_a_family_named_from_inside_a_layer() {
     assert_eq!(violations(&ST, "use crate::chip::{GD32F303RE};", false), ["GD32F303RE"]);
 }
 
+/// The crate's paths in `text` that do not start with `soc` or `board`.
+fn outside_soc_and_board(text: &str) -> Vec<&str> {
+    let mentions = text.lines().map(|l| l.split("//").next().unwrap()).filter(|l| l.contains("cortexsim_core"));
+    let reach = |l: &&str| {
+        l.split("cortexsim_core").skip(1).any(|rest| {
+            let name = rest.strip_prefix("::").map(|r| r.split(|c: char| !c.is_ascii_alphanumeric() && c != '_').next());
+            !matches!(name, Some(Some("soc" | "board")))
+        })
+    };
+    mentions.filter(reach).collect()
+}
+
+/// A consumer can write a memory-mapped model without a family or `System`.
+#[test]
+fn a_mapped_model_needs_only_soc_and_board() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/mmio.rs");
+    let text = std::fs::read_to_string(path).expect("the test of a mapped model");
+    assert!(text.contains("impl Mmio for"));
+    assert_eq!(outside_soc_and_board(&text), Vec::<&str>::new());
+    assert!(!text.contains("System;") && !text.contains("system::"));
+    for line in ["use cortexsim_core::Mcu;", "use cortexsim_core::{soc, f4};", "use cortexsim_core as core;", "cortexsim_core::chip::X"] {
+        assert_eq!(outside_soc_and_board(line), [line]);
+    }
+}
+
 /// Compiles only while the old path and the `soc` path are the same type.
 #[test]
 fn old_paths_name_the_soc_types() {

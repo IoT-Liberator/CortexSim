@@ -167,6 +167,11 @@ pub(crate) const fn p(name: &'static str, model: Model, base: u32, size: u32, ir
     PeriphDesc { name, model, base, size, irqs }
 }
 
+/// The described part called `name`.
+pub fn part(name: &str) -> Option<&'static ChipDesc> {
+    [&STM32F412RE, &STM32F030C8, &GD32F303RC, &GD32F303RE, &RTL8762CMF].into_iter().find(|c| c.name == name)
+}
+
 pub(crate) const fn g(name: &'static str, reg: u8, bit: u8) -> Gate {
     Gate { name, reg, bit }
 }
