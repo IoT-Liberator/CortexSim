@@ -1,9 +1,9 @@
 //! The state every chip has, outside the bus borrow.
 
+use super::context::Context;
 use super::device::{I2cError, I2cFault, I2cRef, SpiRef};
 use super::pin::{PinEvent, WaveEvent};
 use super::time::{ClockTree, Rates};
-use crate::system::System;
 use std::cell::{Cell, RefCell};
 
 /// Shared between the peripheral models, the runner and the board.
@@ -52,8 +52,8 @@ impl Soc {
         }
     }
 
-    pub fn now(sys: &System) -> u64 {
-        sys.effective_instruction_count()
+    pub fn now(ctx: &(impl Context + ?Sized)) -> u64 {
+        ctx.cycle()
     }
 
     /// Picoseconds of virtual time at `cycle`.

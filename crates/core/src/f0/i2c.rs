@@ -373,7 +373,6 @@ mod tests {
     use crate::f0::testkit::*;
     use crate::soc::I2cDevice;
     use crate::mcu::Mcu;
-    use crate::system::System;
     use std::cell::RefCell;
     use std::rc::Rc;
 
@@ -386,20 +385,20 @@ mod tests {
         n: u8,
     }
     impl I2cDevice for Dev {
-        fn start(&mut self, _s: &System, read: bool) -> bool {
+        fn start(&mut self, _s: &dyn crate::soc::Context, read: bool) -> bool {
             self.log.push(if read { "SR" } else { "SW" }.into());
             true
         }
-        fn write(&mut self, _s: &System, b: u8) -> bool {
+        fn write(&mut self, _s: &dyn crate::soc::Context, b: u8) -> bool {
             self.log.push(format!("{b:02x}"));
             self.acks -= 1;
             self.acks > 0
         }
-        fn read(&mut self, _s: &System) -> u8 {
+        fn read(&mut self, _s: &dyn crate::soc::Context) -> u8 {
             self.n += 1;
             0x9F + self.n
         }
-        fn stop(&mut self, _s: &System) {
+        fn stop(&mut self, _s: &dyn crate::soc::Context) {
             self.log.push("P".into());
         }
     }

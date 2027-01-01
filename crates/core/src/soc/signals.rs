@@ -1,6 +1,6 @@
 //! Signals between models: the listen and emit mechanics.
 
-use crate::system::System;
+use super::Context;
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 
@@ -68,10 +68,10 @@ impl<E: Signal> SignalQueue<E> {
         self.any.get() & bits != 0
     }
 
-    pub fn emit(&self, sys: &System, cycle: u64, ev: E) {
+    pub fn emit(&self, ctx: &(impl Context + ?Sized), cycle: u64, ev: E) {
         if self.wanted(ev.bit()) {
             self.queue.borrow_mut().push_back((cycle, ev));
-            sys.request_resched();
+            ctx.request_resched();
         }
     }
 

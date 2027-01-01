@@ -3,18 +3,18 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use crate::system::System;
+use super::Context;
 
 /// An I2C target attached to an I2C controller model.
 pub trait I2cDevice {
     /// Address phase. `read` is the R/W bit. Return true to ACK.
-    fn start(&mut self, sys: &System, read: bool) -> bool;
+    fn start(&mut self, ctx: &dyn Context, read: bool) -> bool;
     /// A byte written by the controller. Return true to ACK.
-    fn write(&mut self, sys: &System, byte: u8) -> bool;
+    fn write(&mut self, ctx: &dyn Context, byte: u8) -> bool;
     /// A byte read by the controller.
-    fn read(&mut self, sys: &System) -> u8;
+    fn read(&mut self, ctx: &dyn Context) -> u8;
     /// STOP condition.
-    fn stop(&mut self, _sys: &System) {}
+    fn stop(&mut self, _ctx: &dyn Context) {}
 }
 
 /// What goes wrong once on an I2C bus, in the middle of a transfer.
@@ -43,9 +43,9 @@ pub struct I2cFault {
 
 /// A device on an SPI controller (full duplex, one byte per transfer).
 pub trait SpiDevice {
-    fn transfer(&mut self, sys: &System, mosi: u8) -> u8;
+    fn transfer(&mut self, ctx: &dyn Context, mosi: u8) -> u8;
     /// Chip select driven by the controller itself. Not every controller does.
-    fn select(&mut self, _sys: &System, _on: bool) {}
+    fn select(&mut self, _ctx: &dyn Context, _on: bool) {}
 }
 
 pub type I2cRef = Rc<RefCell<dyn I2cDevice>>;

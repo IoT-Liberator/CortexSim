@@ -9,7 +9,7 @@
 
 use super::{Device, Io};
 use cortexsim_core::f4::I2cDevice;
-use cortexsim_core::system::System;
+use cortexsim_core::soc::Context;
 use std::collections::VecDeque;
 
 const PS_PER_US: u64 = 1_000_000;
@@ -43,14 +43,14 @@ impl Touch {
 }
 
 impl I2cDevice for Touch {
-    fn start(&mut self, _sys: &System, _read: bool) -> bool {
+    fn start(&mut self, _ctx: &dyn Context, _read: bool) -> bool {
         true
     }
-    fn write(&mut self, _sys: &System, byte: u8) -> bool {
+    fn write(&mut self, _ctx: &dyn Context, byte: u8) -> bool {
         self.register = byte;
         true
     }
-    fn read(&mut self, _sys: &System) -> u8 {
+    fn read(&mut self, _ctx: &dyn Context) -> u8 {
         if self.register == 0x15 {
             self.status_reads += 1;
             u8::from(self.touched)

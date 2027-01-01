@@ -7,7 +7,6 @@ use super::{I2cDevice, SpiDevice, Wave};
 use crate::chip::STM32F412RE;
 use crate::cpu::Memory;
 use crate::mcu::{LowPower, Mcu, Stop};
-use crate::system::System;
 use std::cell::RefCell;
 use std::ops::{Deref, DerefMut};
 use std::rc::Rc;
@@ -393,7 +392,7 @@ struct Echo {
     reply: Vec<u8>,
 }
 impl SpiDevice for Echo {
-    fn transfer(&mut self, _sys: &System, mosi: u8) -> u8 {
+    fn transfer(&mut self, _ctx: &dyn crate::soc::Context, mosi: u8) -> u8 {
         self.got.push(mosi);
         if self.reply.is_empty() { 0xFF } else { self.reply.remove(0) }
     }
@@ -521,14 +520,14 @@ struct Eeprom {
     sent: Rc<RefCell<Vec<u8>>>,
 }
 impl I2cDevice for Eeprom {
-    fn start(&mut self, _: &System, _read: bool) -> bool {
+    fn start(&mut self, _: &dyn crate::soc::Context, _read: bool) -> bool {
         true
     }
-    fn write(&mut self, _: &System, b: u8) -> bool {
+    fn write(&mut self, _: &dyn crate::soc::Context, b: u8) -> bool {
         self.sent.borrow_mut().push(b);
         true
     }
-    fn read(&mut self, _: &System) -> u8 {
+    fn read(&mut self, _: &dyn crate::soc::Context) -> u8 {
         self.next += 1;
         self.sent.borrow_mut().push(self.next);
         self.next

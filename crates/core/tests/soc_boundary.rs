@@ -26,12 +26,10 @@ const FAMILY_BLOCKS_AND_PARTS: &[&str] = &[
 ];
 const FAMILIES: [&str; 4] = ["f4", "f0", "gd32f30x", "rtl8762c"];
 
-/// `system` is the one known exception: the device traits take
-/// `system::System` until the board and host interface replaces it.
 /// `super::super` climbs out of the layer, and `sys.p` reaches the
 /// peripherals.
 const SOC: Layer = Layer {
-    allows: |name| matches!(name, "soc" | "system"),
+    allows: |name| name == "soc",
     forbids: &["super::super", "sys.p", ".f4", ".f0", ".gd", ".rtl"],
     forbidden_names: &[],
 };
@@ -127,7 +125,8 @@ fn the_scanner_sees_what_a_layer_must_not_say() {
     assert_eq!(see(&SOC, "use crate::{soc, f4};"), ["crate::"]);
     assert_eq!(see(&SOC, "use super::super::f4;"), ["super::f4", "super::super"]);
     assert_eq!(see(&SOC, "sys.p.nvic.borrow_mut();"), ["sys.p"]);
-    assert!(see(&SOC, "use crate::soc::pin::Wave; use crate::system::System;").is_empty());
+    assert!(see(&SOC, "use crate::soc::pin::Wave; use super::Context;").is_empty());
+    assert_eq!(see(&SOC, "use crate::system::System;"), ["crate::system"]);
     assert!(see(&SOC, "sys.ps(cycle); sys.request_resched();").is_empty());
     assert!(see(&SOC, "/// See `crate::f4` and `sys.p`.").is_empty());
 

@@ -11,7 +11,6 @@ use cortexsim_core::cpu::mem::Memory;
 use cortexsim_core::f4::{I2cDevice, SpiDevice, Wave};
 use cortexsim_core::gd32f30x::rcu;
 use cortexsim_core::mcu::{Mcu, Stop};
-use cortexsim_core::system::System;
 use std::cell::RefCell;
 use std::path::PathBuf;
 use std::process::Command;
@@ -63,11 +62,11 @@ struct Regs {
     first: bool,
 }
 impl I2cDevice for Regs {
-    fn start(&mut self, _: &System, read: bool) -> bool {
+    fn start(&mut self, _: &dyn cortexsim_core::soc::Context, read: bool) -> bool {
         self.first = !read;
         true
     }
-    fn write(&mut self, _: &System, b: u8) -> bool {
+    fn write(&mut self, _: &dyn cortexsim_core::soc::Context, b: u8) -> bool {
         if std::mem::take(&mut self.first) {
             self.ptr = b as usize;
         } else {
@@ -76,17 +75,17 @@ impl I2cDevice for Regs {
         }
         true
     }
-    fn read(&mut self, _: &System) -> u8 {
+    fn read(&mut self, _: &dyn cortexsim_core::soc::Context) -> u8 {
         self.ptr += 1;
         self.mem[self.ptr - 1]
     }
-    fn stop(&mut self, _: &System) {}
+    fn stop(&mut self, _: &dyn cortexsim_core::soc::Context) {}
 }
 
 /// Answers each byte with its complement.
 struct Not(Vec<u8>);
 impl SpiDevice for Not {
-    fn transfer(&mut self, _: &System, mosi: u8) -> u8 {
+    fn transfer(&mut self, _: &dyn cortexsim_core::soc::Context, mosi: u8) -> u8 {
         self.0.push(mosi);
         !mosi
     }

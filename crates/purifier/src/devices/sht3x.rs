@@ -16,7 +16,7 @@
 //! supply glitch).
 
 use cortexsim_core::f4::I2cDevice;
-use cortexsim_core::system::System;
+use cortexsim_core::soc::Context;
 
 const PS_PER_MS: u64 = 1_000_000_000;
 
@@ -43,10 +43,6 @@ pub struct Sht3x {
     pub frames_read: u64,
     pub nacked_reads: u64,
     pub unknown_commands: u64,
-}
-
-fn now_ps(sys: &System) -> u64 {
-    sys.p.soc.ps(cortexsim_core::soc::Soc::now(sys))
 }
 
 pub fn crc8(data: &[u8]) -> u8 {
@@ -184,12 +180,12 @@ impl Default for Sht3x {
 }
 
 impl I2cDevice for Sht3x {
-    fn start(&mut self, sys: &System, read: bool) -> bool {
+    fn start(&mut self, ctx: &dyn Context, read: bool) -> bool {
         if self.silent {
             self.cmd.clear();
             return false;
         }
-        let now = now_ps(sys);
+        let now = ctx.now_ps();
         self.command(now);
         if !read {
             return true;
@@ -216,14 +212,14 @@ impl I2cDevice for Sht3x {
         self.frames_read += 1;
         true
     }
-    fn write(&mut self, _sys: &System, byte: u8) -> bool {
+    fn write(&mut self, _ctx: &dyn Context, byte: u8) -> bool {
         if self.silent {
             return false;
         }
         self.cmd.push(byte);
         true
     }
-    fn read(&mut self, _sys: &System) -> u8 {
+    fn read(&mut self, _ctx: &dyn Context) -> u8 {
         let b = self.out.get(self.pos).copied().unwrap_or(0xFF);
         self.pos += 1;
         if self.pos >= self.out.len() {
@@ -232,9 +228,9 @@ impl I2cDevice for Sht3x {
         }
         b
     }
-    fn stop(&mut self, sys: &System) {
+    fn stop(&mut self, ctx: &dyn Context) {
         if !self.silent {
-            let now = now_ps(sys);
+            let now = ctx.now_ps();
             self.command(now);
         }
     }
@@ -243,6 +239,7 @@ impl I2cDevice for Sht3x {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use cortexsim_core::system::System;
     use cortexsim_core::chip::STM32F412RE;
     use cortexsim_core::mcu::Mcu;
 

@@ -11,7 +11,6 @@ use cortexsim_core::cpu::Memory;
 use cortexsim_core::f0::rcc::CSR_IWDGRSTF;
 use cortexsim_core::f4::{I2cDevice, SpiDevice, Wave};
 use cortexsim_core::mcu::{Mcu, Stop};
-use cortexsim_core::system::System;
 use std::cell::RefCell;
 use std::path::PathBuf;
 use std::process::Command;
@@ -57,22 +56,22 @@ fn load(m: &mut Mcu, elf: &[u8]) {
 /// Reads count up from the register address written first.
 struct Regs(u8);
 impl I2cDevice for Regs {
-    fn start(&mut self, _: &System, _read: bool) -> bool {
+    fn start(&mut self, _: &dyn cortexsim_core::soc::Context, _read: bool) -> bool {
         true
     }
-    fn write(&mut self, _: &System, b: u8) -> bool {
+    fn write(&mut self, _: &dyn cortexsim_core::soc::Context, b: u8) -> bool {
         self.0 = b;
         true
     }
-    fn read(&mut self, _: &System) -> u8 {
+    fn read(&mut self, _: &dyn cortexsim_core::soc::Context) -> u8 {
         self.0 += 1;
         self.0 - 1
     }
-    fn stop(&mut self, _: &System) {}
+    fn stop(&mut self, _: &dyn cortexsim_core::soc::Context) {}
 }
 struct Complement;
 impl SpiDevice for Complement {
-    fn transfer(&mut self, _: &System, b: u8) -> u8 {
+    fn transfer(&mut self, _: &dyn cortexsim_core::soc::Context, b: u8) -> u8 {
         !b
     }
 }

@@ -14,7 +14,6 @@ use cortexsim_core::mcu::{Mcu, Stop};
 use cortexsim_core::rtl8762c::image::StartState;
 use cortexsim_core::rtl8762c::rom::{RomReturn, RomTable};
 use cortexsim_core::rtl8762c::Req;
-use cortexsim_core::system::System;
 use std::cell::RefCell;
 use std::path::PathBuf;
 use std::process::Command;
@@ -65,32 +64,32 @@ fn image(elf: &[u8]) -> Vec<u8> {
 /// Reads count up from the register address written first.
 struct Regs(u8);
 impl I2cDevice for Regs {
-    fn start(&mut self, _: &System, _read: bool) -> bool {
+    fn start(&mut self, _: &dyn cortexsim_core::soc::Context, _read: bool) -> bool {
         true
     }
-    fn write(&mut self, _: &System, b: u8) -> bool {
+    fn write(&mut self, _: &dyn cortexsim_core::soc::Context, b: u8) -> bool {
         self.0 = b;
         true
     }
-    fn read(&mut self, _: &System) -> u8 {
+    fn read(&mut self, _: &dyn cortexsim_core::soc::Context) -> u8 {
         self.0 += 1;
         self.0 - 1
     }
-    fn stop(&mut self, _: &System) {}
+    fn stop(&mut self, _: &dyn cortexsim_core::soc::Context) {}
 }
 
 /// Answers the "read ID" command within one selection, else the complement.
 #[derive(Default)]
 struct FlashChip(Vec<u8>);
 impl SpiDevice for FlashChip {
-    fn transfer(&mut self, _: &System, b: u8) -> u8 {
+    fn transfer(&mut self, _: &dyn cortexsim_core::soc::Context, b: u8) -> u8 {
         self.0.push(b);
         match (self.0[0], self.0.len()) {
             (0x9F, n @ 2..=4) => [0xC2, 0x20, 0x13][n - 2],
             _ => !b,
         }
     }
-    fn select(&mut self, _: &System, on: bool) {
+    fn select(&mut self, _: &dyn cortexsim_core::soc::Context, on: bool) {
         if !on {
             self.0.clear();
         }

@@ -600,7 +600,7 @@ fn the_registers_the_f1_usart_lacks() {
 
 struct Echo(Vec<u8>);
 impl SpiDevice for Echo {
-    fn transfer(&mut self, _: &System, mosi: u8) -> u8 {
+    fn transfer(&mut self, _: &dyn crate::soc::Context, mosi: u8) -> u8 {
         self.0.push(mosi);
         !mosi
     }
@@ -678,13 +678,13 @@ struct Regs {
     stops: u32,
 }
 impl I2cDev for Regs {
-    fn start(&mut self, _: &System, read: bool) -> bool {
+    fn start(&mut self, _: &dyn crate::soc::Context, read: bool) -> bool {
         if !read {
             self.ptr = None;
         }
         true
     }
-    fn write(&mut self, _: &System, b: u8) -> bool {
+    fn write(&mut self, _: &dyn crate::soc::Context, b: u8) -> bool {
         match self.ptr {
             None => self.ptr = Some(b as usize),
             Some(p) if p < 16 => {
@@ -695,12 +695,12 @@ impl I2cDev for Regs {
         }
         true
     }
-    fn read(&mut self, _: &System) -> u8 {
+    fn read(&mut self, _: &dyn crate::soc::Context) -> u8 {
         let p = self.ptr.unwrap_or(0);
         self.ptr = Some(p + 1);
         self.mem.get(p).copied().unwrap_or(0xFF)
     }
-    fn stop(&mut self, _: &System) {
+    fn stop(&mut self, _: &dyn crate::soc::Context) {
         self.stops += 1;
     }
 }

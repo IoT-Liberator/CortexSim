@@ -8,6 +8,8 @@
 //! Times are picoseconds of virtual time (`Io::now_ps`).
 
 use cortexsim_core::f4::{PinEvent, WaveEvent};
+use cortexsim_core::board::Board;
+use cortexsim_core::soc::Context;
 use cortexsim_core::system::System;
 
 pub mod clrc663;
@@ -51,25 +53,23 @@ impl<'a> Io<'a> {
     }
     /// Virtual time now.
     pub fn now_ps(&self) -> u64 {
-        let c = self.sys.effective_instruction_count();
-        self.sys.p.soc.ps(c)
+        self.sys.now_ps()
     }
     /// Virtual time at a cycle.
     pub fn ps(&self, cycle: u64) -> u64 {
-        self.sys.p.soc.ps(cycle)
+        self.sys.ps(cycle)
     }
     /// Drive a pin from outside (None: release it).
     pub fn drive(&self, port: u8, pin: u8, level: Option<bool>) {
-        self.sys.p.st.drive_pin(self.sys, port, pin, level);
+        self.sys.drive_pin(port, pin, level);
     }
     /// The level a pin is at.
     pub fn level(&self, port: u8, pin: u8) -> bool {
-        self.sys.p.st.level(port, pin)
+        self.sys.pin_level(port, pin)
     }
     /// Start sending a byte into USART `index`'s receiver.
     pub fn uart_send(&self, index: usize, base: u32, byte: u8) {
-        self.sys.p.st.uart_rx.borrow_mut()[index].push_back(byte);
-        self.sys.p.rx_byte(self.sys, base, 0);
+        self.sys.uart_send(index, base, &[byte]);
     }
 }
 

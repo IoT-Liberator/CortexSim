@@ -480,11 +480,11 @@ fn timers_refuse_what_is_not_known() {
 #[derive(Default)]
 struct Spy(Vec<Option<u8>>);
 impl SpiDevice for Spy {
-    fn transfer(&mut self, _: &System, b: u8) -> u8 {
+    fn transfer(&mut self, _: &dyn crate::soc::Context, b: u8) -> u8 {
         self.0.push(Some(b));
         !b
     }
-    fn select(&mut self, _: &System, on: bool) {
+    fn select(&mut self, _: &dyn crate::soc::Context, on: bool) {
         if !on {
             self.0.push(None);
         }
@@ -634,14 +634,14 @@ struct Regs {
     refuse: bool,
 }
 impl I2cDevice for Regs {
-    fn start(&mut self, _: &System, read: bool) -> bool {
+    fn start(&mut self, _: &dyn crate::soc::Context, read: bool) -> bool {
         self.log += if read { "R" } else { "W" };
         if !read {
             self.at = None;
         }
         true
     }
-    fn write(&mut self, _: &System, b: u8) -> bool {
+    fn write(&mut self, _: &dyn crate::soc::Context, b: u8) -> bool {
         match self.at {
             None => self.at = Some(b),
             Some(a) => {
@@ -651,12 +651,12 @@ impl I2cDevice for Regs {
         }
         !self.refuse
     }
-    fn read(&mut self, _: &System) -> u8 {
+    fn read(&mut self, _: &dyn crate::soc::Context) -> u8 {
         let a = self.at.unwrap_or(0);
         self.at = Some(a + 1);
         self.mem[a as usize & 3]
     }
-    fn stop(&mut self, _: &System) {
+    fn stop(&mut self, _: &dyn crate::soc::Context) {
         self.log += "P";
     }
 }

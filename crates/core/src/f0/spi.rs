@@ -265,7 +265,6 @@ impl Peripheral for Spi {
 mod tests {
     use crate::f0::testkit::*;
     use crate::soc::SpiDevice;
-    use crate::system::System;
     use std::cell::RefCell;
     use std::rc::Rc;
 
@@ -274,7 +273,7 @@ mod tests {
     /// Answers each byte with its complement.
     struct Inv(Vec<u8>);
     impl SpiDevice for Inv {
-        fn transfer(&mut self, _s: &System, b: u8) -> u8 {
+        fn transfer(&mut self, _s: &dyn crate::soc::Context, b: u8) -> u8 {
             self.0.push(b);
             !b
         }

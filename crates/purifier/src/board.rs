@@ -10,8 +10,9 @@ use crate::devices::{Clrc663, Device, Ee24, Io, Ntag, Password, Pms, PwmOut, Ssd
 use crate::elf::Elf;
 use crate::miio::MiioHost;
 use cortexsim_core::chip::STM32F412RE;
-use cortexsim_core::f4::UartByte;
 use cortexsim_core::mcu::{Mcu, Stop};
+use cortexsim_core::board::Board as _;
+use cortexsim_core::soc::Context as _;
 use cortexsim_core::system::System;
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -181,12 +182,11 @@ impl Board {
         // OLED: CS PB12, D/C PB14, RES# PC6.
         let oled = Rc::new(RefCell::new(Ssd1327::new((1, 12), (1, 14), (2, 6))));
         {
-            let mut i2c = mcu.sys.p.soc.i2c_devs.borrow_mut();
-            i2c[1].push((0x44, sht.clone()));
-            i2c[1].push((0x50, ee.clone()));
-            i2c[1].push((crate::devices::clrc663::ADDRESS, rfid.clone()));
-            i2c[3].push((0x10, touch.clone()));
-            mcu.sys.p.soc.spi_devs.borrow_mut()[2] = Some(oled.clone());
+            mcu.sys.attach_i2c(1, 0x44, sht.clone());
+            mcu.sys.attach_i2c(1, 0x50, ee.clone());
+            mcu.sys.attach_i2c(1, crate::devices::clrc663::ADDRESS, rfid.clone());
+            mcu.sys.attach_i2c(3, 0x10, touch.clone());
+            mcu.sys.attach_spi(2, oled.clone());
         }
         hub.i2c_wire(&mcu.sys, 1, (1, 6), (1, 7));
         hub.i2c_wire(&mcu.sys, 3, (0, 8), (2, 9));
@@ -205,9 +205,9 @@ impl Board {
             door.borrow_mut().changes = 0;
             button.borrow_mut().changes = 0;
         }
-        hub.drive_pin(&sys, 2, 7, Some(false));
-        hub.drive_pin(&sys, 0, 0, Some(false));
-        mcu.sys.p.soc.pin_events.borrow_mut().clear();
+        sys.drive_pin(2, 7, Some(false));
+        sys.drive_pin(0, 0, Some(false));
+        sys.take_pin_events();
         // PM sensor on USART6, SET line PA15.
         let pms = Rc::new(RefCell::new(Pms::new(6, USART6, (0, 15))));
         pms.borrow_mut().period_ms = opts.pms_period_ms;
@@ -251,10 +251,7 @@ impl Board {
     }
 
     fn collect(&mut self, sys: &System) {
-        let sent: Vec<(usize, UartByte)> = {
-            let mut tx = sys.p.st.uart_tx.borrow_mut();
-            tx.iter_mut().enumerate().flat_map(|(p, v)| v.drain(..).map(move |b| (p, b))).collect()
-        };
+        let sent = sys.uart_take_sent();
         let io = Io::new(sys);
         for (port, b) in sent {
             self.trace.add(&[port as u64, b.cycle, b.byte as u64]);
@@ -266,8 +263,8 @@ impl Board {
                 d.borrow_mut().uart(&io, port, b.byte, b.cycle);
             }
         }
-        let pins: Vec<_> = sys.p.soc.pin_events.borrow_mut().drain(..).collect();
-        let waves: Vec<_> = sys.p.soc.wave_events.borrow_mut().drain(..).collect();
+        let pins = sys.take_pin_events();
+        let waves = sys.take_wave_events();
         for e in &pins {
             self.trace.add(&[0x100 | e.port as u64, e.cycle, e.pin as u64, e.level as u64]);
             for d in &self.devices {
@@ -284,7 +281,7 @@ impl Board {
 
     /// Virtual time now (ps).
     pub fn now_ps(&self) -> u64 {
-        self.mcu.sys.p.soc.ps(self.mcu.now())
+        self.mcu.sys.ps(self.mcu.now())
     }
     /// Virtual time now (us), as the Renode models report it.
     pub fn now_us(&self) -> u64 {
@@ -348,15 +345,10 @@ impl Board {
         let devices = self.devices.clone();
         let stop = {
             let mut hook = |sys: &System, now: u64| -> Result<Option<u64>, ()> {
-                let clocks = sys.p.soc.clocks.borrow();
-                let ms_now = clocks.ns(now) / 1_000_000;
-                drop(clocks);
+                let ms_now = sys.ps(now) / 1_000_000_000;
                 // Serial output and pin changes into the trace.
                 {
-                    let sent: Vec<(usize, UartByte)> = {
-                        let mut tx = sys.p.st.uart_tx.borrow_mut();
-                        tx.iter_mut().enumerate().flat_map(|(p, v)| v.drain(..).map(move |b| (p, b))).collect()
-                    };
+                    let sent = sys.uart_take_sent();
                     let io = Io::new(sys);
                     for (port, b) in sent {
                         trace.add(&[port as u64, b.cycle, b.byte as u64]);
@@ -368,8 +360,8 @@ impl Board {
                             d.borrow_mut().uart(&io, port, b.byte, b.cycle);
                         }
                     }
-                    let pins: Vec<_> = sys.p.soc.pin_events.borrow_mut().drain(..).collect();
-                    let waves: Vec<_> = sys.p.soc.wave_events.borrow_mut().drain(..).collect();
+                    let pins = sys.take_pin_events();
+                    let waves = sys.take_wave_events();
                     let io = Io::new(sys);
                     for e in &pins {
                         trace.add(&[0x100 | e.port as u64, e.cycle, e.pin as u64, e.level as u64]);
@@ -385,7 +377,7 @@ impl Board {
                     }
                 }
                 // Devices due now act; the earliest next action bounds the slice.
-                let now_ps = sys.p.soc.ps(now);
+                let now_ps = sys.ps(now);
                 let mut next_dev: Option<u64> = None;
                 {
                     let io = Io::new(sys);
@@ -403,8 +395,7 @@ impl Board {
                     let reply = host.pump(ms_now, &pending_rx);
                     pending_rx.clear();
                     if !reply.is_empty() {
-                        sys.p.st.uart_rx.borrow_mut()[1].extend(reply);
-                        sys.p.rx_byte(sys, USART1, 0);
+                        sys.uart_send(1, USART1, &reply);
                     }
                     next_pump = ms_now - ms_now % step + step;
                 }
@@ -416,7 +407,7 @@ impl Board {
                 if wish_ps == u128::MAX {
                     return Ok(None);
                 }
-                Ok(Some(sys.p.soc.clocks.borrow().cycle_at_ps(wish_ps).max(now + 1)))
+                Ok(Some(sys.cycle_at_ps(wish_ps).max(now + 1)))
             };
             // The clock tree can change while running: aim at the target
             // time under the current clocks and go again until reached.

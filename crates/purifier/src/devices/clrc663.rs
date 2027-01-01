@@ -35,7 +35,7 @@
 //! without this repository holding it; [`Password::Fixed`] refuses others.
 
 use cortexsim_core::f4::I2cDevice;
-use cortexsim_core::system::System;
+use cortexsim_core::soc::Context;
 use std::collections::VecDeque;
 
 pub const ADDRESS: u8 = 0x28;
@@ -422,9 +422,6 @@ impl Clrc663 {
     pub fn field_on(&self) -> bool {
         self.regs[0x28] & 0x08 != 0
     }
-    fn now(sys: &System) -> u64 {
-        sys.p.soc.ps(cortexsim_core::soc::Soc::now(sys))
-    }
     fn settle(&mut self, now: u64) {
         if let Some(t) = self.due.as_mut().and_then(|d| d.heard.take_if(|t| now >= *t)) {
             // Those that ran out before keep their flag.
@@ -579,8 +576,8 @@ impl Clrc663 {
 }
 
 impl I2cDevice for Clrc663 {
-    fn start(&mut self, sys: &System, read: bool) -> bool {
-        let in_reset = sys.p.st.level(self.reset.0, self.reset.1);
+    fn start(&mut self, ctx: &dyn Context, read: bool) -> bool {
+        let in_reset = ctx.pin_level(self.reset.0, self.reset.1);
         if in_reset {
             self.was_in_reset = true;
             self.nacked_starts += 1;
@@ -598,12 +595,12 @@ impl I2cDevice for Clrc663 {
         }
         true
     }
-    fn write(&mut self, sys: &System, byte: u8) -> bool {
+    fn write(&mut self, ctx: &dyn Context, byte: u8) -> bool {
         if !self.pointer_set {
             self.pointer = byte & 0x7F;
             self.pointer_set = true;
         } else {
-            let now = Self::now(sys);
+            let now = ctx.now_ps();
             if let Some(l) = self.reg_log.as_mut() {
                 l.push((now, true, self.pointer, byte));
             }
@@ -615,8 +612,8 @@ impl I2cDevice for Clrc663 {
         }
         true
     }
-    fn read(&mut self, sys: &System) -> u8 {
-        let now = Self::now(sys);
+    fn read(&mut self, ctx: &dyn Context) -> u8 {
+        let now = ctx.now_ps();
         let v = self.read_reg(now, self.pointer);
         if let Some(l) = self.reg_log.as_mut() {
             l.push((now, false, self.pointer, v));
@@ -626,7 +623,7 @@ impl I2cDevice for Clrc663 {
         }
         v
     }
-    fn stop(&mut self, _sys: &System) {
+    fn stop(&mut self, _ctx: &dyn Context) {
         self.pointer_set = false;
     }
 }
