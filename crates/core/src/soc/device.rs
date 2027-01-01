@@ -18,6 +18,8 @@ pub trait I2cDevice {
 }
 
 /// What goes wrong once on an I2C bus, in the middle of a transfer.
+/// `I2cError::note`, which sets the status register bit of the ST and GD32
+/// controllers, is in `f4`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum I2cError {
     /// Another level on SDA than the one sent: arbitration lost.

@@ -90,8 +90,8 @@ impl<C: ClockRates> ClockTree<C> {
     /// `from`), exact across segments (floor of the elapsed time).
     pub fn ticks_between(&self, d: C::Domain, from: u64, to: u64) -> u64 {
         // Domain ticks are counted as floor(time * f), with time measured
-        // from `from`; within one segment this is (to-from)*f/hclk.
-        let mut acc_num: u128 = 0; // sum of cycles*f over segments, /hclk each
+        // from `from`; within one segment this is (to-from)*f/core_hz.
+        let mut acc_num: u128 = 0; // sum of cycles*f over segments, /core_hz each
         let mut total: u64 = 0;
         let mut c = from;
         let i0 = self.segs.partition_point(|s| s.start_cycle <= from).saturating_sub(1);
