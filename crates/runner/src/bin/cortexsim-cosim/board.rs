@@ -3,9 +3,11 @@
 //! nothing that exists; it is here to give every request of the protocol
 //! something to act on, and to show what a board of one's own takes.
 
+use cortexsim_core::board::Board as _;
 use cortexsim_core::chip::STM32F412RE;
 use cortexsim_core::f4::rcc::{CSR_IWDGRSTF, CSR_PINRSTF, CSR_SFTRSTF};
 use cortexsim_core::mcu::{Mcu, Stop};
+use cortexsim_core::soc::Context as _;
 use cortexsim_core::system::System;
 use cortexsim_devices::switch::Switch;
 use cortexsim_devices::{Device, Devices, Ee24, Io, Output, Sht3x};
@@ -48,14 +50,11 @@ fn open(s: Setup) -> Result<Box<dyn CosimBoard>, String> {
     let climate = Rc::new(RefCell::new(Sht3x::new()));
     let memory = Rc::new(RefCell::new(Ee24::new()));
     let sys = mcu.sys.clone();
-    {
-        let mut i2c = sys.p.f4.i2c_devs.borrow_mut();
-        i2c[1].push((0x44, climate.clone()));
-        i2c[1].push((0x50, memory.clone()));
-    }
+    sys.attach_i2c(1, 0x44, climate.clone());
+    sys.attach_i2c(1, 0x50, memory.clone());
     // At rest: the contact closed.
     contact.borrow_mut().apply(&Io::new(&sys), false);
-    sys.p.f4.pin_events.borrow_mut().clear();
+    sys.take_pin_events();
     let served: Vec<Rc<RefCell<dyn Device>>> = vec![contact.clone()];
     mcu.start_at_vector_table(s.start);
     Ok(Box::new(Board {
@@ -128,8 +127,8 @@ impl CosimBoard for Board {
             let until = self.mcu.cycle_at_ns(ns);
             let mut hook = |sys: &System, now: u64| -> Result<Option<u64>, ()> {
                 deliver(sys, devices, serial);
-                let next = devices.act(sys, sys.p.f4.ps(now));
-                Ok(next.map(|t| sys.p.f4.clocks.borrow().cycle_at_ps(u128::from(t)).max(now + 1)))
+                let next = devices.act(sys, sys.ps(now));
+                Ok(next.map(|t| sys.cycle_at_ps(u128::from(t)).max(now + 1)))
             };
             let st = self.mcu.run_until(until, &mut hook);
             if let Stop::ResetRequest(why) = st {
@@ -181,7 +180,7 @@ impl CosimBoard for Board {
         match name {
             "contact_open" => {
                 let open = range(0, 1)? == 1;
-                let now = self.mcu.sys.p.f4.ps(self.mcu.now());
+                let now = self.mcu.sys.ps(self.mcu.now());
                 self.contact.borrow_mut().set_at(now, open);
             }
             "temperature_deci_c" => self.climate.borrow_mut().temp_deci_c = range(-450, 1300)? as i32,

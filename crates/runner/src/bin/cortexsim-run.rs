@@ -66,7 +66,7 @@ fn go() -> Result<(), String> {
     let lowest = elf.segments.iter().filter(|s| in_flash(s.paddr, s.data.len())).map(|s| s.paddr).min();
     let vtor = vtor.or(lowest).ok_or("nothing of the ELF is in the flash; give --vtor")?;
     if let Some(hz) = hse_hz {
-        mcu.sys.p.f4.hse_hz.set(hz);
+        mcu.sys.p.st.hse_hz.set(hz);
     }
     mcu.start_at_vector_table(vtor);
 
