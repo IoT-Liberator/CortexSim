@@ -97,12 +97,12 @@ fn the_probe_observes_what_the_manual_says() {
     let Some(elf) = build() else { return };
     let mut m = Mcu::new(&STM32F412RE);
     let sys = m.sys.clone();
-    let hub = &sys.p.f4;
+    let (soc, hub) = (&sys.p.soc, &sys.p.f4);
     hub.hse_hz.set(8_000_000);
     let regs = Rc::new(RefCell::new(Regs { mem: std::array::from_fn(|i| 0x10 + i as u8), ptr: 0, first: false }));
-    hub.i2c_devs.borrow_mut()[1].push((0x50, regs.clone()));
+    soc.i2c_devs.borrow_mut()[1].push((0x50, regs.clone()));
     let spi = Rc::new(RefCell::new(Not(Vec::new())));
-    hub.spi_devs.borrow_mut()[1] = Some(spi.clone());
+    soc.spi_devs.borrow_mut()[1] = Some(spi.clone());
     hub.uart_rx.borrow_mut()[1].extend(*b"ping");
     hub.uart_rx.borrow_mut()[2].extend(*b"idle!");
     hub.sig.adc_mv.borrow_mut()[..2].copy_from_slice(&[825, 1650]);

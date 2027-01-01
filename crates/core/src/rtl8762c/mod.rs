@@ -167,7 +167,7 @@ impl Shared {
         let v = self.req.get() & !(r.burst() | r.single());
         let n = v | if burst { r.burst() } else { 0 } | if single { r.single() } else { 0 };
         if n != self.req.replace(n) {
-            let f = &sys.p.f4.dma_requests;
+            let f = &sys.p.soc.dma_requests;
             f.set(if n != 0 { f.get() | REQ_FLAG } else { f.get() & !REQ_FLAG });
             sys.request_resched();
         }

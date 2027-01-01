@@ -239,7 +239,7 @@ impl App {
     /// the stop bit ends. That may lie a little ahead of [`App::ns`].
     pub fn uart_take(&mut self) -> Vec<(u64, u8)> {
         let line = self.mcu.sys.p.rtl.uart.borrow();
-        let clocks = self.mcu.sys.p.f4.clocks.borrow();
+        let clocks = self.mcu.sys.p.soc.clocks.borrow();
         let v = line.from_chip[self.sent..].iter().map(|b| (self.epoch + clocks.ns(b.end), b.byte)).collect();
         self.sent = line.from_chip.len();
         v
@@ -260,8 +260,8 @@ impl App {
     }
     /// Output changes since the last call: host time, GPIO, level.
     pub fn pins_take(&mut self) -> Vec<(u64, u32, bool)> {
-        let clocks = self.mcu.sys.p.f4.clocks.borrow();
-        let e = self.mcu.sys.p.f4.pin_events.borrow();
+        let clocks = self.mcu.sys.p.soc.clocks.borrow();
+        let e = self.mcu.sys.p.soc.pin_events.borrow();
         let v = e[self.pins_seen..].iter().map(|e| (self.epoch + clocks.ns(e.cycle), u32::from(e.pin), e.level)).collect();
         self.pins_seen = e.len();
         v

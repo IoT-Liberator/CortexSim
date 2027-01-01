@@ -205,7 +205,7 @@ impl Mcu {
         for (line, hz) in [(clock::I2C, st.i2c_hz), (clock::SPI, st.spi_hz), (clock::TIMER, st.timer_hz)] {
             c.line_hz[usize::from(line.0)] = hz;
         }
-        self.sys.p.f4.clocks.borrow_mut().set(self.now(), c);
+        self.sys.p.soc.clocks.borrow_mut().set(self.now(), c);
     }
 
     /// The header names a function, not a vector table: call it on the

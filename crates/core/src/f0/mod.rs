@@ -273,7 +273,7 @@ impl F0Hub {
 
     /// Tell the runner whether the DMA has anything to look at.
     fn sync_flag(&self, sys: &System) {
-        let f = &sys.p.f4.dma_requests;
+        let f = &sys.p.soc.dma_requests;
         f.set(if self.req.get() != 0 { f.get() | 1 << 30 } else { f.get() & !(1 << 30) });
     }
 
@@ -281,7 +281,7 @@ impl F0Hub {
     pub fn pin_edge(&self, sys: &System, port: u8, pin: u8, level: bool) {
         if let Some((timer, channel)) = sys.p.f4.pin_timer(port, pin) {
             if channel < CHN || channel == BKIN {
-                self.edges.borrow_mut().push(Edge { timer, channel, level, cycle: F4Hub::now(sys) });
+                self.edges.borrow_mut().push(Edge { timer, channel, level, cycle: crate::soc::Soc::now(sys) });
                 sys.request_resched();
             }
         }
@@ -290,16 +290,16 @@ impl F0Hub {
 
 /// Virtual time now, in ps.
 pub fn now_ps(sys: &System) -> u128 {
-    ps_at(sys, F4Hub::now(sys))
+    ps_at(sys, crate::soc::Soc::now(sys))
 }
 pub fn ps_at(sys: &System, cycle: u64) -> u128 {
-    sys.p.f4.clocks.borrow().ps(cycle)
+    sys.p.soc.clocks.borrow().ps(cycle)
 }
 pub fn cycle_of(sys: &System, ps: u128) -> u64 {
-    sys.p.f4.clocks.borrow().cycle_at_ps(ps)
+    sys.p.soc.clocks.borrow().cycle_at_ps(ps)
 }
 pub fn clocks(sys: &System) -> Clocks {
-    Clocks::from(sys.p.f4.clocks.borrow().current())
+    Clocks::from(sys.p.soc.clocks.borrow().current())
 }
 pub fn min_event(a: Option<u64>, b: Option<u64>) -> Option<u64> {
     match (a, b) {

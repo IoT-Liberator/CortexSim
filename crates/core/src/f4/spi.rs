@@ -11,7 +11,7 @@
 //! frame in flight.
 
 use super::dma::Request;
-use super::{Domain, F4Hub};
+use super::Domain;
 use crate::peripherals::Peripheral;
 use crate::system::System;
 
@@ -87,7 +87,7 @@ impl Spi {
 
     fn frame_cycles(&self, sys: &System, now: u64) -> u64 {
         let div = 2u64 << ((self.cr1 >> 3) & 7);
-        sys.p.f4.clocks.borrow().cycles_for_ticks(self.domain, now, div * self.bits() as u64) - now
+        sys.p.soc.clocks.borrow().cycles_for_ticks(self.domain, now, div * self.bits() as u64) - now
     }
 
     /// Master receive-only (two lines, or one line as input): the clock
@@ -101,7 +101,7 @@ impl Spi {
         let l = (self.cr2 & (1 << 7) != 0 && self.sr & TXE != 0)
             || (self.cr2 & (1 << 6) != 0 && self.sr & RXNE != 0)
             || (self.cr2 & (1 << 5) != 0 && self.sr & (OVR | MODF | CRCERR) != 0);
-        sys.p.f4.irq_level(sys, self.irq, self.base, l);
+        sys.p.soc.irq_level(sys, self.irq, self.base, l);
         if let (Some(rx), Some(tx)) = (Request::spi(self.index, false), Request::spi(self.index, true)) {
             let on = self.cr1 & SPE != 0;
             sys.p.f4.dma_request(sys, rx, self.cr2 & 1 != 0 && self.sr & RXNE != 0);
@@ -130,7 +130,7 @@ impl Spi {
     }
 
     fn exchange(&self, sys: &System, w: u16) -> u16 {
-        let dev = sys.p.f4.spi_devs.borrow()[self.index as usize].clone();
+        let dev = sys.p.soc.spi_devs.borrow()[self.index as usize].clone();
         let w = self.order(w);
         let r = match dev {
             Some(d) => {
@@ -242,7 +242,7 @@ impl Peripheral for Spi {
     }
 
     fn read(&mut self, sys: &System, offset: u32) -> u32 {
-        let now = F4Hub::now(sys);
+        let now = crate::soc::Soc::now(sys);
         self.advance(sys, now);
         let v = match offset {
             0x00 => self.cr1,
@@ -278,7 +278,7 @@ impl Peripheral for Spi {
     }
 
     fn write(&mut self, sys: &System, offset: u32, v: u32) {
-        let now = F4Hub::now(sys);
+        let now = crate::soc::Soc::now(sys);
         self.advance(sys, now);
         match offset {
             0x00 => self.write_cr1(sys, now, v),

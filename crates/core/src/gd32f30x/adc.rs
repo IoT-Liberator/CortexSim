@@ -9,7 +9,6 @@
 //! registers are unmodelled.
 
 use super::{dma_line, req};
-use crate::f4::F4Hub;
 use crate::peripherals::Peripheral;
 use crate::system::System;
 
@@ -87,7 +86,7 @@ impl Adc {
 
     /// Cycle `halves` half periods of CK_ADC after `from`.
     fn after(&self, sys: &System, from: u64, halves: u64) -> u64 {
-        let hclk = sys.p.f4.clocks.borrow().current().core_hz as u64;
+        let hclk = sys.p.soc.clocks.borrow().current().core_hz as u64;
         let den = 2 * sys.p.gd.adc_hz.get().max(1) as u64;
         from + (halves * hclk).div_ceil(den)
     }
@@ -157,7 +156,7 @@ impl Adc {
     fn update(&self, sys: &System) {
         let s = self.stat;
         let irq = (s & EOC != 0 && self.ctl0 & (1 << 5) != 0) || (s & WDE != 0 && self.ctl0 & (1 << 6) != 0);
-        sys.p.f4.irq_level(sys, self.irq, self.base, irq);
+        sys.p.soc.irq_level(sys, self.irq, self.base, irq);
         if self.index == 0 {
             dma_line(sys, req::ADC0, self.dma_pending && self.ctl1 & DMA != 0);
         }
@@ -215,7 +214,7 @@ impl Adc {
 
 impl Peripheral for Adc {
     fn read(&mut self, sys: &System, offset: u32) -> u32 {
-        self.advance(sys, F4Hub::now(sys));
+        self.advance(sys, crate::soc::Soc::now(sys));
         let v = match offset {
             0x00 => self.stat,
             0x04 => self.ctl0,
@@ -244,7 +243,7 @@ impl Peripheral for Adc {
     }
 
     fn write(&mut self, sys: &System, offset: u32, v: u32) {
-        let now = F4Hub::now(sys);
+        let now = crate::soc::Soc::now(sys);
         self.advance(sys, now);
         match offset {
             0x00 => self.stat &= v | !(WDE | EOC | STRC),

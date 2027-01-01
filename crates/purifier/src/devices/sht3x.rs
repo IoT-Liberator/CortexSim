@@ -15,7 +15,7 @@
 //! everything, as if absent), `lose_mode` (periodic mode lost, as after a
 //! supply glitch).
 
-use cortexsim_core::f4::{F4Hub, I2cDevice};
+use cortexsim_core::f4::I2cDevice;
 use cortexsim_core::system::System;
 
 const PS_PER_MS: u64 = 1_000_000_000;
@@ -46,7 +46,7 @@ pub struct Sht3x {
 }
 
 fn now_ps(sys: &System) -> u64 {
-    sys.p.f4.ps(F4Hub::now(sys))
+    sys.p.soc.ps(cortexsim_core::soc::Soc::now(sys))
 }
 
 pub fn crc8(data: &[u8]) -> u8 {

@@ -309,7 +309,7 @@ fn gpio_pins_and_their_interrupt_lines() {
     rtl.drive(&m.sys, 0, Some(true));
     rtl.drive(&m.sys, 1, Some(true)); // an output: its level is its own
     assert_eq!(r(&m, GPIO + 0x50), 0x8000_0003);
-    let pins: Vec<_> = m.sys.p.f4.pin_events.borrow().iter().map(|e| (e.pin, e.level)).collect();
+    let pins: Vec<_> = m.sys.p.soc.pin_events.borrow().iter().map(|e| (e.pin, e.level)).collect();
     assert_eq!(pins, [(1, true), (31, true)]);
     w(&m, GPIO, 2);
     assert_eq!(r(&m, GPIO + 0x50), 3, "only pin 31 changed");
@@ -481,7 +481,7 @@ impl SpiDevice for Spy {
 }
 fn spy(m: &Mcu, i: usize) -> Rc<RefCell<Spy>> {
     let d = Rc::new(RefCell::new(Spy::default()));
-    m.sys.p.f4.spi_devs.borrow_mut()[i] = Some(d.clone());
+    m.sys.p.soc.spi_devs.borrow_mut()[i] = Some(d.clone());
     d
 }
 fn spi_on(m: &Mcu, base: u32, ctrl: u32, baud: u32) {
@@ -651,7 +651,7 @@ impl I2cDevice for Regs {
 }
 fn i2c(m: &Mcu, target: u32) -> Rc<RefCell<Regs>> {
     let d = Rc::new(RefCell::new(Regs { mem: [0xA0, 0xA1, 0xA2, 0xA3], ..Regs::default() }));
-    m.sys.p.f4.i2c_devs.borrow_mut()[0].push((0x50, d.clone()));
+    m.sys.p.soc.i2c_devs.borrow_mut()[0].push((0x50, d.clone()));
     w(m, I2C0, 0x65); // master, fast, repeated START, no slave
     w(m, I2C0 + 4, target);
     w(m, I2C0 + 0x1C, 37);

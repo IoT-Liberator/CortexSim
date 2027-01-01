@@ -122,7 +122,7 @@ impl Fmc {
     fn update_irq(&self, sys: &System) {
         let level = (self.stat & ENDF != 0 && self.ctl & ENDIE != 0)
             || (self.stat & (PGERR | WPERR) != 0 && self.ctl & ERRIE != 0);
-        sys.p.f4.irq_level(sys, self.irq, self.base, level);
+        sys.p.soc.irq_level(sys, self.irq, self.base, level);
     }
 
     fn sync(&mut self, sys: &System) {
@@ -142,7 +142,7 @@ impl Fmc {
     /// Erase `len` bytes at `addr` in `ps`.
     fn erase(&mut self, sys: &System, addr: u32, len: u32, ps: u128) {
         self.busy(sys, ps);
-        let start = crate::f4::F4Hub::now(sys);
+        let start = crate::soc::Soc::now(sys);
         let end = cycle_at(sys, now_ps(sys) + ps);
         sys.p.f4.flash_erase_req.borrow_mut().push((addr, len, start, end));
     }

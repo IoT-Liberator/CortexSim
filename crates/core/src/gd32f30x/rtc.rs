@@ -63,7 +63,7 @@ impl Rtc {
     }
 
     fn update(&self, sys: &System) {
-        sys.p.f4.irq_level(sys, self.irq, self.base, self.flags & self.inten & FLAGS != 0);
+        sys.p.soc.irq_level(sys, self.irq, self.base, self.flags & self.inten & FLAGS != 0);
     }
 
     /// Count `n` RTCCLK periods.
@@ -206,7 +206,7 @@ impl Peripheral for Rtc {
     fn next_event(&self, sys: &System) -> Option<u64> {
         let hub = &sys.p.f4;
         if hub.rtc_hz.get() != self.hz || hub.backup_resets.get() != self.epoch {
-            return Some(crate::f4::F4Hub::now(sys));
+            return Some(crate::soc::Soc::now(sys));
         }
         let line = hub.exti.borrow().rtsr >> 17 & 1 != 0;
         if self.hz == 0 || (self.inten == 0 && !line) {

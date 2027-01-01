@@ -74,7 +74,7 @@ impl Peripheral for Iwdg {
                         let cnt = (self.rlr as u128).saturating_sub((now - s) / self.period());
                         if cnt > self.winr as u128 {
                             // Refreshed before the window opened.
-                            sys.p.f4.reset_request.set(Some("IWDG"));
+                            sys.p.soc.reset_request.set(Some("IWDG"));
                             sys.request_resched();
                         }
                         self.reload(sys, now);
@@ -112,7 +112,7 @@ impl Peripheral for Iwdg {
     }
     fn service(&mut self, sys: &System, now: u64) {
         if self.expires().is_some_and(|t| ps_at(sys, now) >= t) {
-            sys.p.f4.reset_request.set(Some("IWDG"));
+            sys.p.soc.reset_request.set(Some("IWDG"));
             self.since = None;
         }
     }
@@ -151,12 +151,12 @@ impl Wwdg {
         self.since + u128::from(self.t.saturating_sub(value)) * self.tick(sys)
     }
     fn reset(&mut self, sys: &System) {
-        sys.p.f4.reset_request.set(Some("WWDG"));
+        sys.p.soc.reset_request.set(Some("WWDG"));
         self.active = false;
         sys.request_resched();
     }
     fn update_irq(&self, sys: &System) {
-        sys.p.f4.irq_level(sys, self.irq, self.base, self.ewif && self.cfr & 1 << 9 != 0);
+        sys.p.soc.irq_level(sys, self.irq, self.base, self.ewif && self.cfr & 1 << 9 != 0);
     }
 }
 
@@ -429,10 +429,10 @@ mod tests {
         w(&m, IWDG + 0x10, 50);
         run(&mut m, 60 * 800);
         w(&m, IWDG, 0xAAAA);
-        assert_eq!(m.sys.p.f4.reset_request.get(), None);
+        assert_eq!(m.sys.p.soc.reset_request.get(), None);
         run(&mut m, 40 * 800);
         w(&m, IWDG, 0xAAAA);
-        assert_eq!(m.sys.p.f4.reset_request.get(), Some("IWDG"));
+        assert_eq!(m.sys.p.soc.reset_request.get(), Some("IWDG"));
     }
 
     #[test]
@@ -454,7 +454,7 @@ mod tests {
         w(&m, WWDG, 0xFF);
         run(&mut m, 4096);
         w(&m, WWDG, 0xFF);
-        assert_eq!(m.sys.p.f4.reset_request.get(), Some("WWDG"), "too early");
+        assert_eq!(m.sys.p.soc.reset_request.get(), Some("WWDG"), "too early");
     }
 
     #[test]

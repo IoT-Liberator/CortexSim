@@ -9,7 +9,7 @@
 //! datasheet limits are reported.
 
 use super::{cycle_at, now_ps, US};
-use crate::f4::{Clocks, F4Hub};
+use crate::f4::Clocks;
 use crate::peripherals::Peripheral;
 use crate::system::System;
 
@@ -196,7 +196,7 @@ impl Rcu {
         }
         let (div, ahb) = adc_prescaler((self.cfg0 >> 14 & 3) | (self.cfg0 >> 28 & 1) << 2 | (self.cfg1 >> 29 & 1) << 3);
         sys.p.gd.adc_hz.set(if ahb { c.hclk } else { c.pclk2 } / div);
-        sys.p.f4.clocks.borrow_mut().set(F4Hub::now(sys), c.rates());
+        sys.p.soc.clocks.borrow_mut().set(crate::soc::Soc::now(sys), c.rates());
         sys.request_resched();
     }
 

@@ -13,7 +13,7 @@
 //! driver enable, auto baud rate, mute mode, break requests, line
 //! inversion and swapping, 0.5 and 1.5 stop bits.
 
-use super::{cycle_of, min_event, now_ps, ps_at, F4Hub, Req, PS};
+use super::{cycle_of, min_event, now_ps, ps_at, Req, PS};
 use crate::soc::UartByte;
 use crate::peripherals::Peripheral;
 use crate::system::System;
@@ -120,7 +120,7 @@ impl Usart {
         let level = running && self.cr1 & UE != 0
             && (f(TXE, c(7)) || f(TC, c(6)) || f(RXNE | ORE, c(5)) || f(IDLE, c(4)) || f(PE, c(8))
                 || f(RTOF, c(26)) || f(CMF, c(14)) || f(ORE, self.cr3 & 1 != 0));
-        sys.p.f4.irq_level(sys, self.irq, self.base, level);
+        sys.p.soc.irq_level(sys, self.irq, self.base, level);
         let (tx, rx) = if self.index == 1 { (Req::Usart1Tx, Req::Usart1Rx) } else { (Req::Usart2Tx, Req::Usart2Rx) };
         sys.p.f0.dma_level(sys, tx, running && self.on(TE) && self.cr3 & 1 << 7 != 0 && self.isr & TXE != 0);
         sys.p.f0.dma_level(sys, rx, running && self.on(RE) && self.cr3 & 1 << 6 != 0 && self.isr & RXNE != 0);
@@ -198,7 +198,7 @@ impl Usart {
             let hub = &sys.p.f0;
             let count = &hub.usart_interruptions[port];
             if count.get() == 0 {
-                hub.first_usart_interruption[port].set(Some(F4Hub::now(sys)));
+                hub.first_usart_interruption[port].set(Some(crate::soc::Soc::now(sys)));
             }
             count.set(count.get().saturating_add(1));
         } else if self.tdr.is_none() && self.idle_at.is_none() && self.rto_at.is_none()
@@ -234,7 +234,7 @@ impl Usart {
             // ticks to core cycles, carrying the fraction into the next
             // buffered frame instead of rounding twice.
             let core = u128::from(super::clocks(sys).hclk);
-            let at = F4Hub::now(sys);
+            let at = crate::soc::Soc::now(sys);
             let denominator = units_per_second * new_kernel;
             self.map_deadlines(|left| {
                 let numerator = left * kernel * core;
@@ -296,7 +296,7 @@ impl Usart {
         }
         self.isr &= !TC;
         if sys.p.f4.uart_instant_tx.get() & 1 << self.index != 0 {
-            let cycle = F4Hub::now(sys);
+            let cycle = crate::soc::Soc::now(sys);
             sys.p.f4.uart_tx.borrow_mut()[self.index as usize].push(UartByte { cycle, byte: d as u8 });
             self.isr |= TXE | TC;
             return;

@@ -7,7 +7,6 @@
 //! returns the chip's IDCODE and keeps its freeze bits (stored only: there
 //! is no debugger that halts the core for them).
 
-use super::F4Hub;
 use crate::peripherals::Peripheral;
 use crate::system::System;
 
@@ -31,7 +30,7 @@ impl Iwdg {
     fn reload(&mut self, sys: &System, now: u64) {
         let div = 4u64 << self.pr.min(6);
         let ticks = div * (self.rlr as u64 + 1);
-        self.expires = sys.p.f4.clocks.borrow().ps(now) + ticks as u128 * 1_000_000_000_000 / LSI_HZ as u128;
+        self.expires = sys.p.soc.clocks.borrow().ps(now) + ticks as u128 * 1_000_000_000_000 / LSI_HZ as u128;
         sys.request_resched();
     }
 }
@@ -44,7 +43,7 @@ impl Peripheral for Iwdg {
         if sys.p.f4.sig.hw_watchdog.get() {
             // Option byte WDG_SW = 0: it starts by itself.
             self.running = true;
-            self.reload(sys, F4Hub::now(sys));
+            self.reload(sys, crate::soc::Soc::now(sys));
         }
         sys.request_resched();
     }
@@ -60,7 +59,7 @@ impl Peripheral for Iwdg {
         }
     }
     fn write(&mut self, sys: &System, offset: u32, v: u32) {
-        let now = F4Hub::now(sys);
+        let now = crate::soc::Soc::now(sys);
         match offset {
             0x00 => match v & 0xFFFF {
                 0x5555 => self.unlocked = true,
@@ -84,11 +83,11 @@ impl Peripheral for Iwdg {
         }
     }
     fn next_event(&self, sys: &System) -> Option<u64> {
-        self.running.then(|| sys.p.f4.clocks.borrow().cycle_at_ps(self.expires))
+        self.running.then(|| sys.p.soc.clocks.borrow().cycle_at_ps(self.expires))
     }
     fn service(&mut self, sys: &System, now: u64) {
-        if self.running && sys.p.f4.clocks.borrow().ps(now) >= self.expires {
-            sys.p.f4.reset_request.set(Some("IWDG"));
+        if self.running && sys.p.soc.clocks.borrow().ps(now) >= self.expires {
+            sys.p.soc.reset_request.set(Some("IWDG"));
             self.running = false;
         }
     }

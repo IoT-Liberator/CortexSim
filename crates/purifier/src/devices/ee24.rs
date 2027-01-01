@@ -45,7 +45,7 @@ pub struct Ee24 {
 }
 
 fn now_ps(sys: &System) -> u64 {
-    sys.p.f4.ps(F4Hub::now(sys))
+    sys.p.soc.ps(cortexsim_core::soc::Soc::now(sys))
 }
 
 impl Ee24 {

@@ -56,7 +56,7 @@ impl GpioPort {
             f(st);
             (before, st.idr())
         };
-        let now = F4Hub::now(sys);
+        let now = crate::soc::Soc::now(sys);
         let mut seen = 0u32;
         for (pin, counts, old) in tpins {
             if seen & (1 << pin) != 0 || !(counts || hub.pin_timer(self.port, pin).is_some()) {
@@ -65,7 +65,7 @@ impl GpioPort {
             seen |= 1 << pin;
             let new = hub.pin_wave(self.port, pin);
             if new != old {
-                hub.wave_events.borrow_mut().push(WaveEvent { cycle: now, port: self.port, pin, wave: new });
+                sys.p.soc.wave_events.borrow_mut().push(WaveEvent { cycle: now, port: self.port, pin, wave: new });
             }
         }
         let diff = before ^ after;
@@ -75,7 +75,7 @@ impl GpioPort {
         for pin in 0..16u8 {
             if diff & (1 << pin) != 0 {
                 let level = after & (1 << pin) != 0;
-                hub.pin_events.borrow_mut().push(PinEvent { cycle: now, port: self.port, pin, level });
+                sys.p.soc.pin_events.borrow_mut().push(PinEvent { cycle: now, port: self.port, pin, level });
                 hub.pin_changed(sys, self.port, pin, !level, level);
             }
         }

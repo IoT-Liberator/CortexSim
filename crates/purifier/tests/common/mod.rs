@@ -339,7 +339,7 @@ impl Sim {
     /// asserted or released from outside.
     pub fn irq_line(&self, line: u16, level: bool) {
         let sys = &self.b.mcu.sys;
-        sys.p.f4.irq_level(sys, line, 0xF000_0000 | line as u32, level);
+        sys.p.soc.irq_level(sys, line, 0xF000_0000 | line as u32, level);
     }
 
     /// Execute one instruction (with any exception entry it leads to).

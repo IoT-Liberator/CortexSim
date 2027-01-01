@@ -32,7 +32,6 @@ use std::collections::BTreeMap;
 
 use crate::chip::{ChipDesc, Model, PeriphDesc};
 use crate::soc::dma::Beat;
-use crate::f4::F4Hub;
 use crate::peripherals::Peripheral;
 use crate::system::System;
 
@@ -147,11 +146,11 @@ impl Default for Shared {
 
 /// A DMA request line goes to `level`.
 pub(crate) fn dma_line(sys: &System, bit: u8, level: bool) {
-    let hub = &sys.p.f4;
-    let v = hub.dma_requests.get();
+    let soc = &sys.p.soc;
+    let v = soc.dma_requests.get();
     let n = if level { v | 1 << bit } else { v & !(1 << bit) };
     if n != v {
-        hub.dma_requests.set(n);
+        soc.dma_requests.set(n);
         if level {
             sys.request_resched();
         }
@@ -160,11 +159,11 @@ pub(crate) fn dma_line(sys: &System, bit: u8, level: bool) {
 
 /// Virtual time now, in picoseconds.
 pub(crate) fn now_ps(sys: &System) -> u128 {
-    sys.p.f4.clocks.borrow().ps(F4Hub::now(sys))
+    sys.p.soc.clocks.borrow().ps(crate::soc::Soc::now(sys))
 }
 /// First cycle at which virtual time reaches `ps`.
 pub(crate) fn cycle_at(sys: &System, ps: u128) -> u64 {
-    sys.p.f4.clocks.borrow().cycle_at_ps(ps)
+    sys.p.soc.clocks.borrow().cycle_at_ps(ps)
 }
 pub(crate) const US: u128 = 1_000_000;
 pub(crate) const PS: u128 = 1_000_000_000_000;

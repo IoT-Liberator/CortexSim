@@ -171,12 +171,12 @@ impl Mcu {
 
     /// Virtual time in nanoseconds.
     pub fn ns(&self) -> u64 {
-        self.sys.p.f4.clocks.borrow().ns(self.now())
+        self.sys.p.soc.clocks.borrow().ns(self.now())
     }
 
     /// Cycle at which virtual time reaches `ns`.
     pub fn cycle_at_ns(&self, ns: u64) -> u64 {
-        self.sys.p.f4.clocks.borrow().cycle_at_ps(ns as u128 * 1000)
+        self.sys.p.soc.clocks.borrow().cycle_at_ps(ns as u128 * 1000)
     }
 
     /// The core stands still while time goes on, as behind a long interrupt,
@@ -210,7 +210,7 @@ impl Mcu {
             let op = if f.len == 4 { (f.op1 as u32) << 16 | f.op2 as u32 } else { f.op1 as u32 };
             return Some(Stop::Fault { pc: f.pc, op });
         }
-        if let Some(why) = self.sys.p.f4.reset_request.take() {
+        if let Some(why) = self.sys.p.soc.reset_request.take() {
             return Some(Stop::ResetRequest(why));
         }
         if self.sys.watchdog_reset.get() {
@@ -356,7 +356,7 @@ impl Mcu {
             return false;
         }
         if if standby { hub.sig.rst_on_standby.get() } else { hub.sig.rst_on_stop.get() } {
-            hub.reset_request.set(Some("LPWR"));
+            sys.p.soc.reset_request.set(Some("LPWR"));
         }
         self.low_power = Some((if standby { LowPower::Standby } else { LowPower::Stop }, now));
         true
@@ -368,7 +368,7 @@ impl Mcu {
         let sys = self.sys.clone();
         let sig = &sys.p.f4.sig;
         let woken = sig.wkup_edge.get() || sig.rtc_edge.get();
-        let reset = sys.p.f4.reset_request.get().is_some();
+        let reset = sys.p.soc.reset_request.get().is_some();
         if !woken && !reset {
             return false;
         }
@@ -379,7 +379,7 @@ impl Mcu {
             self.mem.write8_raw(self.chip.ram_base + i, LOST_RAM);
         }
         if !reset {
-            sys.p.f4.reset_request.set(Some("STANDBY"));
+            sys.p.soc.reset_request.set(Some("STANDBY"));
         }
         true
     }
@@ -398,7 +398,7 @@ impl Mcu {
             (true, false) => 208,
             (true, true) => 1129,
         };
-        let hclk = sys.p.f4.clocks.borrow().current().core_hz as u64;
+        let hclk = sys.p.soc.clocks.borrow().current().core_hz as u64;
         let wait = tenth_us * hclk / 10_000_000;
         sys.advance_instruction_count(wait);
         self.stats.slept += wait;
@@ -422,7 +422,7 @@ impl Mcu {
                 sys.p.service_due(&sys, now);
             }
             self.apply_flash_erases();
-            let dma_more = !low_power && sys.p.f4.dma_busy() && self.apply_dma();
+            let dma_more = !low_power && sys.p.f4.dma_busy(&sys.p.soc) && self.apply_dma();
             let host_next = match host(&sys, now) {
                 Ok(t) => t,
                 Err(()) => return Stop::Host,
@@ -452,12 +452,12 @@ impl Mcu {
             self.stats.slices += 1;
             // An EXTI line in event mode sets the event register; that ends
             // a sleep entered with WFE.
-            let event = sys.p.f4.sig.cpu_event.take();
+            let event = sys.p.soc.cpu_event.take();
             if event {
                 self.cpu.event = true;
             }
             if self.cpu.sleeping {
-                let by_event = event && sys.p.f4.sig.wfe.get();
+                let by_event = event && sys.p.soc.wfe.get();
                 let wake = !self.halted
                     && !matches!(self.low_power, Some((LowPower::Standby, _)))
                     && if self.cpu.v6m {
@@ -647,11 +647,11 @@ mod tests {
         m.start_at_vector_table(0x0800_0000);
         m.cpu.regs.r[4] = 0;
         w(&m, 0xE000_E100, 1 << 6);
-        m.sys.p.f4.irq_level(&m.sys, 6, 1, true);
+        m.sys.p.soc.irq_level(&m.sys, 6, 1, true);
         run_for(&mut m, 500);
         let n = m.cpu.regs.r[4];
         assert!(n > 3, "entered {n} times");
-        m.sys.p.f4.irq_level(&m.sys, 6, 1, false);
+        m.sys.p.soc.irq_level(&m.sys, 6, 1, false);
         run_for(&mut m, 100);
         let n = m.cpu.regs.r[4];
         run_for(&mut m, 500);

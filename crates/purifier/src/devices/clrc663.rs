@@ -34,7 +34,7 @@
 //! PWD_AUTH and keeps it, so the firmware's own derivation is exercised
 //! without this repository holding it; [`Password::Fixed`] refuses others.
 
-use cortexsim_core::f4::{F4Hub, I2cDevice};
+use cortexsim_core::f4::I2cDevice;
 use cortexsim_core::system::System;
 use std::collections::VecDeque;
 
@@ -423,7 +423,7 @@ impl Clrc663 {
         self.regs[0x28] & 0x08 != 0
     }
     fn now(sys: &System) -> u64 {
-        sys.p.f4.ps(F4Hub::now(sys))
+        sys.p.soc.ps(cortexsim_core::soc::Soc::now(sys))
     }
     fn settle(&mut self, now: u64) {
         if let Some(t) = self.due.as_mut().and_then(|d| d.heard.take_if(|t| now >= *t)) {

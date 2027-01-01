@@ -9,7 +9,7 @@
 //! (DS9773 flash characteristics, INFERRED). Not modelled: read protection
 //! effects (level 1 only matters to a debugger or a RAM boot).
 
-use super::{F4Hub, PS};
+use super::PS;
 use crate::peripherals::Peripheral;
 use crate::system::System;
 use std::cell::Cell;
@@ -105,7 +105,7 @@ impl Flash {
     fn update_irq(&self, sys: &System) {
         let l = self.sr & EOP != 0 && self.cr & 1 << 12 != 0
             || self.sr & (PGERR | WRPRTERR) != 0 && self.cr & 1 << 10 != 0;
-        sys.p.f4.irq_level(sys, self.irq, self.base, l);
+        sys.p.soc.irq_level(sys, self.irq, self.base, l);
     }
 
     fn begin(&mut self, sys: &System, now: u64, ps: u128) -> u64 {
@@ -170,7 +170,7 @@ impl Flash {
 
 impl Peripheral for Flash {
     fn read(&mut self, sys: &System, offset: u32) -> u32 {
-        let now = F4Hub::now(sys);
+        let now = crate::soc::Soc::now(sys);
         self.finish(sys, now);
         match offset {
             // PRFTBS follows PRFTBE.
@@ -192,7 +192,7 @@ impl Peripheral for Flash {
     }
 
     fn write(&mut self, sys: &System, offset: u32, v: u32) {
-        let now = F4Hub::now(sys);
+        let now = crate::soc::Soc::now(sys);
         self.finish(sys, now);
         match offset {
             0x00 => {
@@ -227,7 +227,7 @@ impl Peripheral for Flash {
                 self.cr = v & 0x1477 & !OPTWRE | optwre;
                 if v & 1 << 13 != 0 {
                     // OBL_LAUNCH: reload the option bytes through a reset.
-                    sys.p.f4.reset_request.set(Some("OBL_LAUNCH"));
+                    sys.p.soc.reset_request.set(Some("OBL_LAUNCH"));
                     sys.request_resched();
                 } else if v & STRT != 0 {
                     self.start_erase(sys, now);
@@ -242,7 +242,7 @@ impl Peripheral for Flash {
     /// A store into the main flash, or into the option bytes when `cells`
     /// is empty.
     fn flash_store(&mut self, sys: &System, addr: u32, size: u32, v: u32, cells: &[Cell<u8>]) {
-        let now = F4Hub::now(sys);
+        let now = crate::soc::Soc::now(sys);
         self.finish(sys, now);
         if size != 2 {
             sys.p.f0.bus_error.set(true);
@@ -389,7 +389,7 @@ mod tests {
         assert_eq!(m.sys.p.f0.option_read(0x1FFF_F804, 2), Some(0xA55A));
         assert_eq!(r(&m, F + 0x20), 0xFFFF_FFFF);
         w(&m, F + 0x10, 1 << 13 | 1 << 9);
-        assert_eq!(m.sys.p.f4.reset_request.take(), Some("OBL_LAUNCH"));
+        assert_eq!(m.sys.p.soc.reset_request.take(), Some("OBL_LAUNCH"));
         m.system_reset(crate::f0::rcc::CSR_OBLRSTF, Some(0x0800_0000));
         assert_eq!(r(&m, F + 0x20), 0xFFFF_FFFE, "first sector protected");
         assert_eq!(r(&m, F + 0x1C) >> 16 & 0xFF, 0x5A);

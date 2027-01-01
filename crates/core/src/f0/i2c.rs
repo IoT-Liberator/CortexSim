@@ -99,7 +99,7 @@ impl I2c {
     fn update(&self, sys: &System) {
         let e = |f: u32, b: u32| self.isr & f != 0 && self.cr1 & 1 << b != 0;
         let l = e(TXIS, 1) || e(RXNE, 2) || e(ADDR, 3) || e(NACKF, 4) || e(STOPF, 5) || e(TC | TCR, 6);
-        sys.p.f4.irq_level(sys, self.irq, self.base, l);
+        sys.p.soc.irq_level(sys, self.irq, self.base, l);
         let (tx, rx) = if self.index == 1 { (Req::I2c1Tx, Req::I2c1Rx) } else { (Req::I2c2Tx, Req::I2c2Rx) };
         sys.p.f0.dma_level(sys, tx, e(TXIS, 14));
         sys.p.f0.dma_level(sys, rx, e(RXNE, 15));
@@ -161,7 +161,7 @@ impl I2c {
                     self.cr2 &= !START;
                     let a = (self.cr2 >> 1 & 0x7F) as u8;
                     let read = self.cr2 & RD != 0;
-                    let dev = sys.p.f4.i2c_devs.borrow()[self.index as usize].iter().find(|d| d.0 == a).map(|d| d.1.clone());
+                    let dev = sys.p.soc.i2c_devs.borrow()[self.index as usize].iter().find(|d| d.0 == a).map(|d| d.1.clone());
                     let ack = dev.as_ref().is_some_and(|d| d.borrow_mut().start(sys, read));
                     self.dev = dev;
                     if ack {
@@ -407,7 +407,7 @@ mod tests {
     fn setup(acks: u32) -> (Mcu, Rc<RefCell<Dev>>) {
         let m = clocked();
         let d = Rc::new(RefCell::new(Dev { log: vec![], acks, n: 0 }));
-        m.sys.p.f4.i2c_devs.borrow_mut()[1].push((0x50, d.clone()));
+        m.sys.p.soc.i2c_devs.borrow_mut()[1].push((0x50, d.clone()));
         w(&m, I + 0x10, 0x1042_0F13); // 100 kHz at 8 MHz
         w(&m, I, 1);
         (m, d)

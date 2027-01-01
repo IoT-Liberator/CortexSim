@@ -460,7 +460,7 @@ impl Unit {
             // The core may stand a little past `now`; what it sent there
             // belongs to the next run.
             let new: Vec<(u64, u8)> =
-                all.iter().map(|&(c, b)| (sys.p.f4.clocks.borrow().ns(c), b)).take_while(|&(t, _)| t <= self.now_ns).collect();
+                all.iter().map(|&(c, b)| (sys.p.soc.clocks.borrow().ns(c), b)).take_while(|&(t, _)| t <= self.now_ns).collect();
             if !new.is_empty() {
                 self.told_sent[n] += new.len();
                 let at = Json::Arr(new.iter().map(|&(t, _)| t.into()).collect());

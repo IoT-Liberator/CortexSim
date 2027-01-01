@@ -6,7 +6,7 @@
 //! smartcard, IrDA and hardware flow control are not modelled: enabling
 //! them is reported.
 
-use super::{Domain, F4Hub, UartByte};
+use super::{Domain, UartByte};
 use crate::peripherals::Peripheral;
 use crate::system::System;
 
@@ -93,7 +93,7 @@ impl Usart {
     fn frame_cycles(&self, sys: &System, now: u64) -> u64 {
         let half_bits = self.frame_bits();
         let ticks = (self.bit_ticks() * half_bits + 1) / 2;
-        let c = sys.p.f4.clocks.borrow();
+        let c = sys.p.soc.clocks.borrow();
         c.cycles_for_ticks(self.domain, now, ticks.max(1)) - now
     }
 
@@ -106,7 +106,7 @@ impl Usart {
             || (cr1 & (1 << 4) != 0 && sr & SR_IDLE != 0)
             || (cr1 & (1 << 8) != 0 && sr & SR_PE != 0)
             || (self.cr3 & 1 != 0 && self.cr3 & (1 << 6) != 0 && sr & (SR_FE | SR_NF | SR_ORE) != 0);
-        sys.p.f4.irq_level(sys, self.irq, self.base, level && self.enabled());
+        sys.p.soc.irq_level(sys, self.irq, self.base, level && self.enabled());
         let on = self.enabled();
         if let Some(r) = super::dma::Request::usart(self.index, false) {
             sys.p.f4.dma_request(sys, r, on && self.cr3 & (1 << 6) != 0 && sr & SR_RXNE != 0);
@@ -192,8 +192,8 @@ impl Usart {
         if let Some(b) = b {
             let fc = if sys.p.f4.uart_rx_fifo.get() & (1 << self.index) != 0 {
                 // The other end's line rate, 115200 8N1, whatever BRR says.
-                let ps = sys.p.f4.ps(at) + 10 * 1_000_000_000_000 / 115_200;
-                (sys.p.f4.clocks.borrow().cycle_at_ps(ps as u128).max(at + 1)) - at
+                let ps = sys.p.soc.ps(at) + 10 * 1_000_000_000_000 / 115_200;
+                (sys.p.soc.clocks.borrow().cycle_at_ps(ps as u128).max(at + 1)) - at
             } else {
                 self.frame_cycles(sys, at)
             };
@@ -203,7 +203,7 @@ impl Usart {
     }
 
     fn sync(&mut self, sys: &System) -> u64 {
-        let now = F4Hub::now(sys);
+        let now = crate::soc::Soc::now(sys);
         self.advance(sys, now);
         self.start_rx(sys, now);
         now

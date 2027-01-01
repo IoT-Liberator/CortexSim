@@ -73,7 +73,7 @@ impl Adc {
     }
 
     fn update(&self, sys: &System) {
-        sys.p.f4.irq_level(sys, self.irq, self.base, self.isr & self.ier != 0);
+        sys.p.soc.irq_level(sys, self.irq, self.base, self.isr & self.ier != 0);
         let ext = self.started && self.cfgr1 >> 10 & 3 != 0;
         sys.p.f0.adc_ext.set(if ext { (self.cfgr1 >> 6 & 7) as u8 + 1 } else { 0 });
         sys.p.f0.dma_level(sys, Req::Adc, self.has(0) && self.isr & EOC != 0);

@@ -52,11 +52,11 @@ impl<'a> Io<'a> {
     /// Virtual time now.
     pub fn now_ps(&self) -> u64 {
         let c = self.sys.effective_instruction_count();
-        self.sys.p.f4.ps(c)
+        self.sys.p.soc.ps(c)
     }
     /// Virtual time at a cycle.
     pub fn ps(&self, cycle: u64) -> u64 {
-        self.sys.p.f4.ps(cycle)
+        self.sys.p.soc.ps(cycle)
     }
     /// Drive a pin from outside (None: release it).
     pub fn drive(&self, port: u8, pin: u8, level: Option<bool>) {

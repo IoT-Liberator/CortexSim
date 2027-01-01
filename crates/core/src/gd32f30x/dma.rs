@@ -79,7 +79,7 @@ impl Dma {
 
     fn update(&self, sys: &System, n: usize) {
         let c = &self.ch[n];
-        sys.p.f4.irq_level(sys, self.irqs[n], self.base + n as u32, c.flags & c.ctl & IE != 0);
+        sys.p.soc.irq_level(sys, self.irqs[n], self.base + n as u32, c.flags & c.ctl & IE != 0);
         let mut left = sys.p.gd.dma_left.get();
         for (bit, l) in left.iter_mut().enumerate() {
             if requests(self.index, n) >> bit & 1 != 0 {

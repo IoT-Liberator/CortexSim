@@ -18,7 +18,6 @@
 
 use super::{narrow, NO_IRQ};
 use super::clock;
-use crate::f4::F4Hub;
 use crate::peripherals::Peripheral;
 use crate::system::System;
 
@@ -43,7 +42,7 @@ impl Timer {
         if self.ctrl & USER != 0 { u64::from(self.load) + 1 } else { 1 << 32 }
     }
     fn ticks(&self, sys: &System, now: u64) -> u64 {
-        sys.p.f4.clocks.borrow().ticks_between(clock::TIMER, self.since, now.max(self.since))
+        sys.p.soc.clocks.borrow().ticks_between(clock::TIMER, self.since, now.max(self.since))
     }
     fn count(&self, sys: &System, now: u64) -> u32 {
         let t = self.ticks(sys, now);
@@ -63,7 +62,7 @@ impl Timer {
             return None;
         }
         let at = u64::from(self.first) + self.seen * self.period();
-        Some(sys.p.f4.clocks.borrow().cycles_for_ticks(clock::TIMER, self.since, at))
+        Some(sys.p.soc.clocks.borrow().cycles_for_ticks(clock::TIMER, self.since, at))
     }
     fn status(&self) -> bool {
         self.latched && self.ctrl & MASK == 0
@@ -88,7 +87,7 @@ impl Timers {
     fn update(&self, sys: &System) {
         for (i, t) in self.t.iter().enumerate() {
             if self.irqs[i] != NO_IRQ {
-                sys.p.f4.irq_level(sys, self.irqs[i], self.base + i as u32, t.status());
+                sys.p.soc.irq_level(sys, self.irqs[i], self.base + i as u32, t.status());
             }
         }
     }
@@ -100,7 +99,7 @@ impl Timers {
 
 impl Peripheral for Timers {
     fn read(&mut self, sys: &System, offset: u32) -> u32 {
-        let now = F4Hub::now(sys);
+        let now = crate::soc::Soc::now(sys);
         self.sync(sys, now);
         let v = match (offset / 0x14, offset % 0x14) {
             (n @ 0..=7, reg) => {
@@ -138,7 +137,7 @@ impl Peripheral for Timers {
     }
 
     fn write(&mut self, sys: &System, offset: u32, v: u32) {
-        let now = F4Hub::now(sys);
+        let now = crate::soc::Soc::now(sys);
         self.sync(sys, now);
         let bad = || sys.strict_unmodelled(self.base + offset, true);
         let n = (offset / 0x14) as usize;

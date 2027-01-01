@@ -72,7 +72,7 @@ impl Spi {
     fn update(&self, sys: &System) {
         let c = |b: u32| self.cr2 & 1 << b != 0;
         let l = self.txe() && c(7) || self.rxne() && c(6) || self.sr != 0 && c(5);
-        sys.p.f4.irq_level(sys, self.irq, self.base, l);
+        sys.p.soc.irq_level(sys, self.irq, self.base, l);
         let (tx, rx) = if self.index == 1 { (Req::Spi1Tx, Req::Spi1Rx) } else { (Req::Spi2Tx, Req::Spi2Rx) };
         // The last item of an odd packed transfer (LDMA_RX) raises the
         // request below the 16-bit threshold.
@@ -95,7 +95,7 @@ impl Spi {
     }
 
     fn exchange(&self, sys: &System, f: u16) -> u16 {
-        let Some(dev) = sys.p.f4.spi_devs.borrow()[self.index as usize].clone() else {
+        let Some(dev) = sys.p.soc.spi_devs.borrow()[self.index as usize].clone() else {
             return ((1u32 << self.bits()) - 1) as u16;
         };
         let mut d = dev.borrow_mut();
@@ -284,7 +284,7 @@ mod tests {
     fn a_halfword_write_packs_two_bytes() {
         let mut m = clocked();
         let d = Rc::new(RefCell::new(Inv(vec![])));
-        m.sys.p.f4.spi_devs.borrow_mut()[1] = Some(d.clone());
+        m.sys.p.soc.spi_devs.borrow_mut()[1] = Some(d.clone());
         w(&m, S + 4, 0x0700);
         w(&m, S, 1 << 9 | 1 << 8 | 1 << 6 | 1 << 2);
         assert_eq!(r(&m, S + 8), 2);

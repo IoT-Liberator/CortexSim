@@ -14,10 +14,12 @@ pub mod dma;
 pub mod irq;
 pub mod pin;
 pub mod signals;
+mod state;
 pub mod time;
 
 pub use device::{I2cDevice, I2cError, I2cFault, I2cRef, SpiDevice, SpiRef, UartByte};
 pub use dma::{Beat, FifoOp, Step};
 pub use pin::{PinEvent, Wave, WaveEvent};
 pub use signals::{Edge, Signal, SignalQueue};
+pub use state::Soc;
 pub use time::{ClockRates, ClockTree, Line, Rates};

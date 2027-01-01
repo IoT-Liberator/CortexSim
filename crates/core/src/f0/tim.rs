@@ -21,7 +21,7 @@
 use std::cell::Cell;
 
 use super::{min_event, Req, BKIN};
-use crate::f4::{Clocks, Domain, F4Hub};
+use crate::f4::{Clocks, Domain};
 use crate::soc::Wave;
 use crate::peripherals::Peripheral;
 use crate::system::System;
@@ -420,7 +420,7 @@ impl Tim {
                 };
                 // Time since the last such edge.
                 let since = (pos * step + self.psc_cnt + 2 * period - from % period) % period;
-                let now = sys.p.f4.ps(cycle);
+                let now = sys.p.soc.ps(cycle);
                 let rise = if now >= tick(since) { now - tick(since) } else { now + tick(period - since) };
                 Wave::Periodic { rise_ps: rise, period_ps: tick(period), high_ps: tick(high) }
             }
@@ -452,9 +452,9 @@ impl Tim {
         self.sig = Some(sig);
         for c in 0..self.caps.ch {
             let (a, b) = self.waves(sys, c, cycle);
-            sys.p.f4.set_tim_wave(self.index, c as u8, cycle, a);
+            sys.p.f4.set_tim_wave(&sys.p.soc, self.index, c as u8, cycle, a);
             if c < self.caps.compl {
-                sys.p.f4.set_tim_wave(self.index, super::CHN + c as u8, cycle, b);
+                sys.p.f4.set_tim_wave(&sys.p.soc, self.index, super::CHN + c as u8, cycle, b);
             }
         }
     }
@@ -463,12 +463,11 @@ impl Tim {
 
     fn update_irq(&self, sys: &System) {
         let p = self.sr & self.dier;
-        let hub = &sys.p.f4;
         if self.irqs[0] == self.irqs[1] {
-            hub.irq_level(sys, self.irqs[0], self.base, p & 0xFF != 0);
+            sys.p.soc.irq_level(sys, self.irqs[0], self.base, p & 0xFF != 0);
         } else {
-            hub.irq_level(sys, self.irqs[0], self.base, p & 0xE1 != 0);
-            hub.irq_level(sys, self.irqs[1], self.base + 1, p & 0x1E != 0);
+            sys.p.soc.irq_level(sys, self.irqs[0], self.base, p & 0xE1 != 0);
+            sys.p.soc.irq_level(sys, self.irqs[1], self.base + 1, p & 0x1E != 0);
         }
     }
 
@@ -666,7 +665,7 @@ impl Tim {
     }
 
     fn event_cycle(&self, sys: &System, ticks: u64) -> u64 {
-        sys.p.f4.clocks.borrow().cycles_for_ticks(Domain::Tim1, self.t0, ticks)
+        sys.p.soc.clocks.borrow().cycles_for_ticks(Domain::Tim1, self.t0, ticks)
     }
 
     /// Feed `n` timer clocks to the prescaler, the last at cycle `now`.
@@ -705,7 +704,7 @@ impl Tim {
     }
 
     fn count_to(&mut self, sys: &System, now: u64) {
-        let total = sys.p.f4.clocks.borrow().ticks_between(Domain::Tim1, self.t0, now);
+        let total = sys.p.soc.clocks.borrow().ticks_between(Domain::Tim1, self.t0, now);
         let n = total.saturating_sub(self.n0);
         self.n0 = total;
         if self.sms() != 7 && n > 0 {
@@ -772,7 +771,7 @@ impl Tim {
                 div * n * dts
             }
         };
-        sys.p.f4.clocks.borrow().cycles_for_ticks(Domain::Tim1, at, t) - at
+        sys.p.soc.clocks.borrow().cycles_for_ticks(Domain::Tim1, at, t) - at
     }
 
     fn input_edge(&mut self, sys: &System, at: u64, ti: usize, level: bool) {
@@ -1049,14 +1048,14 @@ impl Tim {
 
 impl Peripheral for Tim {
     fn read(&mut self, sys: &System, offset: u32) -> u32 {
-        self.advance(sys, F4Hub::now(sys));
+        self.advance(sys, crate::soc::Soc::now(sys));
         let v = self.read_reg(sys, offset);
         self.update_irq(sys);
         v
     }
 
     fn write(&mut self, sys: &System, offset: u32, v: u32) {
-        let now = F4Hub::now(sys);
+        let now = crate::soc::Soc::now(sys);
         self.advance(sys, now);
         self.write_reg(sys, now, offset, v);
         self.after(sys, now);
@@ -1094,7 +1093,7 @@ impl Peripheral for Tim {
         *self = Tim::new(self.index, self.base, &self.irqs);
         self.input = input;
         self.clk = super::clocks(sys);
-        self.t0 = F4Hub::now(sys);
+        self.t0 = crate::soc::Soc::now(sys);
         self.publish(sys, self.t0);
         self.update_irq(sys);
     }

@@ -19,7 +19,7 @@
 
 use super::dma::Request;
 use super::signals::{self, oc_bit, trgo_bit, HwEvent};
-use super::{Domain, F4Hub};
+use super::Domain;
 use crate::peripherals::Peripheral;
 use crate::system::System;
 
@@ -157,7 +157,7 @@ impl Adc {
 
     fn update_irq(&self, sys: &System) {
         let on = |ie: u32, f: u32| self.cr1 & (1 << ie) != 0 && self.sr & f != 0;
-        sys.p.f4.irq_level(sys, self.irq, self.base, on(5, EOC) || on(6, AWD) || on(7, JEOC) || on(26, OVR));
+        sys.p.soc.irq_level(sys, self.irq, self.base, on(5, EOC) || on(6, AWD) || on(7, JEOC) || on(26, OVR));
         sys.p.f4.dma_request(sys, Request::Adc1, self.request);
     }
 
@@ -196,7 +196,7 @@ impl Adc {
         let smp = if ch >= 10 { self.smpr[0] >> (3 * (ch - 10).min(8)) } else { self.smpr[1] >> (3 * ch) } & 7;
         let adc_clocks = [3u64, 15, 28, 56, 84, 112, 144, 480][smp as usize] + self.bits() as u64;
         let div = 2 * (((self.ccr >> 16) & 3) as u64 + 1);
-        sys.p.f4.clocks.borrow().cycles_for_ticks(Domain::Pclk2, from, adc_clocks * div)
+        sys.p.soc.clocks.borrow().cycles_for_ticks(Domain::Pclk2, from, adc_clocks * div)
     }
 
     /// Voltage at channel `ch` in microvolts.
@@ -421,7 +421,7 @@ impl Adc {
 
 impl Peripheral for Adc {
     fn read(&mut self, sys: &System, offset: u32) -> u32 {
-        self.advance(sys, F4Hub::now(sys));
+        self.advance(sys, crate::soc::Soc::now(sys));
         let v = match offset {
             0x00 => self.sr,
             0x04 => self.cr1,
@@ -451,7 +451,7 @@ impl Peripheral for Adc {
     }
 
     fn write(&mut self, sys: &System, offset: u32, v: u32) {
-        let now = F4Hub::now(sys);
+        let now = crate::soc::Soc::now(sys);
         self.advance(sys, now);
         match offset {
             0x00 => self.sr &= v | !0x3F, // rc_w0

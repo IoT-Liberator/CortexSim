@@ -12,7 +12,7 @@
 
 use super::sht3x::crc8;
 use super::sht4x::words;
-use cortexsim_core::f4::{F4Hub, I2cDevice};
+use cortexsim_core::f4::I2cDevice;
 use cortexsim_core::system::System;
 
 pub struct Sgp30 {
@@ -37,7 +37,7 @@ pub struct Sgp30 {
 }
 
 fn now_ps(sys: &System) -> u64 {
-    sys.p.f4.ps(F4Hub::now(sys))
+    sys.p.soc.ps(cortexsim_core::soc::Soc::now(sys))
 }
 
 impl Sgp30 {

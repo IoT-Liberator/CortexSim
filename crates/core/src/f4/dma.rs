@@ -23,6 +23,7 @@
 pub use crate::soc::dma::{Beat, FifoOp, Step};
 use super::F4Hub;
 use crate::peripherals::Peripheral;
+use crate::soc::Soc;
 use crate::system::System;
 
 /// Request lines of the peripherals that hold them until served, a bit each
@@ -193,18 +194,18 @@ impl F4Hub {
     /// A peripheral's request line goes to `level`.
     pub fn dma_request(&self, sys: &System, r: Request, level: bool) {
         let bit = 1u32 << r as u8;
-        let v = self.dma_requests.get();
+        let v = sys.p.soc.dma_requests.get();
         let n = if level { v | bit } else { v & !bit };
         if n != v {
-            self.dma_requests.set(n);
+            sys.p.soc.dma_requests.set(n);
             if level {
                 sys.request_resched();
             }
         }
     }
     /// Any request or DMA work outstanding.
-    pub fn dma_busy(&self) -> bool {
-        self.dma_requests.get() != 0 || self.sig.tim_dma.get() != 0 || self.sig.dma_work.get() != 0
+    pub fn dma_busy(&self, soc: &Soc) -> bool {
+        soc.dma_requests.get() != 0 || self.sig.tim_dma.get() != 0 || self.sig.dma_work.get() != 0
     }
 }
 
@@ -343,7 +344,7 @@ impl Dma {
             || (s.flags & F_DME != 0 && s.cr & CR_DMEIE != 0)
             || (s.flags & F_FE != 0 && s.fcr & (1 << 7) != 0);
         if self.irqs[n] != 0xFFFF {
-            sys.p.f4.irq_level(sys, self.irqs[n], self.base + 0x10 + n as u32, level);
+            sys.p.soc.irq_level(sys, self.irqs[n], self.base + 0x10 + n as u32, level);
         }
     }
 

@@ -218,7 +218,7 @@ fn the_pll_reaches_120_mhz_and_the_bus_clocks_follow() {
     let mut m = gated();
     m.sys.p.f4.hse_hz.set(8_000_000);
     to_120mhz(&mut m);
-    let c = crate::f4::Clocks::from(m.sys.p.f4.clocks.borrow().current());
+    let c = crate::f4::Clocks::from(m.sys.p.soc.clocks.borrow().current());
     assert_eq!((c.sysclk, c.hclk, c.pclk1, c.pclk2), (120_000_000, 120_000_000, 60_000_000, 120_000_000));
     // UM: the timer clock is twice PCLK1 when APB1 is divided.
     assert_eq!((c.tim1, c.tim2), (120_000_000, 120_000_000));
@@ -608,7 +608,7 @@ impl SpiDevice for Echo {
 
 fn spi_dev(m: &Mcu) -> Rc<RefCell<Echo>> {
     let d = Rc::new(RefCell::new(Echo(Vec::new())));
-    m.sys.p.f4.spi_devs.borrow_mut()[1] = Some(d.clone());
+    m.sys.p.soc.spi_devs.borrow_mut()[1] = Some(d.clone());
     d
 }
 const SPI_ON: u32 = 1 << 9 | 1 << 8 | 1 << 6 | 1 << 2;
@@ -709,7 +709,7 @@ use crate::soc::I2cDevice as I2cDev;
 fn i2c(m: &Mcu) -> Rc<RefCell<Regs>> {
     let mem = std::array::from_fn(|i| 0x30 + i as u8);
     let d = Rc::new(RefCell::new(Regs { mem, ptr: None, stops: 0 }));
-    m.sys.p.f4.i2c_devs.borrow_mut()[1].push((0x50, d.clone()));
+    m.sys.p.soc.i2c_devs.borrow_mut()[1].push((0x50, d.clone()));
     w(m, I2C0 + 4, 8);
     w(m, I2C0 + 0x1C, 40); // 100 kHz at 8 MHz
     w(m, I2C0 + 0x20, 9);
@@ -837,7 +837,7 @@ fn i2c_waits_for_a_held_line_and_a_stuck_controller() {
     wait(&mut m, 1);
     let mut m = mcu();
     i2c(&m);
-    m.sys.p.f4.i2c_stick(1);
+    m.sys.p.soc.i2c_stick(1);
     assert!(!starts(&mut m));
     w(&m, I2C0, 1 << 15);
     w(&m, I2C0, 0);
@@ -853,7 +853,7 @@ fn i2c_loses_arbitration_and_sees_a_bus_error_once() {
         let mut m = mcu();
         i2c(&m);
         assert!(starts(&mut m));
-        m.sys.p.f4.i2c_strike(1, error);
+        m.sys.p.soc.i2c_strike(1, error);
         w(&m, I2C0 + 0x10, 0xA0);
         go(&mut m, 2000);
         assert_eq!(r(&m, I2C0 + 0x14) & 0x300, flag);
@@ -880,7 +880,7 @@ fn i2c_stop_behind_an_acknowledged_byte_blocks_the_bus() {
         w(&m, I2C0, 1 | 1 << 9 | 1 << 10);
         r(&m, I2C0 + 0x10);
         go(&mut m, 4000);
-        assert_eq!(m.sys.p.f4.i2c_faults.get()[1].held, held);
+        assert_eq!(m.sys.p.soc.i2c_faults.get()[1].held, held);
         assert_eq!(r(&m, I2C0 + 0x18) & 2 != 0, held > 0, "busy");
     }
 }

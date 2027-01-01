@@ -157,7 +157,7 @@ impl Rtc {
     }
 
     fn now_ps(sys: &System) -> u128 {
-        sys.p.f4.clocks.borrow().ps(F4Hub::now(sys))
+        sys.p.soc.clocks.borrow().ps(crate::soc::Soc::now(sys))
     }
 
     fn hz(sys: &System) -> u32 {
@@ -541,7 +541,7 @@ impl Peripheral for Rtc {
     }
 
     fn next_event(&self, sys: &System) -> Option<u64> {
-        let c = sys.p.f4.clocks.borrow();
+        let c = sys.p.soc.clocks.borrow();
         let mut t: Option<u128> = self.wut_next_ps;
         if let Some(i) = self.init_at_ps {
             t = Some(t.map_or(i, |x| x.min(i)));
@@ -562,7 +562,7 @@ impl Peripheral for Rtc {
     }
 
     fn service(&mut self, sys: &System, now: u64) {
-        let ps = sys.p.f4.clocks.borrow().ps(now);
+        let ps = sys.p.soc.clocks.borrow().ps(now);
         self.advance(sys, ps);
     }
 

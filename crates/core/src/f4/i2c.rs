@@ -9,7 +9,7 @@
 //! ([`super::I2cFault`]).
 
 use super::dma::Request;
-use super::{Domain, F4Hub, I2cError};
+use super::{Domain, I2cError};
 use crate::peripherals::Peripheral;
 use crate::system::System;
 
@@ -123,7 +123,7 @@ impl I2c {
 
     fn after(&self, sys: &System, now: u64, scl_periods: u64) -> u64 {
         let ticks = self.scl_ticks() * scl_periods;
-        sys.p.f4.clocks.borrow().cycles_for_ticks(Domain::Pclk1, now, ticks.max(1))
+        sys.p.soc.clocks.borrow().cycles_for_ticks(Domain::Pclk1, now, ticks.max(1))
     }
 
     fn update_irq(&self, sys: &System) {
@@ -131,8 +131,8 @@ impl I2c {
             && (self.sr1 & (SB | ADDR | BTF | (1 << 4)) != 0
                 || (self.cr2 & (1 << 10) != 0 && self.sr1 & (TXE | RXNE) != 0));
         let er = self.cr2 & (1 << 8) != 0 && self.sr1 & 0xDF00 != 0;
-        sys.p.f4.irq_level(sys, self.irq_ev, self.base, ev);
-        sys.p.f4.irq_level(sys, self.irq_er, self.base + 1, er);
+        sys.p.soc.irq_level(sys, self.irq_ev, self.base, ev);
+        sys.p.soc.irq_level(sys, self.irq_er, self.base + 1, er);
         if let (Some(rx), Some(tx)) = (Request::i2c(self.index, false), Request::i2c(self.index, true)) {
             let on = self.cr2 & (1 << 11) != 0;
             sys.p.f4.dma_request(sys, rx, on && self.sr1 & RXNE != 0);
@@ -142,7 +142,7 @@ impl I2c {
 
     fn dev(&self, sys: &System, f: impl FnOnce(&mut dyn super::I2cDevice) -> u32) -> Option<u32> {
         let i = self.target?;
-        let devs = sys.p.f4.i2c_devs.borrow();
+        let devs = sys.p.soc.i2c_devs.borrow();
         let d = devs[self.slot()].get(i)?.1.clone();
         drop(devs);
         let mut d = d.borrow_mut();
@@ -156,7 +156,7 @@ impl I2c {
         }
         // Pending START has priority once the current byte is done.
         if self.cr1 & (1 << 8) != 0 && self.sr1 & SB == 0 && !(self.msl && self.sr1 & ADDR != 0) {
-            if !self.msl && sys.p.f4.i2c_taken(self.slot()) {
+            if !self.msl && sys.p.soc.i2c_taken(self.slot()) {
                 // START waits for a free bus.
                 return;
             }
@@ -192,7 +192,7 @@ impl I2c {
             }
             self.op = None;
             if matches!(op, Op::Addr { .. } | Op::Tx { .. } | Op::Rx) {
-                let error = sys.p.f4.i2c_error(self.slot());
+                let error = sys.p.soc.i2c_error(self.slot());
                 if let Some(error) = error {
                     error.note(&mut self.sr1);
                 }
@@ -221,7 +221,7 @@ impl I2c {
                 Op::Addr { byte } => {
                     let read = byte & 1 != 0;
                     let addr7 = byte >> 1;
-                    let devs = sys.p.f4.i2c_devs.borrow();
+                    let devs = sys.p.soc.i2c_devs.borrow();
                     let idx = devs[self.slot()].iter().position(|(a, _)| *a == addr7);
                     drop(devs);
                     self.target = idx;
@@ -295,7 +295,7 @@ impl I2c {
     }
 
     fn sync(&mut self, sys: &System) -> u64 {
-        let now = F4Hub::now(sys);
+        let now = crate::soc::Soc::now(sys);
         self.advance(sys, now);
         if self.cr1 & (1 << 8) != 0 {
             // The bus may have become free.
@@ -357,7 +357,7 @@ impl Peripheral for I2c {
                 self.sr1
             }
             0x18 => {
-                let v = u32::from(self.msl) | u32::from(self.busy || sys.p.f4.i2c_taken(self.slot())) << 1 | u32::from(self.tra) << 2;
+                let v = u32::from(self.msl) | u32::from(self.busy || sys.p.soc.i2c_taken(self.slot())) << 1 | u32::from(self.tra) << 2;
                 if self.addr_sr1_read && self.sr1 & ADDR != 0 {
                     self.sr1 &= !ADDR;
                     self.addr_sr1_read = false;
@@ -390,7 +390,7 @@ impl Peripheral for I2c {
                     // SWRST: the peripheral is held in reset.
                     let keep = (self.index, self.base, self.irq_ev, self.irq_er);
                     *self = I2c::new(keep.0, keep.1, keep.2, keep.3);
-                    sys.p.f4.i2c_unstick(self.slot());
+                    sys.p.soc.i2c_unstick(self.slot());
                     self.cr1 = v & (1 << 15);
                     self.update_irq(sys);
                     return;

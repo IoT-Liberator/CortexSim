@@ -11,7 +11,6 @@
 //! New code of this repository.
 
 use super::narrow;
-use crate::f4::F4Hub;
 use crate::soc::PinEvent;
 use crate::peripherals::Peripheral;
 use crate::system::System;
@@ -99,14 +98,14 @@ impl super::Shared {
         let ((l0, o0), (l1, o1)) = (shown(&old), shown(&g));
         let news = ((l0 ^ l1) | (o1 & !o0)) & o1;
         for n in (0..32).filter(|n| news >> n & 1 != 0) {
-            sys.p.f4.pin_events.borrow_mut().push(PinEvent { cycle: F4Hub::now(sys), port: 0, pin: n, level: l1 >> n & 1 != 0 });
+            sys.p.soc.pin_events.borrow_mut().push(PinEvent { cycle: crate::soc::Soc::now(sys), port: 0, pin: n, level: l1 >> n & 1 != 0 });
         }
         let status = g.raw() & !g.mask;
         drop(g);
         let d = crate::chip::RTL8762CMF.find("GPIO").unwrap();
         for (i, irq) in d.irqs.iter().enumerate() {
             let up = (0..32).any(|n| status >> n & 1 != 0 && line(n) == i);
-            sys.p.f4.irq_level(sys, *irq, d.base, up);
+            sys.p.soc.irq_level(sys, *irq, d.base, up);
         }
     }
 }

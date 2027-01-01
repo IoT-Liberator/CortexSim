@@ -284,6 +284,8 @@ pub struct Peripherals {
     /// Shared state of the chip-described STM32F4-family models (pins,
     /// clock tree, host-facing queues). Unused by the F1 maps.
     pub f4: crate::f4::F4Hub,
+    /// What any chip has, outside the bus borrow.
+    pub soc: crate::soc::Soc,
     /// State of the STM32F0 models.
     pub f0: crate::f0::F0Hub,
     /// State only the GD32F30x models use.
@@ -405,6 +407,7 @@ impl Peripherals {
             board_hz: core::cell::Cell::new(None),
             actrl: core::cell::Cell::new(0),
             f4: crate::f4::F4Hub::new(None),
+            soc: crate::soc::Soc::new(crate::soc::Rates::all(16_000_000)),
             f0: crate::f0::F0Hub::new(None),
             gd: Default::default(),
             rtl: Default::default(),
@@ -527,6 +530,7 @@ impl Peripherals {
             board_hz: core::cell::Cell::new(None),
             actrl: core::cell::Cell::new(0),
             f4: crate::f4::F4Hub::new(None),
+            soc: crate::soc::Soc::new(crate::soc::Rates::all(16_000_000)),
             f0: crate::f0::F0Hub::new(None),
             gd: Default::default(),
             rtl: Default::default(),

@@ -8,7 +8,6 @@
 //! does not stall on flash accesses while one runs. Changing the read
 //! protection level or SPRMOD is reported.
 
-use super::F4Hub;
 use crate::peripherals::Peripheral;
 use crate::system::System;
 
@@ -122,7 +121,7 @@ impl Flash {
 
     fn update_irq(&self, sys: &System) {
         let l = (self.cr & EOPIE != 0 && self.sr & EOP != 0) || (self.cr & ERRIE != 0 && self.sr & OPERR != 0);
-        sys.p.f4.irq_level(sys, IRQ, BASE, l);
+        sys.p.soc.irq_level(sys, IRQ, BASE, l);
     }
 
     /// An operation refused: its flag, and OPERR when errors interrupt.
@@ -137,9 +136,9 @@ impl Flash {
     }
 
     fn start(&mut self, sys: &System, us: u64) -> (u64, u64) {
-        let now = F4Hub::now(sys);
+        let now = crate::soc::Soc::now(sys);
         let from = now.max(self.busy_until);
-        let cyc = us * sys.p.f4.clocks.borrow().current().core_hz as u64 / 1_000_000;
+        let cyc = us * sys.p.soc.clocks.borrow().current().core_hz as u64 / 1_000_000;
         self.busy_until = from + cyc.max(1);
         sys.request_resched();
         (now, self.busy_until)
@@ -193,7 +192,7 @@ impl Peripheral for Flash {
     }
 
     fn read(&mut self, sys: &System, offset: u32) -> u32 {
-        let now = F4Hub::now(sys);
+        let now = crate::soc::Soc::now(sys);
         self.finish(now, sys);
         match offset {
             0x00 => self.acr,
@@ -209,7 +208,7 @@ impl Peripheral for Flash {
     }
 
     fn write(&mut self, sys: &System, offset: u32, v: u32) {
-        let now = F4Hub::now(sys);
+        let now = crate::soc::Soc::now(sys);
         self.finish(now, sys);
         match offset {
             0x00 => {
@@ -318,7 +317,7 @@ impl Peripheral for Flash {
     }
 
     fn flash_store(&mut self, sys: &System, addr: u32, size: u32, v: u32, cells: &[std::cell::Cell<u8>]) {
-        let now = F4Hub::now(sys);
+        let now = crate::soc::Soc::now(sys);
         self.finish(now, sys);
         let error = if self.cr & 1 == 0 {
             // Not an unmodelled access, but always a firmware mistake.

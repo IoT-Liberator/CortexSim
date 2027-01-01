@@ -120,7 +120,7 @@ mod tests {
         assert_eq!(r(&m, A + 0x14), 0);
         m.sys.p.write(&m.sys, A + 0x15, 1, 0x80); // ODR byte 1
         assert_eq!(r(&m, A + 0x14), 0x8000);
-        assert_eq!(m.sys.p.f4.pin_events.borrow().len(), 4, "PA0 and PA1 up and down");
+        assert_eq!(m.sys.p.soc.pin_events.borrow().len(), 4, "PA0 and PA1 up and down");
         assert_clean(&m);
     }
 

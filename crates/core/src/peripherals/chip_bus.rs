@@ -31,6 +31,7 @@ impl Peripherals {
             board_hz: core::cell::Cell::new(None),
             actrl: core::cell::Cell::new(0),
             f4: f4::F4Hub::new(Some(chip)),
+            soc: crate::soc::Soc::new(chip.reset_clocks),
             f0: crate::f0::F0Hub::new(Some(chip)),
             gd: Default::default(),
             rtl: crate::rtl8762c::Shared::new(Some(chip)),
@@ -131,7 +132,7 @@ impl Peripherals {
     /// every peripheral clocked. A model without its clock stands still.
     pub fn chip_gates(&self, now: u64, idx: u8, enr: u32) {
         let Some(chip) = self.chip else { return };
-        self.f4.sig.scheduled.borrow_mut().clear();
+        self.soc.scheduled.borrow_mut().clear();
         let bus = self.bus.borrow();
         for g in chip.gates.iter().filter(|g| g.reg == idx) {
             if let Some(s) = chip.find(g.name).and_then(|d| bus.get(d.base)) {
@@ -160,7 +161,7 @@ impl Peripherals {
     pub fn f4_service(&self, sys: &System, name: &str) {
         if let Some(raw) = self.slot_by_name(name) {
             if let Ok(mut p) = unsafe { &*raw }.try_borrow_mut() {
-                p.service(sys, f4::F4Hub::now(sys));
+                p.service(sys, crate::soc::Soc::now(sys));
             }
         }
     }
@@ -217,7 +218,7 @@ impl Peripherals {
 
     /// Run `f` on every slot that may have events (see `Signals::scheduled`).
     fn each_scheduled(&self, mut f: impl FnMut(&RefCell<Box<dyn Peripheral>>)) {
-        if self.f4.sig.scheduled.borrow().is_empty() {
+        if self.soc.scheduled.borrow().is_empty() {
             let bus = self.bus.borrow();
             // The core models have no events, but the ARMv6-M system space
             // includes its SysTick.
@@ -226,12 +227,12 @@ impl Peripherals {
                 let s = bus.slot_at(*i);
                 self.is_running(s) && (s.start < 0xE000_0000 || m0) && s.peripheral.borrow().schedules()
             };
-            *self.f4.sig.scheduled.borrow_mut() = (0..bus.len()).filter(on).collect();
+            *self.soc.scheduled.borrow_mut() = (0..bus.len()).filter(on).collect();
         }
         let mut k = 0;
         loop {
             // Not held across `f`: a model may change a clock gate.
-            let raw: *const RefCell<Box<dyn Peripheral>> = match self.f4.sig.scheduled.borrow().get(k) {
+            let raw: *const RefCell<Box<dyn Peripheral>> = match self.soc.scheduled.borrow().get(k) {
                 Some(&i) => &self.bus.borrow().slot_at(i).peripheral,
                 None => return,
             };
@@ -326,7 +327,7 @@ impl Peripherals {
             if let Some(raw) = self.slot_by_name(g.name) {
                 if let Ok(mut p) = unsafe { &*raw }.try_borrow_mut() {
                     p.reset_model(sys);
-                    self.restart_off_time(g.name, f4::F4Hub::now(sys));
+                    self.restart_off_time(g.name, crate::soc::Soc::now(sys));
                 }
             }
         }
@@ -419,7 +420,7 @@ impl Peripherals {
             if let Some(raw) = self.slot_by_name(d.name) {
                 if let Ok(mut p) = unsafe { &*raw }.try_borrow_mut() {
                     p.system_reset(sys);
-                    self.restart_off_time(d.name, f4::F4Hub::now(sys));
+                    self.restart_off_time(d.name, crate::soc::Soc::now(sys));
                 }
             }
         }
@@ -461,7 +462,7 @@ impl Peripherals {
     /// The next DMA access any controller can make now: (controller slot
     /// name, access).
     pub fn f4_dma_next(&self, sys: &System) -> Option<(&'static str, f4::dma::Step)> {
-        let req = sys.p.f4.dma_requests.get();
+        let req = sys.p.soc.dma_requests.get();
         for name in self.chip?.dma_names() {
             if let Some(raw) = self.slot_by_name(name) {
                 if let Ok(mut p) = unsafe { &*raw }.try_borrow_mut() {

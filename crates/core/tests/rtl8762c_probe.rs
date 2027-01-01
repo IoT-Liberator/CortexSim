@@ -104,9 +104,9 @@ fn run(elf: &[u8]) -> (Mcu, String) {
     let h = m.start_rtl_image(&image(elf), slots::IMAGE, &StartState::default()).unwrap();
     assert_eq!((h.image_id, h.integrity_required()), (0x2793, false));
     let sys = m.sys.clone();
-    let hub = &sys.p.f4;
-    hub.i2c_devs.borrow_mut()[0].push((0x50, Rc::new(RefCell::new(Regs(0)))));
-    hub.spi_devs.borrow_mut()[0] = Some(Rc::new(RefCell::new(FlashChip::default())));
+    let soc = &sys.p.soc;
+    soc.i2c_devs.borrow_mut()[0].push((0x50, Rc::new(RefCell::new(Regs(0)))));
+    soc.spi_devs.borrow_mut()[0] = Some(Rc::new(RefCell::new(FlashChip::default())));
     *sys.p.rtl.handshakes.borrow_mut() = vec![(slots::HS_TX as u8, Req::Spi0Tx), (slots::HS_RX as u8, Req::Spi0Rx)];
     // A ROM table as a host would load it, with one stand-in.
     let table = RomTable::parse(&format!("{:#x} example_sum\n", slots::ROM_FN | 1), 0x6_0000).unwrap();
@@ -126,7 +126,7 @@ fn run(elf: &[u8]) -> (Mcu, String) {
             }
         }
     }
-    let pins: Vec<_> = hub.pin_events.borrow().iter().map(|e| (e.cycle, e.pin, e.level)).collect();
+    let pins: Vec<_> = soc.pin_events.borrow().iter().map(|e| (e.cycle, e.pin, e.level)).collect();
     let digest = format!("{} {} {pins:?}", m.stats.executed, m.now());
     (m, digest)
 }

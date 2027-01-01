@@ -10,7 +10,7 @@
 //! stored only.
 
 use super::{dma_line, req};
-use crate::f4::{Domain, F4Hub};
+use crate::f4::Domain;
 use crate::soc::{I2cDevice, I2cError};
 use crate::peripherals::Peripheral;
 use crate::system::System;
@@ -122,7 +122,7 @@ impl I2c {
 
     fn begin(&mut self, sys: &System, op: Op, from: u64) {
         let bits = if matches!(op, Op::Start | Op::Stop) { 1 } else { 9 };
-        let c = sys.p.f4.clocks.borrow();
+        let c = sys.p.soc.clocks.borrow();
         self.op = Some((op, c.cycles_for_ticks(Domain::Pclk1, from, (self.scl() * bits).max(1))));
         sys.request_resched();
     }
@@ -131,15 +131,15 @@ impl I2c {
         let (s, c) = (self.stat, self.ctl1);
         let buf = s & (TBE | RBNE) != 0;
         let ev = c & (1 << 9) != 0 && (s & (SBSEND | ADDSEND | BTC) != 0 || (c & (1 << 10) != 0 && buf));
-        sys.p.f4.irq_level(sys, self.irq_ev, self.base, ev);
-        sys.p.f4.irq_level(sys, self.irq_er, self.base + 1, c & (1 << 8) != 0 && s & ERRORS != 0);
+        sys.p.soc.irq_level(sys, self.irq_ev, self.base, ev);
+        sys.p.soc.irq_level(sys, self.irq_er, self.base + 1, c & (1 << 8) != 0 && s & ERRORS != 0);
         let dma = c & DMAON != 0;
         dma_line(sys, req::i2c(self.index, false), dma && s & RBNE != 0);
         dma_line(sys, req::i2c(self.index, true), dma && s & TBE != 0);
     }
 
     fn with_target<R>(&self, sys: &System, f: impl FnOnce(&mut dyn I2cDevice) -> R) -> Option<R> {
-        let d = sys.p.f4.i2c_devs.borrow()[self.index as usize].get(self.target?)?.1.clone();
+        let d = sys.p.soc.i2c_devs.borrow()[self.index as usize].get(self.target?)?.1.clone();
         let mut d = d.borrow_mut();
         Some(f(&mut *d))
     }
@@ -158,7 +158,7 @@ impl I2c {
             }
         }
         if self.ctl0 & START != 0 {
-            if self.phase == Phase::Idle && sys.p.f4.i2c_taken(self.index as usize) {
+            if self.phase == Phase::Idle && sys.p.soc.i2c_taken(self.index as usize) {
                 return; // START waits for a free bus
             }
             self.begin(sys, Op::Start, at);
@@ -204,7 +204,7 @@ impl I2c {
             }
             self.op = None;
             if matches!(op, Op::Address(_) | Op::Send(_) | Op::Receive) {
-                let error = sys.p.f4.i2c_error(self.index as usize);
+                let error = sys.p.soc.i2c_error(self.index as usize);
                 if error == Some(I2cError::Arbitration) {
                     // Back to slave mode, without a STOP on the bus.
                     self.off();
@@ -232,7 +232,7 @@ impl I2c {
                 Op::Address(b) => {
                     let read = b & 1 != 0;
                     self.target =
-                        sys.p.f4.i2c_devs.borrow()[self.index as usize].iter().position(|(a, _)| *a == b >> 1);
+                        sys.p.soc.i2c_devs.borrow()[self.index as usize].iter().position(|(a, _)| *a == b >> 1);
                     if self.with_target(sys, |d| d.start(sys, read)).unwrap_or(false) {
                         self.stat |= ADDSEND;
                         self.tr = !read;
@@ -274,7 +274,7 @@ impl I2c {
     }
 
     fn sync(&mut self, sys: &System) -> u64 {
-        let now = F4Hub::now(sys);
+        let now = crate::soc::Soc::now(sys);
         self.advance(sys, now);
         if self.ctl0 & START != 0 {
             // The bus may have become free.
@@ -319,7 +319,7 @@ impl Peripheral for I2c {
             }
             0x18 => {
                 let master = self.phase != Phase::Idle;
-                let busy = master || sys.p.f4.i2c_taken(self.index as usize);
+                let busy = master || sys.p.soc.i2c_taken(self.index as usize);
                 let v = u32::from(master) | u32::from(busy) << 1 | u32::from(self.tr) << 2;
                 if self.stat0_read && self.stat & ADDSEND != 0 {
                     self.stat &= !ADDSEND;
@@ -359,7 +359,7 @@ impl Peripheral for I2c {
                     // Held in reset.
                     *self = I2c::new(self.index, self.base, self.irq_ev, self.irq_er);
                     self.ctl0 = SRESET;
-                    sys.p.f4.i2c_unstick(self.index as usize);
+                    sys.p.soc.i2c_unstick(self.index as usize);
                 } else {
                     self.ctl0 = v & 0x7FFF;
                     if v & I2CEN == 0 {

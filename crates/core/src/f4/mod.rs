@@ -33,6 +33,7 @@ use std::collections::VecDeque;
 pub use crate::soc::device::{I2cDevice, I2cError, I2cFault, I2cRef, SpiDevice, SpiRef, UartByte};
 pub use crate::soc::pin::{PinEvent, Wave, WaveEvent};
 use crate::soc::time::{Line, Rates};
+use crate::soc::Soc;
 use crate::system::System;
 
 /// Clock domains a model can count in.
@@ -193,13 +194,11 @@ pub fn flags_after(kept: u32, new: u32) -> u32 {
 
 /// State shared between F4 models and the board, outside the bus borrow.
 pub struct F4Hub {
-    pub clocks: RefCell<ClockTree>,
     pub ports: RefCell<[PortState; PORTS]>,
     pub exticr: RefCell<[u32; 4]>,
     pub exti: RefCell<ExtiState>,
     /// EXTI line -> NVIC IRQ (lines without a vector are 0xFFFF).
     pub exti_irq: [u16; 23],
-    pub pin_events: RefCell<Vec<PinEvent>>,
     /// Bytes each USART finished transmitting (index 1..=6).
     pub uart_tx: RefCell<[Vec<UartByte>; 7]>,
     /// Bytes waiting to be received, with the cycle each may start
@@ -227,17 +226,8 @@ pub struct F4Hub {
     pub backup_writable: std::cell::Cell<bool>,
     /// TIMx_CR2.MMS of each timer (by timer number).
     pub tim_mms: std::cell::Cell<[u8; 16]>,
-    /// DMA request lines asserted now (bit per [`dma::Request`]).
-    pub dma_requests: std::cell::Cell<u32>,
     /// RCC_CSR reset flags a system reset in progress adds.
     pub reset_flags: std::cell::Cell<u32>,
-    pub i2c_devs: RefCell<[Vec<(u8, I2cRef)>; 4]>,
-    pub i2c_faults: std::cell::Cell<[I2cFault; 4]>,
-    pub spi_devs: RefCell<[Option<SpiRef>; 6]>,
-    /// AIRCR SYSRESETREQ or IWDG expiry: the board must reset the chip.
-    pub reset_request: std::cell::Cell<Option<&'static str>>,
-    /// Level-sensitive interrupt sources currently asserted: (irq, source).
-    pub irq_levels: RefCell<Vec<(u16, u32)>>,
     /// Board HSE frequency (0: no crystal fitted).
     pub hse_hz: std::cell::Cell<u32>,
     /// Timer TRGO levels by timer index, as transitions (cycle, level) in
@@ -256,8 +246,6 @@ pub struct F4Hub {
     /// Current output of each timer signal (index timer, then CH1-CH4 at
     /// 0-3 and CH1N-CH3N at 4-6).
     pub tim_wave: RefCell<[[Wave; 8]; 18]>,
-    /// Changes of what timer-capable pins carry, in time order.
-    pub wave_events: RefCell<Vec<WaveEvent>>,
     /// Signals between models beside the bus, and analog inputs.
     pub sig: signals::Signals,
 }
@@ -271,12 +259,10 @@ impl F4Hub {
             }
         }
         Self {
-            clocks: RefCell::new(ClockTree::new(chip.map_or(Clocks::HSI_16MHZ.rates(), |c| c.reset_clocks))),
             ports: RefCell::new([PortState::default(); PORTS]),
             exticr: RefCell::new([0; 4]),
             exti: RefCell::new(ExtiState::default()),
             exti_irq,
-            pin_events: RefCell::new(Vec::new()),
             uart_tx: RefCell::new(Default::default()),
             uart_rx: RefCell::new(Default::default()),
             uart_instant_tx: std::cell::Cell::new(0),
@@ -286,13 +272,7 @@ impl F4Hub {
             lse_hz: std::cell::Cell::new(0),
             backup_writable: std::cell::Cell::new(false),
             backup_resets: std::cell::Cell::new(0),
-            dma_requests: std::cell::Cell::new(0),
             tim_mms: std::cell::Cell::new([0; 16]),
-            i2c_devs: RefCell::new(Default::default()),
-            i2c_faults: Default::default(),
-            spi_devs: RefCell::new(Default::default()),
-            reset_request: std::cell::Cell::new(None),
-            irq_levels: RefCell::new(Vec::new()),
             hse_hz: std::cell::Cell::new(0),
             trgo: RefCell::new(vec![Vec::new(); 16]),
             flash_pg: std::cell::Cell::new(false),
@@ -300,7 +280,6 @@ impl F4Hub {
             flash_erase_req: RefCell::new(Vec::new()),
             timer_pins: std::cell::Cell::new(&[]),
             tim_wave: RefCell::new([[Wave::Level(false); 8]; 18]),
-            wave_events: RefCell::new(Vec::new()),
             sig: Default::default(),
         }
     }
@@ -331,7 +310,7 @@ impl F4Hub {
     }
 
     /// A timer channel's output changed at `cycle`.
-    pub fn set_tim_wave(&self, timer: u8, channel: u8, cycle: u64, wave: Wave) {
+    pub fn set_tim_wave(&self, soc: &Soc, timer: u8, channel: u8, cycle: u64, wave: Wave) {
         {
             let mut w = self.tim_wave.borrow_mut();
             if w[timer as usize][channel as usize] == wave {
@@ -341,46 +320,14 @@ impl F4Hub {
         }
         for t in self.timer_pins.get() {
             if t.timer == timer && t.channel == channel && self.pin_timer(t.port, t.pin) == Some((timer, channel)) {
-                self.wave_events.borrow_mut().push(WaveEvent { cycle, port: t.port, pin: t.pin, wave });
+                soc.wave_events.borrow_mut().push(WaveEvent { cycle, port: t.port, pin: t.pin, wave });
             }
         }
-    }
-
-    /// Picoseconds of virtual time at `cycle`.
-    pub fn ps(&self, cycle: u64) -> u64 {
-        self.clocks.borrow().ps(cycle) as u64
-    }
-
-    /// A level-sensitive interrupt source (`source` is a unique id, e.g. the
-    /// peripheral base plus a line index) asserting or releasing `irq`. The
-    /// NVIC pending bit follows the OR of all sources of that line: set
-    /// while any asserts, cleared when the last one releases. (On silicon a
-    /// line released before its handler starts still runs it once; here it
-    /// does not. Handlers check their flags, so this only drops spurious
-    /// entries.) A request nobody here made, one that software pended through
-    /// ISPR or STIR, stays: only a line that was up is released.
-    pub fn irq_level(&self, sys: &System, irq: u16, source: u32, level: bool) {
-        let (was, any) = crate::soc::irq::set_source(&mut self.irq_levels.borrow_mut(), irq, source, level);
-        let mut nvic = sys.p.nvic.borrow_mut();
-        if any {
-            if !nvic.is_pending(irq as i32) {
-                nvic.set_intr_pending(irq as i32);
-            }
-        } else if was {
-            nvic.clear_pending(irq as i32);
-        }
-    }
-
-    fn i2c_fault(&self, bus: usize, f: impl FnOnce(&mut I2cFault)) -> I2cFault {
-        let mut all = self.i2c_faults.get();
-        f(&mut all[bus]);
-        self.i2c_faults.set(all);
-        all[bus]
     }
 
     /// The pins of a bus, high while nobody pulls them.
     pub fn i2c_wire(&self, sys: &System, bus: usize, scl: (u8, u8), sda: (u8, u8)) {
-        self.i2c_fault(bus, |f| f.pins = Some((scl, sda)));
+        sys.p.soc.i2c_fault(bus, |f| f.pins = Some((scl, sda)));
         self.drive_pin(sys, scl.0, scl.1, Some(true));
         self.drive_pin(sys, sda.0, sda.1, Some(true));
     }
@@ -388,20 +335,10 @@ impl F4Hub {
     /// A device holds SDA low from now on, until it has seen `clocks` more
     /// (`u32::MAX`: for good). 0 lets go.
     pub fn i2c_hold(&self, sys: &System, bus: usize, clocks: u32) {
-        let f = self.i2c_fault(bus, |f| f.held = clocks);
+        let f = sys.p.soc.i2c_fault(bus, |f| f.held = clocks);
         if let Some((_, sda)) = f.pins {
             self.drive_pin(sys, sda.0, sda.1, Some(clocks == 0));
         }
-    }
-
-    /// The controller sees a busy bus until its software reset.
-    pub fn i2c_stick(&self, bus: usize) {
-        self.i2c_fault(bus, |f| f.stuck = true);
-    }
-
-    /// One error in the next byte of a transfer.
-    pub fn i2c_strike(&self, bus: usize, error: I2cError) {
-        self.i2c_fault(bus, |f| f.error = Some(error));
     }
 
     /// A STOP after a received byte that was acknowledged. The device already
@@ -410,33 +347,16 @@ impl F4Hub {
     pub(crate) fn i2c_overrun(&self, sys: &System, bus: usize, byte: u8) -> bool {
         let low = byte.leading_zeros();
         if low > 0 {
-            self.i2c_stick(bus);
+            sys.p.soc.i2c_stick(bus);
             self.i2c_hold(sys, bus, low);
         }
         low > 0
     }
 
-    /// Whether a master sees the bus taken by others.
-    pub(crate) fn i2c_taken(&self, bus: usize) -> bool {
-        let f = self.i2c_faults.get()[bus];
-        f.stuck || f.held > 0
-    }
-
-    pub(crate) fn i2c_unstick(&self, bus: usize) {
-        self.i2c_fault(bus, |f| f.stuck = false);
-    }
-
-    /// The error that hits the byte ending now. A held SDA loses arbitration.
-    pub(crate) fn i2c_error(&self, bus: usize) -> Option<I2cError> {
-        let mut e = None;
-        let f = self.i2c_fault(bus, |f| e = f.error.take());
-        e.or((f.held > 0).then_some(I2cError::Arbitration))
-    }
-
     /// A rising edge of SCL that the firmware makes with the pin as an output.
     fn i2c_clock(&self, sys: &System, port: u8, pin: u8) {
         for bus in 0..4 {
-            let f = self.i2c_faults.get()[bus];
+            let f = sys.p.soc.i2c_faults.get()[bus];
             if f.held == 0 || f.held == u32::MAX || f.pins.is_none_or(|p| p.0 != (port, pin)) {
                 continue;
             }
@@ -452,7 +372,7 @@ impl F4Hub {
         if old == new || pin > 15 {
             return;
         }
-        let now = Self::now(sys);
+        let now = Soc::now(sys);
         self.sig.emit(sys, now, signals::HwEvent::Pin { port, pin, level: new });
         if new {
             self.i2c_clock(sys, port, pin);
@@ -497,12 +417,12 @@ impl F4Hub {
             if sys.p.f0.on {
                 sys.p.f0.event.set(true);
             } else {
-                self.sig.cpu_event.set(true);
+                sys.p.soc.cpu_event.set(true);
             }
             sys.request_resched();
         }
         if (emr | imr) & bit != 0 {
-            self.sig.emit(sys, Self::now(sys), signals::HwEvent::Exti { line });
+            self.sig.emit(sys, Soc::now(sys), signals::HwEvent::Exti { line });
         }
     }
 
@@ -560,7 +480,4 @@ impl F4Hub {
         }
     }
 
-    pub fn now(sys: &System) -> u64 {
-        sys.effective_instruction_count()
-    }
 }

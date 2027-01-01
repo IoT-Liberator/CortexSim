@@ -150,18 +150,18 @@ pub(crate) fn change(sys: &System, only: Option<u8>, f: impl FnOnce(&mut PortSta
         // Two timers drive one pin.
         sys.strict_unmodelled(0x4001_0004, true);
     }
-    let now = F4Hub::now(sys);
+    let now = crate::soc::Soc::now(sys);
     for (port, pin, old) in waves {
         let wave = hub.pin_wave(port, pin);
         if wave != old {
-            hub.wave_events.borrow_mut().push(WaveEvent { cycle: now, port, pin, wave });
+            sys.p.soc.wave_events.borrow_mut().push(WaveEvent { cycle: now, port, pin, wave });
         }
     }
     for port in ports {
         let (before, after) = levels[port as usize];
         for pin in (0..16u8).filter(|p| (before ^ after) >> p & 1 != 0) {
             let level = after >> pin & 1 != 0;
-            hub.pin_events.borrow_mut().push(PinEvent { cycle: now, port, pin, level });
+            sys.p.soc.pin_events.borrow_mut().push(PinEvent { cycle: now, port, pin, level });
             hub.pin_changed(sys, port, pin, !level, level);
         }
     }

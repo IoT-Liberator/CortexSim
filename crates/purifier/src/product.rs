@@ -588,8 +588,8 @@ fn deliver(sys: &System, link: usize, devices: &[Rc<RefCell<dyn Device>>], seria
             d.borrow_mut().uart(&io, port, b.byte, b.cycle);
         }
     }
-    let pins: Vec<_> = hub.pin_events.borrow_mut().drain(..).collect();
-    let waves: Vec<_> = hub.wave_events.borrow_mut().drain(..).collect();
+    let pins: Vec<_> = sys.p.soc.pin_events.borrow_mut().drain(..).collect();
+    let waves: Vec<_> = sys.p.soc.wave_events.borrow_mut().drain(..).collect();
     for e in &pins {
         trace.add(&[0x100 | e.port as u64, e.cycle, e.pin as u64, e.level as u64]);
         for d in devices {
@@ -676,7 +676,7 @@ impl ProductBoard {
         let gas = p.gas.then(|| Rc::new(RefCell::new(Sgp30::new())));
         let touch = p.touch.map(|irq| Rc::new(RefCell::new(TouchKeys::new(irq))));
         {
-            let mut i2c = hub.i2c_devs.borrow_mut();
+            let mut i2c = sys.p.soc.i2c_devs.borrow_mut();
             i2c[p.storage].push((0x50, ee.clone()));
             if let Some(d) = &rfid {
                 i2c[p.storage].push((clrc663::ADDRESS, d.clone()));
@@ -701,12 +701,12 @@ impl ProductBoard {
         let display = match p.panel {
             Panel::Ssd1327 { dc, reset } => {
                 let d = Rc::new(RefCell::new(Ssd1327::new(OLED_CS, dc, reset)));
-                hub.spi_devs.borrow_mut()[2] = Some(d.clone());
+                sys.p.soc.spi_devs.borrow_mut()[2] = Some(d.clone());
                 Display::Ssd1327(d)
             }
             Panel::Ssd1320 { dc, reset } => {
                 let d = Rc::new(RefCell::new(Ssd1320::new(OLED_CS, dc, reset)));
-                hub.spi_devs.borrow_mut()[2] = Some(d.clone());
+                sys.p.soc.spi_devs.borrow_mut()[2] = Some(d.clone());
                 Display::Ssd1320(d)
             }
             Panel::Digits(wires) => Display::Digits(Rc::new(RefCell::new(LedDigits::new(wires)))),
@@ -731,7 +731,7 @@ impl ProductBoard {
                 io.drive(pin.0, pin.1, Some(level));
             }
         }
-        hub.pin_events.borrow_mut().clear();
+        sys.p.soc.pin_events.borrow_mut().clear();
 
         let set = if opts.pms_control { p.particle_control } else { NONE };
         let pms = Rc::new(RefCell::new(Pms::new(p.particles, p.uart_base(p.particles), set)));
@@ -804,7 +804,7 @@ impl ProductBoard {
     }
     /// Virtual time now (ps).
     pub fn now_ps(&self) -> u64 {
-        self.mcu.sys.p.f4.ps(self.mcu.now())
+        self.mcu.sys.p.soc.ps(self.mcu.now())
     }
 
     /// Open (true) or close the filter door.
@@ -862,7 +862,7 @@ impl ProductBoard {
             let mut hook = |sys: &System, now: u64| -> Result<Option<u64>, ()> {
                 deliver(sys, link, &self.devices, &mut self.serial, &mut self.trace, &mut self.host_rx);
                 let hub = &sys.p.f4;
-                let now_ps = hub.ps(now);
+                let now_ps = sys.p.soc.ps(now);
                 let ms_now = now_ps / 1_000_000_000;
                 let io = Io::new(sys);
                 let mut wish: Option<u64> = None;
@@ -887,7 +887,7 @@ impl ProductBoard {
                     let t = self.next_pump_ms * 1_000_000_000;
                     wish = Some(wish.map_or(t, |w| w.min(t)));
                 }
-                Ok(wish.map(|t| hub.clocks.borrow().cycle_at_ps(u128::from(t)).max(now + 1)))
+                Ok(wish.map(|t| sys.p.soc.clocks.borrow().cycle_at_ps(u128::from(t)).max(now + 1)))
             };
             let st = self.mcu.run_until(until, &mut hook);
             if let Stop::ResetRequest(why) = st {

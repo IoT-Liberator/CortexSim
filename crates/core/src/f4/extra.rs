@@ -5,7 +5,7 @@
 //! `Signals::rng_seed` makes every run repeat. Timing and flags follow the
 //! manual; seed errors never happen.
 
-use super::{Domain, F4Hub};
+use super::Domain;
 use crate::peripherals::Peripheral;
 use crate::system::System;
 
@@ -87,17 +87,17 @@ impl Wwdg {
         4096 << ((self.cfr >> 7) & 3)
     }
     fn update_irq(&self, sys: &System) {
-        sys.p.f4.irq_level(sys, self.irq, self.base, self.ewif && self.cfr & (1 << 9) != 0);
+        sys.p.soc.irq_level(sys, self.irq, self.base, self.ewif && self.cfr & (1 << 9) != 0);
     }
     fn reset_chip(&mut self, sys: &System) {
-        sys.p.f4.reset_request.set(Some("WWDG"));
+        sys.p.soc.reset_request.set(Some("WWDG"));
         self.wdga = false;
         sys.request_resched();
     }
     /// The down-counter runs even while the watchdog is disabled.
     fn advance(&mut self, sys: &System, now: u64) {
         let (n, at) = {
-            let c = sys.p.f4.clocks.borrow();
+            let c = sys.p.soc.clocks.borrow();
             let n = c.ticks_between(Domain::Pclk1, self.at, now) / self.tick_len();
             (n, if n == 0 { self.at } else { c.cycles_for_ticks(Domain::Pclk1, self.at, n * self.tick_len()) })
         };
@@ -119,7 +119,7 @@ impl Wwdg {
 
 impl Peripheral for Wwdg {
     fn read(&mut self, sys: &System, offset: u32) -> u32 {
-        self.advance(sys, F4Hub::now(sys));
+        self.advance(sys, crate::soc::Soc::now(sys));
         match offset {
             0x00 => self.t | u32::from(self.wdga) << 7,
             0x04 => self.cfr,
@@ -131,7 +131,7 @@ impl Peripheral for Wwdg {
         }
     }
     fn write(&mut self, sys: &System, offset: u32, v: u32) {
-        let now = F4Hub::now(sys);
+        let now = crate::soc::Soc::now(sys);
         self.advance(sys, now);
         match offset {
             0x00 => {
@@ -163,7 +163,7 @@ impl Peripheral for Wwdg {
             (true, _) => to_40 + 1,
             _ => return None,
         };
-        let c = sys.p.f4.clocks.borrow();
+        let c = sys.p.soc.clocks.borrow();
         Some(c.cycles_for_ticks(Domain::Pclk1, self.at, ticks * self.tick_len()))
     }
     fn service(&mut self, sys: &System, now: u64) {
@@ -174,7 +174,7 @@ impl Peripheral for Wwdg {
     }
     fn reset_model(&mut self, sys: &System) {
         *self = Wwdg::new(self.base, self.irq);
-        self.at = F4Hub::now(sys);
+        self.at = crate::soc::Soc::now(sys);
         self.update_irq(sys);
     }
 }
@@ -201,16 +201,16 @@ impl Rng {
     }
     fn update_irq(&self, sys: &System) {
         let l = self.cr & (1 << 3) != 0 && (self.data.is_some() || self.sr & 0x60 != 0);
-        sys.p.f4.irq_level(sys, self.irq, self.base, l);
+        sys.p.soc.irq_level(sys, self.irq, self.base, l);
     }
     /// CECS: clock detection on and the RNG clock below HCLK/16.
     fn clock_error(&self, sys: &System) -> bool {
-        let hclk = sys.p.f4.clocks.borrow().current().core_hz as u64;
+        let hclk = sys.p.soc.clocks.borrow().current().core_hz as u64;
         self.cr & (1 << 5) == 0 && sys.p.f4.sig.pll48_hz.get() as u64 * 16 < hclk
     }
     fn schedule(&mut self, sys: &System, from: u64, clocks: u64) {
         let hz = sys.p.f4.sig.pll48_hz.get() as u64;
-        let hclk = sys.p.f4.clocks.borrow().current().core_hz as u64;
+        let hclk = sys.p.soc.clocks.borrow().current().core_hz as u64;
         self.due = (hz != 0).then(|| from + (clocks * hclk).div_ceil(hz));
         sys.request_resched();
     }
@@ -243,7 +243,7 @@ impl Rng {
 
 impl Peripheral for Rng {
     fn read(&mut self, sys: &System, offset: u32) -> u32 {
-        let now = F4Hub::now(sys);
+        let now = crate::soc::Soc::now(sys);
         self.advance(sys, now);
         match offset {
             0x00 => self.cr,
@@ -267,7 +267,7 @@ impl Peripheral for Rng {
         }
     }
     fn write(&mut self, sys: &System, offset: u32, v: u32) {
-        let now = F4Hub::now(sys);
+        let now = crate::soc::Soc::now(sys);
         match offset {
             0x00 => {
                 self.cr = v & 0x2C;

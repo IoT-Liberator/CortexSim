@@ -9,7 +9,7 @@
 //! wake-up from stop are modelled. The LSE is ready at once; spread
 //! spectrum is reported.
 
-use super::{Clocks, Domain, F4Hub};
+use super::{Clocks, Domain};
 use crate::peripherals::Peripheral;
 use crate::system::System;
 
@@ -148,9 +148,9 @@ impl Rcc {
         self.enr[idx]
     }
 
-    fn us(sys: &System, hub: &F4Hub, us: u64) -> u64 {
+    fn us(sys: &System, us: u64) -> u64 {
         let _ = sys;
-        us * hub.clocks.borrow().current().core_hz as u64 / 1_000_000
+        us * sys.p.soc.clocks.borrow().current().core_hz as u64 / 1_000_000
     }
 
     fn hse_hz(sys: &System) -> u32 {
@@ -198,7 +198,7 @@ impl Rcc {
             _ => pll,
         };
         let two = match (self.cfgr >> 30) & 3 {
-            0 => sys.p.f4.clocks.borrow().current().hz(Domain::Sysclk),
+            0 => sys.p.soc.clocks.borrow().current().hz(Domain::Sysclk),
             1 => if self.plli2s.ready(now) { self.pll_tap(sys, self.plli2scfgr, 28, 7) } else { 0 },
             2 => hse,
             _ => pll,
@@ -248,7 +248,7 @@ impl Rcc {
                 self.publish_aux(sys, now);
             }
         }
-        sys.p.f4.irq_level(sys, 5, BASE, self.cir & (self.cir >> 8) & 0x3F != 0);
+        sys.p.soc.irq_level(sys, 5, BASE, self.cir & (self.cir >> 8) & 0x3F != 0);
     }
 
     fn note_start(&mut self, bit: u32, was: bool, on: bool) {
@@ -264,7 +264,7 @@ impl Rcc {
     /// CSSF raises the NMI and TIM1/TIM8 see a break (RM0402 §6.2.7).
     /// Returns whether the security system acted.
     pub fn fail_hse(&mut self, sys: &System) -> bool {
-        let now = F4Hub::now(sys);
+        let now = crate::soc::Soc::now(sys);
         self.update(sys, now);
         if !self.hse.on || !self.hse.ready(now) {
             return false;
@@ -312,7 +312,7 @@ impl Rcc {
             sys.strict_unmodelled(0x4002_3808, true);
             return;
         }
-        sys.p.f4.clocks.borrow_mut().set(now, c.rates());
+        sys.p.soc.clocks.borrow_mut().set(now, c.rates());
         // Every model that scheduled an event in cycles must recompute it.
         sys.request_resched();
     }
@@ -333,12 +333,11 @@ impl Rcc {
     }
 
     fn write_cr(&mut self, sys: &System, now: u64, v: u32) {
-        let hub = &sys.p.f4;
         let (hs, hse, pll, stop) = (
-            Self::us(sys, hub, HSI_START_US),
-            Self::us(sys, hub, HSE_START_US),
-            Self::us(sys, hub, PLL_LOCK_US),
-            Self::us(sys, hub, OSC_STOP_US),
+            Self::us(sys, HSI_START_US),
+            Self::us(sys, HSE_START_US),
+            Self::us(sys, PLL_LOCK_US),
+            Self::us(sys, OSC_STOP_US),
         );
         // An oscillator that clocks the system (or the PLL that does)
         // cannot be stopped (RM0402 §6.3.1).
@@ -438,7 +437,7 @@ impl Peripheral for Rcc {
         *self = Rcc::new();
         self.csr_flags = flags;
         self.bdcr = bdcr;
-        let now = F4Hub::now(sys);
+        let now = crate::soc::Soc::now(sys);
         self.publish(sys, now);
         self.publish_aux(sys, now);
         self.update_ready(sys, now);
@@ -459,7 +458,7 @@ impl Peripheral for Rcc {
     }
 
     fn read(&mut self, sys: &System, offset: u32) -> u32 {
-        let now = F4Hub::now(sys);
+        let now = crate::soc::Soc::now(sys);
         self.update(sys, now);
         match offset {
             0x00 => self.cr(now),
@@ -500,7 +499,7 @@ impl Peripheral for Rcc {
     }
 
     fn write(&mut self, sys: &System, offset: u32, v: u32) {
-        let now = F4Hub::now(sys);
+        let now = crate::soc::Soc::now(sys);
         self.update(sys, now);
         match offset {
             0x00 => self.write_cr(sys, now, v),
@@ -576,8 +575,8 @@ impl Peripheral for Rcc {
                 }
             }
             0x74 => {
-                let stop = Self::us(sys, &sys.p.f4, OSC_STOP_US);
-                let start = Self::us(sys, &sys.p.f4, LSI_START_US);
+                let stop = Self::us(sys, OSC_STOP_US);
+                let start = Self::us(sys, LSI_START_US);
                 let was = self.lsi.on;
                 self.lsi.set(v & 1 != 0, now, start, stop);
                 self.note_start(0, was, self.lsi.on);
@@ -641,7 +640,7 @@ impl Peripheral for Rcc {
     /// Leaving stop mode: the HSI is the system clock, HSE and PLLs are off
     /// (RM0402 §5.3.5).
     fn rcc_wake_from_stop(&mut self, sys: &System) {
-        let now = F4Hub::now(sys);
+        let now = crate::soc::Soc::now(sys);
         self.hsi = Osc::new(true);
         self.hse = Osc::new(false);
         self.pll = Osc::new(false);
@@ -666,7 +665,7 @@ impl Rcc {
     /// Tell the bus which peripherals have no clock.
     fn publish_gates(&self, sys: &System) {
         for (i, e) in self.enr.iter().enumerate() {
-            sys.p.chip_gates(F4Hub::now(sys), i as u8, *e);
+            sys.p.chip_gates(crate::soc::Soc::now(sys), i as u8, *e);
         }
     }
 }

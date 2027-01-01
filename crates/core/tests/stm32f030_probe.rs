@@ -94,9 +94,10 @@ fn the_probe_measures_what_the_manual_says() {
     let mut m = Mcu::new(&STM32F030C8);
     load(&mut m, &elf);
     m.start_at_vector_table(0x0800_0000);
-    let hub = &m.sys.clone().p.f4;
-    hub.i2c_devs.borrow_mut()[1].push((0x50, Rc::new(RefCell::new(Regs(0)))));
-    hub.spi_devs.borrow_mut()[1] = Some(Rc::new(RefCell::new(Complement)));
+    let sys = m.sys.clone();
+    let (soc, hub) = (&sys.p.soc, &sys.p.f4);
+    soc.i2c_devs.borrow_mut()[1].push((0x50, Rc::new(RefCell::new(Regs(0)))));
+    soc.spi_devs.borrow_mut()[1] = Some(Rc::new(RefCell::new(Complement)));
     m.sys.p.f0.adc_in.borrow_mut()[..2].copy_from_slice(&[0x123, 0x456]);
 
     let mut sent = 0;
@@ -114,7 +115,7 @@ fn the_probe_measures_what_the_manual_says() {
                 let w = hub.tim_wave.borrow();
                 waves = [w[3][0], w[1][0], w[1][4]];
                 drop(w);
-                assert_eq!(hub.clocks.borrow().current().core_hz, 48_000_000);
+                assert_eq!(soc.clocks.borrow().current().core_hz, 48_000_000);
                 m.system_reset(CSR_IWDGRSTF, Some(0x0800_0000));
             }
             s => panic!("{s:?} in step {}", get(&m, slots::STEP)),

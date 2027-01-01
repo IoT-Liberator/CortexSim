@@ -400,7 +400,7 @@ impl SpiDevice for Echo {
 }
 fn echo(b: &Bench, reply: &[u8]) -> Rc<RefCell<Echo>> {
     let d = Rc::new(RefCell::new(Echo { got: vec![], reply: reply.to_vec() }));
-    b.sys.p.f4.spi_devs.borrow_mut()[1] = Some(d.clone());
+    b.sys.p.soc.spi_devs.borrow_mut()[1] = Some(d.clone());
     d
 }
 /// SPE, SSM, SSI, MSTR at PCLK/2.
@@ -538,7 +538,7 @@ impl I2cDevice for Eeprom {
 fn reading(cr2: u32) -> (Bench, Rc<RefCell<Vec<u8>>>) {
     let mut b = bench();
     let sent = Rc::new(RefCell::new(vec![]));
-    b.sys.p.f4.i2c_devs.borrow_mut()[1].push((0x50, Rc::new(RefCell::new(Eeprom { next: 0, sent: sent.clone() }))));
+    b.sys.p.soc.i2c_devs.borrow_mut()[1].push((0x50, Rc::new(RefCell::new(Eeprom { next: 0, sent: sent.clone() }))));
     b.w(I2C1 + 4, 16 | cr2);
     b.w(I2C1 + 0x1C, 80);
     b.w(I2C1 + 0x20, 17);

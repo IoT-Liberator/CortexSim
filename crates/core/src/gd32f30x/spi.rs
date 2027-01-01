@@ -9,7 +9,7 @@
 //! taken as high.
 
 use super::{dma_line, req};
-use crate::f4::{Domain, F4Hub};
+use crate::f4::Domain;
 use crate::peripherals::Peripheral;
 use crate::system::System;
 
@@ -70,7 +70,7 @@ impl Spi {
         let bits = if self.ctl0 & FF16 != 0 { 16 } else { 8 };
         let ticks = (2u64 << (self.ctl0 >> 3 & 7)) * bits;
         let d = if self.index == 1 { Domain::Pclk2 } else { Domain::Pclk1 };
-        sys.p.f4.clocks.borrow().cycles_for_ticks(d, from, ticks)
+        sys.p.soc.clocks.borrow().cycles_for_ticks(d, from, ticks)
     }
 
     fn update(&self, sys: &System) {
@@ -78,7 +78,7 @@ impl Spi {
         let irq = (c & 1 << 7 != 0 && s & TBE != 0)
             || (c & 1 << 6 != 0 && s & RBNE != 0)
             || (c & 1 << 5 != 0 && s & (RXORERR | CONFERR) != 0);
-        sys.p.f4.irq_level(sys, self.irq, self.base, irq);
+        sys.p.soc.irq_level(sys, self.irq, self.base, irq);
         let on = self.ctl0 & SPIEN != 0;
         dma_line(sys, req::spi(self.index, false), on && c & 1 != 0 && s & RBNE != 0);
         dma_line(sys, req::spi(self.index, true), on && c & 2 != 0 && s & TBE != 0);
@@ -86,7 +86,7 @@ impl Spi {
 
     /// One frame on the wire.
     fn exchange(&self, sys: &System, w: u16) -> u16 {
-        let dev = sys.p.f4.spi_devs.borrow()[self.index as usize].clone();
+        let dev = sys.p.soc.spi_devs.borrow()[self.index as usize].clone();
         let Some(dev) = dev else { return if self.ctl0 & FF16 != 0 { 0xFFFF } else { 0xFF } };
         let mut dev = dev.borrow_mut();
         // LSB first: the target still samples its own MSB first.
@@ -127,7 +127,7 @@ impl Spi {
 
 impl Peripheral for Spi {
     fn read(&mut self, sys: &System, offset: u32) -> u32 {
-        self.advance(sys, F4Hub::now(sys));
+        self.advance(sys, crate::soc::Soc::now(sys));
         let v = match offset {
             0x00 => self.ctl0,
             0x04 => self.ctl1,
@@ -159,7 +159,7 @@ impl Peripheral for Spi {
     }
 
     fn write(&mut self, sys: &System, offset: u32, v: u32) {
-        let now = F4Hub::now(sys);
+        let now = crate::soc::Soc::now(sys);
         self.advance(sys, now);
         let report = || sys.strict_unmodelled(self.base + offset, true);
         match offset {

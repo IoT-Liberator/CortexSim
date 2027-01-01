@@ -247,11 +247,11 @@ fn a_level_interrupt_pends_again_after_the_return() {
     let mut m = prog(&[], &[(17 + 16, &[RET])]);
     m.cpu.exc_log = Some(vec![]);
     w(&m, 0xE000_E100, 1 << 17);
-    m.sys.p.f4.irq_level(&m.sys, 17, 1, true);
+    m.sys.p.soc.irq_level(&m.sys, 17, 1, true);
     run(&mut m, 10);
     let n = m.cpu.exc_log.as_ref().unwrap().iter().filter(|e| e.0 == 17).count();
     assert!(n > 2, "{n}");
-    m.sys.p.f4.irq_level(&m.sys, 17, 1, false);
+    m.sys.p.soc.irq_level(&m.sys, 17, 1, false);
     run(&mut m, 5);
     assert_eq!(m.cpu.ipsr, 0);
 }
@@ -313,6 +313,6 @@ mod scs {
         w(&m, 0xE000_ED20, 0xFFFF_FFFF);
         assert_eq!(r(&m, 0xE000_ED20), 0xC0C0_0000);
         w(&m, 0xE000_ED0C, 0x05FA_0004);
-        assert_eq!(m.sys.p.f4.reset_request.get(), Some("SYSRESETREQ"));
+        assert_eq!(m.sys.p.soc.reset_request.get(), Some("SYSRESETREQ"));
     }
 }

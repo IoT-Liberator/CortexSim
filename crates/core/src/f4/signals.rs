@@ -70,9 +70,6 @@ pub struct Signals {
     /// Peripheral requests whose stream moved its last item (NDTR reached
     /// 0), bit per [`super::dma::Request`]; the ADC stops requesting there.
     pub dma_last: Cell<u32>,
-    /// Bus slots the scheduler asks for events: clocked, and able to have
-    /// one. Emptied when a clock gate changes.
-    pub scheduled: RefCell<Vec<usize>>,
     /// Voltage at the ADC inputs IN0..IN15 in millivolts (default 0).
     pub adc_mv: RefCell<[u32; 16]>,
     /// VDDA/VREF+ and VBAT in millivolts, die temperature in 0.1 deg C.
@@ -92,10 +89,6 @@ pub struct Signals {
     /// Supply voltage for the PVD, millivolts (change it with
     /// `F4Hub::set_vdd`).
     pub vdd_mv: Cell<u32>,
-    /// An EXTI line in event mode (EMR) saw its edge: wakes WFE.
-    pub cpu_event: Cell<bool>,
-    /// The core went to sleep with WFE (else WFI).
-    pub wfe: Cell<bool>,
     /// An RTC alarm, wake-up, tamper or time-stamp edge (standby exit).
     pub rtc_edge: Cell<bool>,
     /// PWR_CR as the low-power entry needs it (PDDS, LPDS, FPDS, ...).
@@ -120,7 +113,6 @@ impl Default for Signals {
             tim_dma: Cell::new(0),
             dma_work: Cell::new(0),
             dma_last: Cell::new(0),
-            scheduled: RefCell::default(),
             adc_mv: RefCell::new([0; 16]),
             vref_mv: Cell::new(3300),
             vbat_mv: Cell::new(3300),
@@ -130,8 +122,6 @@ impl Default for Signals {
             mco_hz: Cell::new([0; 2]),
             dma_ending: Cell::new(0),
             vdd_mv: Cell::new(3300),
-            cpu_event: Cell::new(false),
-            wfe: Cell::new(false),
             rtc_edge: Cell::new(false),
             pwr_cr: Cell::new(0x8000),
             standby_flags: Cell::new(0),

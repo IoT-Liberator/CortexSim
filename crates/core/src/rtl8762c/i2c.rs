@@ -23,7 +23,6 @@
 
 use super::{narrow, Req};
 use super::clock;
-use crate::f4::F4Hub;
 use crate::soc::I2cRef;
 use crate::peripherals::Peripheral;
 use crate::system::System;
@@ -117,8 +116,7 @@ impl I2c {
     }
 
     fn update(&self, sys: &System) {
-        let hub = &sys.p.f4;
-        hub.irq_level(sys, self.irq, self.base, self.raw() & self.mask != 0);
+        sys.p.soc.irq_level(sys, self.irq, self.base, self.raw() & self.mask != 0);
         let (tx, rx) = if self.index == 0 { (Req::I2c0Tx, Req::I2c0Rx) } else { (Req::I2c1Tx, Req::I2c1Rx) };
         let n = self.tx.len();
         let room = self.on && self.dma & 2 != 0 && self.latched & TX_ABRT == 0 && n < self.depth(sys).unwrap_or(2);
@@ -134,7 +132,7 @@ impl I2c {
             Op::Stop => 1,
         };
         let ticks = bits * self.bit().unwrap_or(1);
-        self.op = Some((op, sys.p.f4.clocks.borrow().cycles_for_ticks(clock::I2C, at, ticks)));
+        self.op = Some((op, sys.p.soc.clocks.borrow().cycles_for_ticks(clock::I2C, at, ticks)));
         self.latched |= ACTIVITY | if matches!(op, Op::Address { .. }) { START_DET } else { 0 };
         sys.request_resched();
     }
@@ -178,7 +176,7 @@ impl I2c {
             match op {
                 Op::Address { read } => {
                     let addr = (self.reg(4).unwrap_or(0) & 0x7F) as u8;
-                    self.dev = sys.p.f4.i2c_devs.borrow()[self.index as usize].iter().find(|d| d.0 == addr).map(|d| d.1.clone());
+                    self.dev = sys.p.soc.i2c_devs.borrow()[self.index as usize].iter().find(|d| d.0 == addr).map(|d| d.1.clone());
                     self.bus = Some(read);
                     let ack = self.dev.as_ref().is_some_and(|d| d.borrow_mut().start(sys, read));
                     if !ack {
@@ -270,7 +268,7 @@ impl I2c {
 
 impl Peripheral for I2c {
     fn read(&mut self, sys: &System, offset: u32) -> u32 {
-        let now = F4Hub::now(sys);
+        let now = crate::soc::Soc::now(sys);
         self.advance(sys, now);
         let v = match offset {
             DATA_CMD => self.rx.pop_front().map_or_else(
@@ -314,7 +312,7 @@ impl Peripheral for I2c {
     }
 
     fn write(&mut self, sys: &System, offset: u32, v: u32) {
-        let now = F4Hub::now(sys);
+        let now = crate::soc::Soc::now(sys);
         self.advance(sys, now);
         match offset {
             DATA_CMD if self.on && v < 0x800 => {
