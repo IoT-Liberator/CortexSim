@@ -11,18 +11,15 @@
 //! Between slices the runner may change anything, so a proof carried over a
 //! slice's end ([`Carried`]) holds everything a round depends on, and is
 //! believed only while all of it is as it was: r0-r15, xPSR, the special
-//! registers MRS reads, and the value of every byte of every word the round
-//! loaded and of the six each of its dispatches could fetch. If one of those
-//! bytes cannot be looked at, there is no proof. Whoever wrote memory (DMA,
-//! the host, a model, the flash controller) and by whatever path, a changed
-//! byte is seen at the next arrival; no writer has to report. A byte written
-//! with the value it had, or changed and changed back, leaves the round what
-//! it was. The loaded words are learnt by noting a round's loads as it
-//! executes, which is done where a proof was made before ([`Notes`]). A
-//! carried proof is also dropped at an exception, a mark, a changed setting, a
-//! pending flash operation, the MPU or a watchpoint.
-//!
-//! In `Check` the witness of a carried proof is the re-execution of its rounds.
+//! registers MRS reads, and the value of every word the round loaded or
+//! could fetch. Whoever wrote memory (DMA, the host, a model, the flash
+//! controller) and by whatever path, a changed word is seen at the next
+//! arrival; no writer has to report. A word written with the value it had,
+//! or changed and changed back, leaves the round what it was. The words are
+//! learnt by noting the loads of a round as it executes, which is done where
+//! a proof was made before. A carried proof is also dropped at an exception,
+//! a mark, a changed setting, a pending flash operation, the MPU or a
+//! watchpoint.
 //!
 //! ARMv6-M is left out: it runs in `Cpu::run_v6m`, which has no such rule.
 
@@ -72,55 +69,6 @@ const MIN_LEFT: u32 = 8;
 const MAX_RAM_WORDS: usize = 16;
 pub(super) const MAX_READS: usize = 64;
 
-/// After this many recordings in a row at one address that gave no proof (an
-/// ordinary wake can cost two), the next `BACK_OFF` proofs made there are not
-/// recorded; after them one more such recording does it again.
-const MISSES: u32 = 4;
-const BACK_OFF: u32 = 64;
-
-/// Where loads are worth noting.
-#[derive(Default)]
-pub(super) struct Notes {
-    /// Where the last proof was made without its reads noted: the next round
-    /// looked for there notes them.
-    hot: u32,
-    /// Where the last recording that gave no proof began, how many in a row
-    /// did, and how many proofs there are still to pass over.
-    missed: u32,
-    misses: u32,
-    wait: u32,
-}
-
-impl Notes {
-    fn backing_off(&self, pc: u32) -> bool {
-        pc == self.missed && self.wait > 0
-    }
-
-    fn proven_unnoted(&mut self, pc: u32) {
-        if self.backing_off(pc) {
-            self.wait -= 1;
-        } else {
-            self.hot = pc;
-        }
-    }
-
-    fn miss(&mut self, pc: u32) {
-        if pc != self.missed {
-            (self.missed, self.misses) = (pc, 0);
-        }
-        self.misses += 1;
-        if self.misses >= MISSES {
-            (self.hot, self.wait) = (0, BACK_OFF);
-        }
-    }
-
-    fn hit(&mut self, pc: u32) {
-        if pc == self.missed {
-            self.misses = 0;
-        }
-    }
-}
-
 /// The state at the target of a backward jump.
 struct Anchor {
     done: u32,
@@ -163,42 +111,43 @@ pub(super) struct Carried {
     special: [u32; 7],
     /// Counted instructions in a round.
     len: u32,
-    /// What the round loaded and could fetch: runs of consecutive bytes, each
-    /// within one region.
+    /// What the round loaded and could fetch: runs of consecutive words.
     runs: Vec<(u32, Vec<u8>)>,
+    /// `Check`'s own record of the RAM words loaded.
+    ram_words: Vec<(u32, [u8; 4])>,
 }
 
 impl Carried {
     /// `None` where the round read too much, or something that cannot be
     /// looked at again. `starts` are where its dispatches began.
     fn new(cpu: &Cpu, mem: &FlatMemory, len: u32, reads: Vec<u32>, starts: &[u32]) -> Option<Box<Self>> {
-        if reads.len() > MAX_READS || reads.iter().filter(|&&w| mem.in_writable(w)).count() > MAX_RAM_WORDS {
+        let ram_words: Vec<u32> = reads.iter().copied().filter(|&w| mem.in_writable(w)).collect();
+        if reads.len() > MAX_READS || ram_words.len() > MAX_RAM_WORDS {
             return None;
         }
-        let loaded = reads.iter().flat_map(|&w| (0..4).map(move |i| w.wrapping_add(i)));
-        // A dispatch fetches up to three halfwords from `pc`.
-        let fetched = starts.iter().flat_map(|&pc| (0..6).map(move |i| pc.wrapping_add(i)));
-        let mut bytes: Vec<u32> = loaded.chain(fetched).collect();
-        bytes.sort_unstable();
-        bytes.dedup();
+        if reads.iter().any(|&w| mem.peek(w).is_none()) {
+            return None;
+        }
+        let mut words = reads;
+        for &pc in starts {
+            let first = pc & !3;
+            mem.peek(first)?;
+            // A dispatch fetches up to three halfwords from `pc`.
+            words.extend([first, first.wrapping_add(4), first.wrapping_add(8)]);
+        }
+        words.sort_unstable();
+        words.dedup();
         let mut runs: Vec<(u32, Vec<u8>)> = Vec::new();
-        for a in bytes {
-            #[cfg(test)]
-            if mem.holed.get() && mem.peek::<4>(a & !3).is_none() {
-                continue;
-            }
-            let [byte] = mem.peek(a)?;
-            if let Some((at, run)) = runs.last_mut() {
-                if at.wrapping_add(run.len() as u32) == a {
-                    run.push(byte);
-                    // A run is compared as one slice of one region.
-                    if mem.holds(*at, run) {
-                        continue;
-                    }
-                    run.pop();
+        for w in words {
+            // Past a region's end there is nothing to fetch.
+            let Some(bytes) = mem.peek(w) else { continue };
+            match runs.last_mut() {
+                // Only within a region: a run is compared as one slice of it.
+                Some((at, run)) if at.wrapping_add(run.len() as u32) == w && mem.holds(*at, &[run.as_slice(), &bytes].concat()) => {
+                    run.extend(bytes)
                 }
+                _ => runs.push((w, bytes.to_vec())),
             }
-            runs.push((a, vec![byte]));
         }
         Some(Box::new(Self {
             mode: cpu.still,
@@ -207,6 +156,7 @@ impl Carried {
             special: special(cpu),
             len,
             runs,
+            ram_words: ram_words.into_iter().filter_map(|w| Some((w, mem.peek(w)?))).collect(),
         }))
     }
 
@@ -353,7 +303,7 @@ impl Rounds {
             self.starts.push(cpu.regs.r[15] & !1);
             let too_long = self.anchor.as_ref().is_some_and(|a| *done - a.done > MAX_ROUND);
             if marked || too_long {
-                self.give_up(cpu, mem);
+                self.stop_noting(mem);
             }
         }
         if !back {
@@ -375,13 +325,12 @@ impl Rounds {
                 }
             }
         }
-        self.give_up(cpu, mem);
+        self.stop_noting(mem);
         let quiet = budget - *done >= MIN_LEFT && cpu.it_n == 0 && quiet(sys);
         self.anchor = quiet.then(|| Anchor { done: *done, r: cpu.regs.r, xpsr: cpu.regs.xpsr });
         mem.touched.set(false);
         let pc = cpu.regs.r[15];
-        let wanted = pc == cpu.still_notes.hot || cpu.carried.as_ref().is_some_and(|c| c.r[15] == pc);
-        if quiet && wanted && !cpu.still_notes.backing_off(pc) {
+        if quiet && (pc == cpu.still_hot || cpu.carried.as_ref().is_some_and(|c| c.r[15] == pc)) {
             self.noting = true;
             self.starts.clear();
             self.starts.push(pc & !1);
@@ -392,14 +341,6 @@ impl Rounds {
     fn stop_noting(&mut self, mem: &FlatMemory) -> Vec<u32> {
         self.noting = false;
         mem.stop_recording()
-    }
-
-    /// A recording under way ends without a proof.
-    fn give_up(&mut self, cpu: &mut Cpu, mem: &FlatMemory) {
-        if let (true, Some(a)) = (self.noting, &self.anchor) {
-            cpu.still_notes.miss(a.r[15]);
-        }
-        self.stop_noting(mem);
     }
 
     /// At the carried proof's address: leave out rounds if it still holds.
@@ -413,6 +354,15 @@ impl Rounds {
         if !quiet(sys) || !c.memory_holds(mem) {
             return false;
         }
+        if cpu.still == StillRounds::Check {
+            for &(at, then) in &c.ram_words {
+                assert!(
+                    mem.peek(at) == Some(then),
+                    "carried still proof at {:#010x}: the word at {at:#010x} of its read set changed",
+                    c.r[15] & !1,
+                );
+            }
+        }
         self.anchor = Some(Anchor { done: *done, r: c.r, xpsr: c.xpsr });
         // Nothing was marked since the slice began: RAM is still as copied.
         let ram = self.ram_at_start.take();
@@ -422,19 +372,16 @@ impl Rounds {
     }
 
     fn proven(&mut self, cpu: &mut Cpu, sys: &WasmSystem, mem: &FlatMemory, len: u32, done: &mut u32, budget: u32) {
-        let pc = cpu.regs.r[15];
         if self.noting {
             let reads = self.stop_noting(mem);
-            let carried = if quiet(sys) { Carried::new(cpu, mem, len, reads, &self.starts) } else { None };
-            if let Some(c) = carried {
-                cpu.carried = Some(c);
-                cpu.still_proofs += 1;
-                cpu.still_notes.hit(pc);
-            } else {
-                cpu.still_notes.miss(pc);
+            if quiet(sys) {
+                if let Some(c) = Carried::new(cpu, mem, len, reads, &self.starts) {
+                    cpu.carried = Some(c);
+                    cpu.still_proofs += 1;
+                }
             }
         } else {
-            cpu.still_notes.proven_unnoted(pc);
+            cpu.still_hot = cpu.regs.r[15];
         }
         if budget - *done >= len {
             self.leave_out(cpu, sys, mem, len, done, budget, None);

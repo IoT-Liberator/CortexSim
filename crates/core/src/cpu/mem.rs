@@ -82,13 +82,6 @@ pub struct FlatMemory {
     /// A test's wrong proof: a carried one is believed without a look.
     #[cfg(test)]
     pub(super) deaf: Cell<bool>,
-    /// A test's wrong proof: a carried one leaves out bytes in words that
-    /// cannot be read whole.
-    #[cfg(test)]
-    pub(super) holed: Cell<bool>,
-    /// How often loads were noted.
-    #[cfg(test)]
-    pub(super) recordings: Cell<u32>,
     /// The system this memory belongs to: peripheral windows, the MPU and
     /// watchpoints are reached through it.
     pub(crate) sys: Rc<WasmSystem>,
@@ -114,10 +107,6 @@ impl FlatMemory {
             blind: Cell::new(false),
             #[cfg(test)]
             deaf: Cell::new(false),
-            #[cfg(test)]
-            holed: Cell::new(false),
-            #[cfg(test)]
-            recordings: Cell::new(0),
             sys,
         }
     }
@@ -139,8 +128,6 @@ impl FlatMemory {
 
     /// Start noting loads. No watchpoint is armed.
     pub(super) fn record_loads(&self) {
-        #[cfg(test)]
-        self.recordings.set(self.recordings.get() + 1);
         self.reads.borrow_mut().clear();
         self.recording.set(true);
         self.sys.swd.watch_gate.set(true);
@@ -180,11 +167,11 @@ impl FlatMemory {
         !self.in_flash(addr) && (self.in_ram(addr) || self.extra_idx(addr).is_some())
     }
 
-    /// The `N` bytes of one region at `addr` as a load finds them, where
-    /// looking does nothing else.
-    pub(super) fn peek<const N: usize>(&self, addr: u32) -> Option<[u8; N]> {
-        let mut out = [0; N];
-        self.with_bytes(addr, N, |i, b| {
+    /// The four bytes at `addr` as a load finds them, where looking does
+    /// nothing else.
+    pub(super) fn peek(&self, addr: u32) -> Option<[u8; 4]> {
+        let mut out = [0; 4];
+        self.with_bytes(addr, 4, |i, b| {
             out[i] = b;
             true
         })
