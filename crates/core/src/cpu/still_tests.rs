@@ -42,7 +42,8 @@ fn slice(m: &mut Machine, budget: u32) -> u32 {
 
 #[derive(Debug, PartialEq)]
 struct State {
-    done: Vec<u32>,
+    /// Count, registers and xPSR after every slice.
+    slices: Vec<(u32, [u32; 16], u32)>,
     r: [u32; 16],
     xpsr: u32,
     it: (u8, u8, u8, u8),
@@ -55,10 +56,10 @@ struct State {
     pending: bool,
 }
 
-fn state(m: &Machine, done: Vec<u32>) -> State {
+fn state(m: &Machine, slices: Vec<(u32, [u32; 16], u32)>) -> State {
     let c = &m.cpu;
     State {
-        done,
+        slices,
         r: c.regs.r,
         xpsr: c.regs.xpsr,
         it: (c.it_cond, c.it_mask, c.it_n, c.it_idx),
@@ -78,16 +79,16 @@ fn same_with(code: &[u16], at: u32, budgets: &[u32], setup: &dyn Fn(&mut Machine
     let run = |mode| {
         let mut m = machine(code, at, mode);
         setup(&mut m);
-        let done = budgets
+        let slices = budgets
             .iter()
             .enumerate()
             .map(|(k, &b)| {
                 before(&mut m, k);
-                slice(&mut m, b)
+                (slice(&mut m, b), m.cpu.regs.r, m.cpu.regs.xpsr)
             })
             .collect();
         assert!(m.cpu.fault.is_none(), "{mode:?}: {:?}", m.cpu.fault);
-        (state(&m, done), m.cpu.still_rounds)
+        (state(&m, slices), m.cpu.still_rounds)
     };
     let (off, none) = run(StillRounds::Off);
     let (check, checked) = run(StillRounds::Check);
@@ -386,6 +387,7 @@ fn run_until_ends_a_still_wait_as_executing_it_does() {
         }
         assert!(m.cpu.regs.r[4] > 5);
         let s = (m.now(), m.stats.executed, m.stats.slept, m.stats.slices, m.cpu.regs.r, m.cpu.regs.xpsr);
+        assert!(mode != StillRounds::Skip || m.cpu.still_proofs > 0);
         (s, m.cpu.exc_log.take(), m.mem.ram.clone(), m.cpu.still_rounds)
     };
     let off = run(StillRounds::Off);
@@ -418,6 +420,7 @@ fn batches_of_128_end_a_still_wait_as_executing_it_does() {
         }
         let e = m.native.as_ref().unwrap();
         assert!(e.cpu.regs.r[4] > 5);
+        assert!(mode != StillRounds::Skip || e.cpu.still_proofs > 0);
         (ran, e.mem.ram.clone(), e.cpu.still_rounds)
     };
     let off = run(StillRounds::Off);
@@ -531,5 +534,364 @@ fn the_host_sets_the_rule_on_the_old_road() {
             _ => StillRounds::Skip,
         };
         assert_eq!(m.native.as_ref().unwrap().cpu.still, want);
+    }
+}
+
+// ---- proofs carried over the end of a slice ----
+
+// ldr r0,[r1]; cmp r0,#0; beq; movs r4,#1; b .
+const POLL: &[u16] = &[0x6808, 0x2800, 0xD0FC, 0x2401, 0xE7FE];
+
+/// `code` under `Skip` through `budgets`, for what the proofs did.
+fn skipping(code: &[u16], setup: &dyn Fn(&mut Machine), budgets: &[u32], before: &dyn Fn(&mut Machine, usize)) -> Machine {
+    let mut m = machine(code, CODE, StillRounds::Skip);
+    setup(&mut m);
+    for (k, &b) in budgets.iter().enumerate() {
+        before(&mut m, k);
+        slice(&mut m, b);
+    }
+    m
+}
+
+#[test]
+fn a_proof_outlives_its_slice() {
+    let budgets = [128; 100];
+    let skipped = same(POLL, &budgets, &none);
+    let m = skipping(POLL, &none, &budgets, &|_, _| {});
+    // 100 slices hold 12800 / 3 = 4266 rounds.
+    assert_eq!(skipped, 4164);
+    assert_eq!(m.cpu.still_proofs, 1);
+}
+
+/// Outside writes between slices 4 and 5 of ten, of the polled word unless
+/// `beside`: the same in every mode, and the proofs made.
+fn written(code: &[u16], setup: &dyn Fn(&mut Machine), write: &dyn Fn(&mut Machine)) -> Machine {
+    let before = |m: &mut Machine, k: usize| {
+        if k == 5 {
+            write(m);
+        }
+    };
+    assert!(same_with(code, CODE, &[128; 10], setup, &before) > 0);
+    skipping(code, setup, &[128; 10], &before)
+}
+
+/// The polled word was written: the firmware left the loop.
+#[track_caller]
+fn left_the_loop(m: &Machine) {
+    assert_eq!(m.cpu.regs.r[4], 1);
+}
+
+/// It was not: the one proof is still the one.
+#[track_caller]
+fn kept_waiting(m: &Machine) {
+    assert_eq!((m.cpu.regs.r[4], m.cpu.still_proofs), (0, 1));
+}
+
+#[test]
+fn a_write_into_the_read_set_drops_the_proof() {
+    left_the_loop(&written(POLL, &none, &|m| m.mem.write8_raw(WORD, 1)));
+    left_the_loop(&written(POLL, &none, &|m| m.mem.write8_raw(WORD + 3, 1)));
+    // The field itself, past every method.
+    left_the_loop(&written(POLL, &none, &|m| m.mem.ram[0x40] = 1));
+    left_the_loop(&written(POLL, &none, &|m| m.mem.load(&[1], WORD)));
+}
+
+#[test]
+fn a_write_beside_the_read_set_keeps_the_proof() {
+    kept_waiting(&written(POLL, &none, &|m| m.mem.write8_raw(WORD + 4, 1)));
+    kept_waiting(&written(POLL, &none, &|m| m.mem.write8_raw(WORD - 1, 1)));
+    // The same value again changes nothing a round can see.
+    kept_waiting(&written(POLL, &none, &|m| m.mem.write8_raw(WORD, 0)));
+}
+
+#[test]
+fn a_dma_plan_into_the_read_set_drops_the_proof() {
+    let m = written(POLL, &none, &|m| m.sys.dma_exec_plan(&mut m.mem, &[1, WORD, 4, 1]));
+    left_the_loop(&m);
+}
+
+#[test]
+fn a_direct_dma_copy_into_the_read_set_drops_the_proof() {
+    const USART2: u32 = 0x4000_4400;
+    const RX: u32 = 0x4002_0008 + 5 * 0x14;
+    let receive = |m: &mut Machine| {
+        let w = |at, v| m.sys.p.write(m.sys, at, 4, v);
+        w(USART2 + 12, 0x200C);
+        w(USART2 + 20, 0xC0);
+        w(RX + 4, 1);
+        w(RX + 8, USART2 + 4);
+        w(RX + 12, WORD);
+        w(RX, (1 << 7) | 1);
+        m.sys.p.rx_byte(m.sys, USART2, 0x5A);
+        m.sys.dma_pump(&mut m.mem);
+        assert_eq!(m.mem.ram[0x40], 0x5A);
+    };
+    left_the_loop(&written(POLL, &none, &receive));
+}
+
+#[test]
+fn a_changed_literal_or_instruction_drops_the_proof() {
+    // ldr r0,[pc,#8]; cmp r0,#0; beq; movs r4,#1; b .; (pad); literal
+    let literal: &[u16] = &[0x4802, 0x2800, 0xD0FC, 0x2401, 0xE7FE, 0, 0, 0];
+    left_the_loop(&written(literal, &none, &|m| m.mem.load(&[1], CODE + 12)));
+    // A patch over the beq: nop.
+    left_the_loop(&written(POLL, &none, &|m| m.mem.load(&0xBF00u16.to_le_bytes(), CODE + 4)));
+    // The same in RAM.
+    let in_ram = |m: &mut Machine| {
+        let bytes: Vec<u8> = POLL.iter().flat_map(|w| w.to_le_bytes()).collect();
+        m.mem.load(&bytes, RAM + 0x80);
+        m.cpu.regs.r[15] = (RAM + 0x80) | 1;
+    };
+    left_the_loop(&written(POLL, &in_ram, &|m| {
+        m.mem.write8_raw(RAM + 0x84, 0x00);
+        m.mem.write8_raw(RAM + 0x85, 0xBF);
+    }));
+}
+
+#[test]
+fn a_special_register_the_host_writes_drops_the_proof() {
+    // mrs r0,primask; cmp r0,#0; beq; movs r4,#1; b .
+    let code: &[u16] = &[0xF3EF, 0x8010, 0x2800, 0xD0FB, 0x2401, 0xE7FE];
+    left_the_loop(&written(code, &none, &|m| m.cpu.regs.primask = 1));
+}
+
+#[test]
+fn an_exception_drops_the_proof() {
+    // The handler stores beside the read set: str r2,[r1,#8]; bx lr
+    let beside = |m: &mut Machine| {
+        handler(m);
+        m.mem.load(&[0x8A, 0x60, 0x70, 0x47], CODE + 0x80);
+    };
+    // At 0x100, clear of the vectors.
+    assert!(same_with(POLL, CODE + 0x100, &[128; 5], &beside, &pend) > 0);
+    let mut m = machine(POLL, CODE + 0x100, StillRounds::Skip);
+    beside(&mut m);
+    for k in 0..5 {
+        pend(&mut m, k);
+        slice(&mut m, 128);
+    }
+    assert_eq!((m.mem.read32(WORD + 8), m.cpu.still_proofs), (1, 2));
+}
+
+#[test]
+fn a_changed_setting_and_what_stops_the_rule_drop_the_proof() {
+    let mut m = skipping(POLL, &none, &[128; 3], &|_, _| {});
+    assert!(m.cpu.holds_proof());
+    for mode in [StillRounds::Off, StillRounds::Check] {
+        m.cpu.still = mode;
+        slice(&mut m, 1);
+        assert!(!m.cpu.holds_proof(), "{mode:?}");
+        m.cpu.still = StillRounds::Skip;
+        slice(&mut m, 128);
+        slice(&mut m, 128);
+        assert!(m.cpu.holds_proof(), "{mode:?}");
+    }
+    let stops: [fn(&mut Machine); 3] = [
+        |m| {
+            m.sys.swd.add_watch(1, WORD + 0x20, 4);
+        },
+        |m| m.sys.p.write(m.sys, 0xE000_ED94, 4, 5),
+        |m| m.sys.p.flash_ready.set(u64::MAX),
+    ];
+    for (i, stop) in stops.iter().enumerate() {
+        let mut m = skipping(POLL, &none, &[128; 3], &|_, _| {});
+        stop(&mut m);
+        let skipped = m.cpu.still_rounds;
+        slice(&mut m, 128);
+        assert!(!m.cpu.holds_proof(), "{i}");
+        if i < 2 {
+            assert_eq!(m.cpu.still_rounds, skipped, "{i}");
+        }
+    }
+}
+
+/// `n` times ldr.w r0,[r1,#4*k]; cmp r0,#0; beq.
+fn loads(n: u16) -> Vec<u16> {
+    let mut code: Vec<u16> = (0..n).flat_map(|k| [0xF8D1, 4 * k]).collect();
+    code.push(0x2800);
+    // beq back to the start
+    let back = -i32::from(4 * n + 2 + 4) / 2;
+    code.push(0xD000 | (back as u16 & 0xFF));
+    code
+}
+
+#[test]
+fn a_round_with_more_than_sixteen_words_is_not_carried() {
+    for (n, proofs) in [(16, 1), (17, 0)] {
+        assert!(same(&loads(n), &[128; 10], &none) > 0, "{n}");
+        assert_eq!(skipping(&loads(n), &none, &[128; 10], &|_, _| {}).cpu.still_proofs, proofs, "{n}");
+    }
+}
+
+#[test]
+fn two_loops_in_turn() {
+    // A: ldr r0,[r1]; cmp r0,#0; beq A; B: ldr r0,[r1,#4]; cmp r0,#0; beq B;
+    // adds r4,#1; movs r0,#0; str r0,[r1]; str r0,[r1,#4]; b A
+    let code: &[u16] = &[
+        0x6808, 0x2800, 0xD0FC, 0x6848, 0x2800, 0xD0FC, 0x3401, 0x2000, 0x6008, 0x6048, 0xE7F4,
+    ];
+    let host = |m: &mut Machine, k: usize| match k % 10 {
+        3 => m.mem.write8_raw(WORD, 1),
+        7 => m.mem.write8_raw(WORD + 4, 1),
+        _ => {}
+    };
+    assert!(same_with(code, CODE, &[128; 60], &none, &host) > 0);
+    let m = skipping(code, &none, &[128; 60], &host);
+    assert_eq!(m.cpu.regs.r[4], 6);
+    // Each new wait is proven once.
+    assert_eq!(m.cpu.still_proofs, 13);
+}
+
+#[test]
+fn budgets_that_end_at_the_anchor_and_inside_a_round() {
+    for budget in 1..=60 {
+        same(POLL, &[budget; 12], &none);
+        // Whole rounds of three, and the anchor is where each slice ends.
+        same(POLL, &[3 * budget, 3 * budget, 3, 3, 2, 1, 3 * budget], &none);
+    }
+    let m = skipping(POLL, &none, &[129; 10], &|_, _| {});
+    assert!(m.cpu.holds_proof());
+}
+
+#[test]
+#[should_panic(expected = "read set changed")]
+fn check_sees_an_outside_write_the_proof_does_not() {
+    let mut m = machine(POLL, CODE, StillRounds::Check);
+    for k in 0..10 {
+        if k == 5 {
+            m.mem.deaf.set(true);
+            m.mem.write8_raw(WORD, 1);
+        }
+        slice(&mut m, 128);
+    }
+}
+
+impl Cpu {
+    fn holds_proof(&self) -> bool {
+        self.carried.is_some()
+    }
+}
+
+#[test]
+fn the_read_set_holds_what_every_kind_of_load_read() {
+    // ldm.w r1,{r2,r3}; cmp r2,#0; beq; movs r4,#1; b .  (bulk transfer)
+    let ldm: &[u16] = &[0xE891, 0x000C, 0x2A00, 0xD0FB, 0x2401, 0xE7FE];
+    left_the_loop(&written(ldm, &none, &|m| m.mem.write8_raw(WORD, 1)));
+    // The second word moves r3 only: the wait goes on, proven anew.
+    let m = written(ldm, &none, &|m| m.mem.write8_raw(WORD + 4, 1));
+    assert_eq!((m.cpu.regs.r[3], m.cpu.regs.r[4], m.cpu.still_proofs), (1, 0, 2));
+    // tbb [r1,r0]; ldrh r2,[r1,#4]; cmp r2,#0; beq; movs r4,#1; b .
+    let tbb: &[u16] = &[0xE8D1, 0xF000, 0x888A, 0x2A00, 0xD0FA, 0x2401, 0xE7FE];
+    left_the_loop(&written(tbb, &none, &|m| m.mem.write8_raw(WORD + 4, 1)));
+    // A table entry of 1 jumps over the ldrh, to the cmp.
+    left_the_loop(&written(tbb, &none, &|m| {
+        m.mem.write8_raw(WORD, 1);
+        m.mem.write8_raw(WORD + 4, 1);
+        m.cpu.regs.r[2] = 1;
+    }));
+    // Through the bit-band and the boot alias.
+    let bitband = |m: &mut Machine| m.cpu.regs.r[1] = 0x2200_0000 + (WORD - RAM) * 32;
+    left_the_loop(&written(POLL, &bitband, &|m| m.mem.write8_raw(WORD, 1)));
+    let alias = |m: &mut Machine| {
+        m.mem.boot_alias = true;
+        m.cpu.regs.r[1] = 0x100;
+    };
+    left_the_loop(&written(POLL, &alias, &|m| m.mem.load(&[1], CODE + 0x100)));
+}
+
+/// The old road in batches of 128, the host acting before the tenth.
+fn old_road(mode: StillRounds, write: &dyn Fn(&mut crate::Mcu)) -> (Vec<(u32, Vec<u32>)>, Vec<u8>, u64, u64) {
+    let mut m = crate::Mcu::new();
+    m.init();
+    m.rustcpu_init(0x2000_1000, CODE, 0x1000, 0x1000);
+    let code: Vec<u8> = POLL.iter().flat_map(|w| w.to_le_bytes()).collect();
+    m.rustcpu_load(&code, CODE);
+    let cpu = &mut m.native.as_mut().unwrap().cpu;
+    cpu.regs.r[1] = WORD;
+    cpu.still = mode;
+    let mut ran = Vec::new();
+    for k in 0..20 {
+        if k == 10 {
+            write(&mut m);
+        }
+        let n = m.rustcpu_run(128);
+        m.process_batch(n);
+        m.rustcpu_dispatch();
+        ran.push((n, m.rustcpu_regs()));
+    }
+    let e = m.native.as_ref().unwrap();
+    (ran, e.mem.ram.clone(), e.cpu.still_rounds, e.cpu.still_proofs)
+}
+
+#[test]
+fn host_writes_on_the_old_road_drop_the_proof() {
+    // (the write, whether it lands in the read set)
+    let writes: [(fn(&mut crate::Mcu), bool); 5] = [
+        (|m| m.rustcpu_mem_write(WORD, &[1]), true),
+        (|m| m.rustcpu_mem_write_raw(WORD, &[1]), true),
+        (|m| m.rustcpu_load(&[1], WORD), true),
+        (|m| m.rustcpu_load(&0xBF00u16.to_le_bytes(), CODE + 4), true),
+        (|m| m.rustcpu_mem_write(WORD + 4, &[1]), false),
+    ];
+    for (i, (write, into)) in writes.into_iter().enumerate() {
+        let off = old_road(StillRounds::Off, &write);
+        for mode in [StillRounds::Check, StillRounds::Skip] {
+            let on = old_road(mode, &write);
+            assert_eq!((&off.0, &off.1), (&on.0, &on.1), "{i} {mode:?}");
+            assert!(on.2 > 0, "{i} {mode:?}");
+            if !into {
+                assert_eq!(on.3, 1, "{i} {mode:?}");
+            }
+        }
+        assert_eq!(off.0[19].1[4] == 1, into, "{i}");
+    }
+}
+
+#[test]
+fn dma_on_the_chip_road_into_the_read_set_drops_the_proof() {
+    let run = |mode, to: u32| {
+        let mut m = crate::mcu::Mcu::new(&crate::chip::STM32F412RE);
+        let mut image = vec![0u8; 0x100];
+        image[..8].copy_from_slice(&[0, 0x10, 0, 0x20, 0x41, 0, 0, 0x08]);
+        for (i, h) in POLL.iter().enumerate() {
+            image[0x40 + 2 * i..0x42 + 2 * i].copy_from_slice(&h.to_le_bytes());
+        }
+        m.load(&image, CODE);
+        m.start_at_vector_table(CODE);
+        m.cpu.regs.r[1] = WORD;
+        m.cpu.still = mode;
+        m.mem.write8_raw(RAM + 0x200, 1);
+        let mut ran = Vec::new();
+        let step = |m: &mut crate::mcu::Mcu, ran: &mut Vec<_>| {
+            for k in 1..=10 {
+                let until = m.now() + 1000 + k;
+                m.run_until(until, &mut |_, _| Ok(None));
+                ran.push((m.now(), m.cpu.regs.r, m.cpu.regs.xpsr));
+            }
+        };
+        step(&mut m, &mut ran);
+        // DMA2 stream 0, memory to memory, one word.
+        let w = |at, v| m.sys.p.write(&m.sys, at, 4, v);
+        w(0x4002_3830, 1 << 22);
+        let s0 = 0x4002_6400 + 0x10;
+        w(s0 + 0x04, 1);
+        w(s0 + 0x08, RAM + 0x200);
+        w(s0 + 0x0C, to);
+        w(s0, (2 << 6) | (1 << 9) | (1 << 10) | (2 << 11) | (2 << 13) | 1);
+        step(&mut m, &mut ran);
+        assert_eq!(m.mem.read32(to), 1);
+        (ran, m.mem.ram.clone(), m.cpu.still_rounds, m.cpu.still_proofs)
+    };
+    for (to, into) in [(WORD, true), (WORD + 4, false)] {
+        let off = run(StillRounds::Off, to);
+        assert_eq!(off.0[19].1[4] == 1, into);
+        for mode in [StillRounds::Check, StillRounds::Skip] {
+            let on = run(mode, to);
+            assert_eq!((&off.0, &off.1), (&on.0, &on.1), "{mode:?} {to:#x}");
+            assert!(on.2 > 0 && on.3 >= 1, "{mode:?} {to:#x}");
+            if !into {
+                assert_eq!(on.3, 1, "{mode:?}");
+            }
+        }
     }
 }

@@ -1,4 +1,4 @@
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use crate::system::WasmSystem;
 
@@ -71,9 +71,17 @@ pub struct FlatMemory {
     /// RAM, extra regions, the boot alias, the flash mirror and the SRAM
     /// bit-band alias leave it clear: they read memory and do nothing else.
     pub(crate) touched: Cell<bool>,
+    /// While set, data loads note the words they read in `reads` (see
+    /// `still`). They go through the watchpoint gate, which costs nothing
+    /// otherwise.
+    recording: Cell<bool>,
+    reads: RefCell<Vec<u32>>,
     /// A test's wrong proof: the still-round rule reads no mark.
     #[cfg(test)]
     pub(super) blind: Cell<bool>,
+    /// A test's wrong proof: a carried one is believed without a look.
+    #[cfg(test)]
+    pub(super) deaf: Cell<bool>,
     /// The system this memory belongs to: peripheral windows, the MPU and
     /// watchpoints are reached through it.
     pub(crate) sys: Rc<WasmSystem>,
@@ -93,8 +101,12 @@ impl FlatMemory {
             boot_alias: false,
             flash_mirror: None,
             touched: Cell::new(false),
+            recording: Cell::new(false),
+            reads: RefCell::new(Vec::new()),
             #[cfg(test)]
             blind: Cell::new(false),
+            #[cfg(test)]
+            deaf: Cell::new(false),
             sys,
         }
     }
@@ -112,6 +124,85 @@ impl FlatMemory {
             return false;
         }
         self.touched.get()
+    }
+
+    /// Start noting loads. No watchpoint is armed.
+    pub(super) fn record_loads(&self) {
+        self.reads.borrow_mut().clear();
+        self.recording.set(true);
+        self.sys.swd.watch_gate.set(true);
+    }
+
+    /// Stop noting loads; the words noted since [`Self::record_loads`].
+    pub(super) fn stop_recording(&self) -> Vec<u32> {
+        if !self.recording.replace(false) {
+            return Vec::new();
+        }
+        self.sys.swd.watch_gate.set(self.sys.swd.any_watch());
+        self.reads.take()
+    }
+
+    /// The gate is closed only to note loads: accesses take their usual way.
+    fn only_noting(&self) -> bool {
+        self.recording.get() && !self.sys.mpu_gate_on() && !self.sys.swd.any_watch()
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn note(&self, addr: u32, len: u32) {
+        if !self.recording.get() {
+            return;
+        }
+        let mut reads = self.reads.borrow_mut();
+        for word in [addr & !3, addr.wrapping_add(len - 1) & !3] {
+            if reads.len() <= super::still::MAX_READS && !reads.contains(&word) {
+                reads.push(word);
+            }
+        }
+    }
+
+    /// Is `addr` in RAM or an extra region, as opposed to flash or an alias
+    /// of it.
+    pub(super) fn in_writable(&self, addr: u32) -> bool {
+        !self.in_flash(addr) && (self.in_ram(addr) || self.extra_idx(addr).is_some())
+    }
+
+    /// The four bytes at `addr` as a load finds them, where looking does
+    /// nothing else.
+    pub(super) fn peek(&self, addr: u32) -> Option<[u8; 4]> {
+        let mut out = [0; 4];
+        self.with_bytes(addr, 4, |i, b| {
+            out[i] = b;
+            true
+        })
+        .then_some(out)
+    }
+
+    /// Whether the bytes at `addr` are `then`.
+    pub(super) fn holds(&self, addr: u32, then: &[u8]) -> bool {
+        self.with_bytes(addr, then.len(), |i, b| then[i] == b)
+    }
+
+    /// Give `f` each of `len` bytes of one region at `addr`, resolved as
+    /// `read8_raw` does, until it says false. False too when no one region
+    /// holds them.
+    fn with_bytes(&self, addr: u32, len: usize, mut f: impl FnMut(usize, u8) -> bool) -> bool {
+        let within = |base: u32, size: usize| {
+            let o = addr.checked_sub(base)? as usize;
+            (o < size && len <= size - o).then_some(o)
+        };
+        if let Some(o) = within(self.flash_base, self.flash.len()) {
+            self.flash[o..o + len].iter().enumerate().all(|(i, c)| f(i, c.get()))
+        } else if let Some(o) = within(self.ram_base, self.ram.len()) {
+            self.ram[o..o + len].iter().enumerate().all(|(i, &b)| f(i, b))
+        } else if let Some(r) = self.extra_idx(addr).map(|i| &self.extra[i]) {
+            within(r.base, r.data.len()).is_some_and(|o| r.data[o..o + len].iter().enumerate().all(|(i, &b)| f(i, b)))
+        } else if let Some(a) = self.alias(addr, len as u32) {
+            let o = (a - self.flash_base) as usize;
+            self.flash[o..o + len].iter().enumerate().all(|(i, c)| f(i, c.get()))
+        } else {
+            false
+        }
     }
 
     pub(super) fn in_flash(&self, addr: u32) -> bool {
@@ -247,6 +338,7 @@ impl Memory for FlatMemory {
         // disarmed. Fetches bypass this entirely via read16_raw/read8_raw.
         if self.sys.watch_on() {
             core::hint::cold_path();
+            self.note(addr, 1);
             self.sys.swd.check_watch(addr, 1, false);
         }
         self.read8_raw_unchecked(addr)
@@ -270,7 +362,10 @@ impl Memory for FlatMemory {
         // all gates per byte: 2x MPU + 2x periph + 2x watchpoint checks).
         if self.sys.mpu_gate_on() || self.sys.watch_on() {
             core::hint::cold_path();
-            return self.read16_slow(addr);
+            if !self.only_noting() {
+                return self.read16_slow(addr);
+            }
+            self.note(addr, 2);
         }
         if self.in_flash(addr) {
             let o = (addr - self.flash_base) as usize;
@@ -347,7 +442,10 @@ impl Memory for FlatMemory {
         // One region resolve per word (old body: 4x gated byte reads).
         if self.sys.mpu_gate_on() || self.sys.watch_on() {
             core::hint::cold_path();
-            return self.read32_slow(addr);
+            if !self.only_noting() {
+                return self.read32_slow(addr);
+            }
+            self.note(addr, 4);
         }
         if self.in_flash(addr) {
             let o = (addr - self.flash_base) as usize;
@@ -434,7 +532,9 @@ impl Memory for FlatMemory {
         // One region resolve per halfword (old body: 2x gated byte stores).
         if self.sys.mpu_gate_on() || self.sys.watch_on() {
             core::hint::cold_path();
-            return self.write16_slow(addr, v);
+            if !self.only_noting() {
+                return self.write16_slow(addr, v);
+            }
         }
         if self.in_ram(addr) {
             let o = (addr - self.ram_base) as usize;
@@ -484,7 +584,9 @@ impl Memory for FlatMemory {
         // One region resolve per word (old body: 4x gated byte stores).
         if self.sys.mpu_gate_on() || self.sys.watch_on() {
             core::hint::cold_path();
-            return self.write32_slow(addr, v);
+            if !self.only_noting() {
+                return self.write32_slow(addr, v);
+            }
         }
         if self.in_ram(addr) {
             let o = (addr - self.ram_base) as usize;
