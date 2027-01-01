@@ -123,13 +123,6 @@ pub struct Cpu {
     pub still_instructions: u64,
     /// Stretches `Check` has verified: it compares RAM for some of them.
     still_stretches: u64,
-    /// Proofs made to outlive their slice. Diagnostic only.
-    pub still_proofs: u64,
-    /// The proof that does, if one is held.
-    carried: Option<Box<still::Carried>>,
-    /// Where the last proof was made without its reads noted: the next round
-    /// looked for there notes them.
-    still_hot: u32,
 }
 
 /// Effective privilege for MPU checks: handlers always run privileged;
@@ -184,9 +177,6 @@ impl Cpu {
             still_rounds: 0,
             still_instructions: 0,
             still_stretches: 0,
-            still_proofs: 0,
-            carried: None,
-            still_hot: 0,
         }
     }
     pub fn reset(&mut self, sys: &WasmSystem, sp: u32, pc: u32) {
@@ -205,8 +195,6 @@ impl Cpu {
         // it_suppress is per-instruction transient (recomputed at each entry).
         self.it_suppress = false;
         self.exclusive = None;
-        self.carried = None;
-        self.still_hot = 0;
         if self.v6m {
             // B1.5.5: SP is word aligned and EPSR.T is bit 0 of the vector.
             self.regs.r[13] = sp & !3;
@@ -295,7 +283,6 @@ impl Cpu {
     /// sets EXC_RETURN in LR. Nesting works the same way from handler mode.
     pub fn take_exception(&mut self, sys: &WasmSystem, mem: &mut FlatMemory, irq: i32) {
         mem.touch();
-        self.carried = None;
         let vector = (16 + irq) as u32;
         if let Some(l) = self.exc_log.as_mut() {
             l.push((irq, self.regs.r[15], self.regs.r[13]));
@@ -421,7 +408,6 @@ impl Cpu {
         pc: u32,
     ) -> bool {
         mem.touch();
-        self.carried = None;
         let base = exc | 0x10;
         let extended = exc & 0x10 == 0;
         let ok_base = base == EXC_RETURN_HANDLER || base == EXC_RETURN_MSP || base == EXC_RETURN_PSP;
@@ -577,13 +563,7 @@ impl Cpu {
         }
         // Two copies of the loop, so that the rule costs nothing when off.
         match self.still {
-            StillRounds::Off => {
-                // A changed setting drops what was proven under the other.
-                if self.carried.is_some() {
-                    self.carried = None;
-                }
-                self.run_v7m::<false>(sys, mem, budget)
-            }
+            StillRounds::Off => self.run_v7m::<false>(sys, mem, budget),
             StillRounds::Check | StillRounds::Skip => self.run_v7m::<true>(sys, mem, budget),
         }
     }
@@ -592,9 +572,6 @@ impl Cpu {
     fn run_v7m<const STILL: bool>(&mut self, sys: &WasmSystem, mem: &mut FlatMemory, budget: u32) -> u32 {
         let mut done = 0;
         let mut rounds = still::Rounds::default();
-        if STILL {
-            rounds.start(self, sys, mem);
-        }
         while done < budget {
             if self.fault.is_some() {
                 break;
@@ -739,15 +716,12 @@ impl Cpu {
             // a target not above the dispatch's own address. The exception is
             // a fused `cmp; beq .`, whose target is above the `cmp`: missed on
             // that dispatch, which costs speed only.
-            if STILL {
-                let back = (self.regs.r[15] & !1) <= pc;
-                if back || rounds.every_dispatch() {
-                    rounds.visit(self, sys, mem, &mut done, budget, back);
-                }
+            if STILL && ((self.regs.r[15] & !1) <= pc || rounds.verifying()) {
+                rounds.visit(self, sys, mem, &mut done, budget);
             }
         }
         if STILL {
-            rounds.finish(self, mem);
+            rounds.finish(self);
         }
         // Final sub-batch progress for however this slice ended (budget,
         // sleep, fault) — process_batch zeroes it as it folds `done` into
