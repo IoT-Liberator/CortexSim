@@ -253,8 +253,6 @@ pub struct F4Hub {
     pub f0: crate::f0::F0Hub,
     /// State only the GD32F30x models use.
     pub gd: crate::gd32f30x::Shared,
-    /// State only the RTL8762C models use.
-    pub rtl: crate::rtl8762c::Shared,
 }
 
 impl F4Hub {
@@ -299,7 +297,6 @@ impl F4Hub {
             sig: Default::default(),
             f0: crate::f0::F0Hub::new(chip),
             gd: Default::default(),
-            rtl: crate::rtl8762c::Shared::new(chip),
         }
     }
 

@@ -36,7 +36,7 @@ impl Remembered {
     fn publish(&self, sys: &System) {
         if self.gates {
             let at = |o: u32| self.v[GATES.iter().position(|g| *g == o).unwrap()];
-            sys.p.f4.rtl.uart0_on.set(at(0x18) & 1 != 0 && at(0x34) & 3 == 3);
+            sys.p.rtl.uart0_on.set(at(0x18) & 1 != 0 && at(0x34) & 3 == 3);
         }
     }
 }
@@ -80,7 +80,7 @@ pub struct SeedWord {
 
 impl Peripheral for SeedWord {
     fn read(&mut self, sys: &System, _: u32) -> u32 {
-        sys.p.f4.rtl.seed_word.get()
+        sys.p.rtl.seed_word.get()
     }
     fn write(&mut self, sys: &System, offset: u32, _: u32) {
         sys.strict_unmodelled(self.base + offset, true);

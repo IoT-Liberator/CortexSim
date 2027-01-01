@@ -107,7 +107,7 @@ fn run(elf: &[u8]) -> (Mcu, String) {
     let hub = &sys.p.f4;
     hub.i2c_devs.borrow_mut()[0].push((0x50, Rc::new(RefCell::new(Regs(0)))));
     hub.spi_devs.borrow_mut()[0] = Some(Rc::new(RefCell::new(FlashChip::default())));
-    *hub.rtl.handshakes.borrow_mut() = vec![(slots::HS_TX as u8, Req::Spi0Tx), (slots::HS_RX as u8, Req::Spi0Rx)];
+    *sys.p.rtl.handshakes.borrow_mut() = vec![(slots::HS_TX as u8, Req::Spi0Tx), (slots::HS_RX as u8, Req::Spi0Rx)];
     // A ROM table as a host would load it, with one stand-in.
     let table = RomTable::parse(&format!("{:#x} example_sum\n", slots::ROM_FN | 1), 0x6_0000).unwrap();
     m.rom.set_names(&table);
@@ -119,10 +119,10 @@ fn run(elf: &[u8]) -> (Mcu, String) {
         let s = m.run_until(until, &mut |_, _| Ok(None));
         assert_eq!(s, Stop::Reached, "step {}", m.mem.read32(slots::REPORT + 4 * slots::STEP));
         // The wire from the output to the two inputs.
-        let l = hub.rtl.level(slots::PIN_OUT);
+        let l = sys.p.rtl.level(slots::PIN_OUT);
         for n in [slots::PIN_OWN_LINE, slots::PIN_GROUP] {
-            if hub.rtl.level(n) != l {
-                hub.rtl.drive(&sys, n, Some(l));
+            if sys.p.rtl.level(n) != l {
+                sys.p.rtl.drive(&sys, n, Some(l));
             }
         }
     }

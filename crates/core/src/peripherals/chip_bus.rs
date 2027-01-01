@@ -31,6 +31,7 @@ impl Peripherals {
             board_hz: core::cell::Cell::new(None),
             actrl: core::cell::Cell::new(0),
             f4: f4::F4Hub::new(Some(chip)),
+            rtl: crate::rtl8762c::Shared::new(Some(chip)),
             chip: Some(chip),
             fpexc: core::cell::Cell::new(true),
         };
@@ -105,7 +106,7 @@ impl Peripherals {
                 Model::F0(k) => crate::f0::build(k, d, chip),
                 Model::F4Dbgmcu => Box::new(f4::misc::Dbgmcu::new(d.base, chip.idcode)),
                 Model::Gd32F30x(b) => crate::gd32f30x::build(b, d, chip),
-                Model::Rtl(k) => crate::rtl8762c::build(k, d, &ps.f4.rtl),
+                Model::Rtl(k) => crate::rtl8762c::build(k, d, &ps.rtl),
             };
             let p = match chip.family {
                 crate::chip::Family::Gd32F30x => crate::gd32f30x::adapt(d, chip, p),

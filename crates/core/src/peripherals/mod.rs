@@ -284,6 +284,8 @@ pub struct Peripherals {
     /// Shared state of the chip-described STM32F4-family models (pins,
     /// clock tree, host-facing queues). Unused by the F1 maps.
     pub f4: crate::f4::F4Hub,
+    /// State only the RTL8762C models use.
+    pub rtl: crate::rtl8762c::Shared,
     /// The chip this bus was built from (None: the legacy F1 maps).
     pub chip: Option<&'static crate::chip::ChipDesc>,
     /// FPEXC.EN as the ported FP decoder sees it (always set on ARMv7-M).
@@ -399,6 +401,7 @@ impl Peripherals {
             board_hz: core::cell::Cell::new(None),
             actrl: core::cell::Cell::new(0),
             f4: crate::f4::F4Hub::new(None),
+            rtl: Default::default(),
             chip: None,
             fpexc: core::cell::Cell::new(true),
         };
@@ -518,6 +521,7 @@ impl Peripherals {
             board_hz: core::cell::Cell::new(None),
             actrl: core::cell::Cell::new(0),
             f4: crate::f4::F4Hub::new(None),
+            rtl: Default::default(),
             chip: None,
             fpexc: core::cell::Cell::new(true),
         };
@@ -867,7 +871,7 @@ impl Peripherals {
         if self.is_v6m() {
             return self.v6m_slot(sys, addr, size, None);
         }
-        if self.f4.rtl.on && crate::rtl8762c::core_refuses(sys, addr, None) {
+        if self.rtl.on && crate::rtl8762c::core_refuses(sys, addr, None) {
             return 0;
         }
         if let Some((addr, bit_number)) = Self::bitbanding(addr) {
@@ -958,7 +962,7 @@ impl Peripherals {
                     }
                 }
             }
-            if self.f4.f0.on || self.f4.rtl.on {
+            if self.f4.f0.on || self.rtl.on {
                 // STM32F0: the model's bridge knows what a narrow write does;
                 // RTL8762C: the models refuse narrow writes, without a read first.
                 self.v6m_slot(sys, addr, size, Some(value));
@@ -999,7 +1003,7 @@ impl Peripherals {
             self.v6m_slot(sys, addr, size, Some(value));
             return;
         }
-        if self.f4.rtl.on && crate::rtl8762c::core_refuses(sys, addr, Some(value)) {
+        if self.rtl.on && crate::rtl8762c::core_refuses(sys, addr, Some(value)) {
             return;
         }
         if let Some((addr, bit_number)) = Self::bitbanding(addr) {

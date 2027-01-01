@@ -303,7 +303,7 @@ fn rom_tables_with_mistakes_are_refused() {
 #[test]
 fn gpio_pins_and_their_interrupt_lines() {
     let m = chip();
-    let rtl = &m.sys.p.f4.rtl;
+    let rtl = &m.sys.p.rtl;
     w(&m, GPIO, 0x8000_0002);
     w(&m, GPIO + 4, 0x8000_0002);
     rtl.drive(&m.sys, 0, Some(true));
@@ -342,7 +342,7 @@ fn gpio_pins_and_their_interrupt_lines() {
 #[test]
 fn gpio_levels_edges_mask_and_direction() {
     let m = chip();
-    let rtl = &m.sys.p.f4.rtl;
+    let rtl = &m.sys.p.rtl;
     // Falling edge on 8, low level on 9, both edges on 10, output 11.
     w(&m, GPIO + 0x38, 1 << 8);
     w(&m, GPIO + 0x68, 1 << 10);
@@ -517,7 +517,7 @@ fn spi_exchanges_frames_at_the_divided_clock() {
 #[test]
 fn spi_transfer_modes() {
     let mut m = chip();
-    m.sys.p.f4.rtl.spi_fifo.set(Some(8));
+    m.sys.p.rtl.spi_fifo.set(Some(8));
     let d = spy(&m, 0);
     spi_on(&m, SPI0, 1 << 8 | 7, 2); // transmit only
     w(&m, SPI0 + 0x60, 1);
@@ -546,7 +546,7 @@ fn spi_transfer_modes() {
 #[test]
 fn spi_interrupts_and_fifo_limits() {
     let mut m = chip();
-    m.sys.p.f4.rtl.spi_fifo.set(Some(4));
+    m.sys.p.rtl.spi_fifo.set(Some(4));
     spi_on(&m, SPI0, 7, 2);
     w(&m, SPI0 + 0x1C, 1); // more than one received
     w(&m, SPI0 + 0x2C, 1 << 4);
@@ -665,7 +665,7 @@ const CMD: u32 = I2C0 + 0x10;
 #[test]
 fn i2c_writes_then_reads_with_a_repeated_start() {
     let mut m = chip();
-    m.sys.p.f4.rtl.i2c_fifo.set(Some(8));
+    m.sys.p.rtl.i2c_fifo.set(Some(8));
     let d = i2c(&m, 0x50);
     assert_eq!(r(&m, I2C0 + 0x70), 6);
     for c in [1, 0x55, 0x500, 0x300] {
@@ -822,7 +822,7 @@ fn spi_transfers_by_dma_with_handshakes_from_the_table() {
     let (tx, rx) = (1 << 20 | 2 << 7, 2 << 20 | 2 << 9);
     dma(&m, 0, RAM + 0x100, SPI0 + 0x60, tx, 16, (0, 5 << 11));
     assert_eq!(errors(&m), [GDMA + 0x3A0], "no handshake numbers known");
-    *m.sys.p.f4.rtl.handshakes.borrow_mut() = vec![(5, Req::Spi0Tx), (6, Req::Spi0Rx)];
+    *m.sys.p.rtl.handshakes.borrow_mut() = vec![(5, Req::Spi0Tx), (6, Req::Spi0Rx)];
     dma(&m, 1, SPI0 + 0x60, RAM + 0x200, rx | 1 << 14, 16, (0, 6 << 7)); // burst of 4
     dma(&m, 0, RAM + 0x100, SPI0 + 0x60, tx, 16, (0, 5 << 11));
     go(&mut m, 16 * 16 + 20);
@@ -837,7 +837,7 @@ fn spi_transfers_by_dma_with_handshakes_from_the_table() {
 fn i2c_receives_by_dma() {
     let mut m = chip();
     i2c(&m, 0x50);
-    *m.sys.p.f4.rtl.handshakes.borrow_mut() = vec![(1, Req::I2c0Tx), (2, Req::I2c0Rx)];
+    *m.sys.p.rtl.handshakes.borrow_mut() = vec![(1, Req::I2c0Tx), (2, Req::I2c0Rx)];
     w(&m, I2C0 + 0x88, 3);
     for (i, c) in [0u16, 0x100, 0x100, 0x300].iter().enumerate() {
         m.mem.write16(RAM + 0x100 + 2 * i as u32, *c);
@@ -868,7 +868,7 @@ fn a_suspended_channel_waits_and_priority_decides() {
 #[test]
 fn gdma_refuses_what_it_does_not_model() {
     let mut m = chip();
-    m.sys.p.f4.rtl.handshakes.borrow_mut().push((0, Req::Spi0Tx));
+    m.sys.p.rtl.handshakes.borrow_mut().push((0, Req::Spi0Tx));
     let en = GDMA + 0x3A0;
     w(&m, GDMA + 0x398, 1);
     let ok = widths(W32, W32);
@@ -953,7 +953,7 @@ fn uart_ready(m: &Mcu) {
     w(m, UART + 0x08, 0x809);
 }
 fn send(m: &Mcu, d: &[u8]) {
-    m.sys.p.f4.rtl.uart.borrow_mut().to_chip.extend(d.iter().map(|b| (m.now(), *b)));
+    m.sys.p.rtl.uart.borrow_mut().to_chip.extend(d.iter().map(|b| (m.now(), *b)));
     m.sys.request_resched();
 }
 /// 200 input clocks a bit time times 17 + 4 / 11, for ten bits.
@@ -982,7 +982,7 @@ fn uart0_needs_its_gates() {
 fn uart0_sends_at_the_rate_its_registers_give() {
     let mut m = chip();
     uart_ready(&m);
-    assert_eq!(m.sys.p.f4.rtl.uart.borrow().baud, 115_183);
+    assert_eq!(m.sys.p.rtl.uart.borrow().baud, 115_183);
     let t0 = m.now();
     for b in 0..16 {
         w(&m, UART + 0x24, b);
@@ -995,7 +995,7 @@ fn uart0_sends_at_the_rate_its_registers_give() {
     assert_eq!(r(&m, UART + 0x14), 0);
     go(&mut m, 1);
     assert_eq!(r(&m, UART + 0x14), 0x60);
-    let line = m.sys.p.f4.rtl.uart.borrow();
+    let line = m.sys.p.rtl.uart.borrow();
     let seen: Vec<_> = line.from_chip.iter().map(|b| ((b.start - t0) / FRAME, (b.end - t0) / FRAME, b.byte)).collect();
     assert_eq!(seen, (0..16).map(|i| (i, i + 1, i as u8)).collect::<Vec<_>>());
 }
@@ -1030,7 +1030,7 @@ fn uart0_receives_with_threshold_time_out_and_overrun() {
     go(&mut m, 17 * FRAME);
     assert_eq!(id(&m), (6, true));
     assert_eq!((r(&m, UART + 0x14) & 2, r(&m, UART + 0x14) & 2), (2, 0), "told once");
-    assert_eq!(m.sys.p.f4.rtl.uart.borrow().overruns, 1);
+    assert_eq!(m.sys.p.rtl.uart.borrow().overruns, 1);
     w(&m, UART + 8, 0x803);
     assert_eq!((r(&m, UART + 0x14) & 1, id(&m)), (0, (1, false)), "FIFO reset");
 }

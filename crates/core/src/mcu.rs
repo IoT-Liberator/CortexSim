@@ -222,7 +222,7 @@ impl Mcu {
             let e = self.sys.strict.errors.borrow()[self.strict_seen];
             self.strict_seen = n;
             if self.stop_on_strict {
-                if self.sys.p.f4.rtl.in_rom(e.addr) {
+                if self.sys.p.rtl.in_rom(e.addr) {
                     return Some(Stop::Rom(self.rom_stop(e.addr, false)));
                 }
                 return Some(Stop::Strict(e));
@@ -496,7 +496,7 @@ impl Mcu {
             sys.batch_progress_store(0);
             sys.advance_instruction_count(n as u64);
             self.stats.executed += n as u64;
-            if let Some(pc) = sys.p.f4.rtl.rom_entry.take() {
+            if let Some(pc) = sys.p.rtl.rom_entry.take() {
                 if let Some(s) = self.rom_call(pc) {
                     return s;
                 }

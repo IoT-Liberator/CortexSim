@@ -69,7 +69,7 @@ impl Spi {
     }
 
     fn depth(&self, sys: &System) -> Option<usize> {
-        sys.p.f4.rtl.spi_fifo.get().map(usize::from)
+        sys.p.rtl.spi_fifo.get().map(usize::from)
     }
     fn bits(&self) -> u32 {
         (self.ctrl.unwrap_or(7) & 15) + 1
@@ -93,9 +93,9 @@ impl Spi {
         let (tx, rx) = if self.index == 0 { (Req::Spi0Tx, Req::Spi0Rx) } else { (Req::Spi1Tx, Req::Spi1Rx) };
         let n = self.tx.len();
         let room = self.on && self.dma & 2 != 0 && n < self.depth(sys).unwrap_or(2);
-        hub.rtl.request(sys, tx, room && n as u32 <= self.dma_tx, room);
+        sys.p.rtl.request(sys, tx, room && n as u32 <= self.dma_tx, room);
         let some = self.dma & 1 != 0 && !self.rx.is_empty();
-        hub.rtl.request(sys, rx, some && self.rx.len() as u32 > self.dma_rx, some);
+        sys.p.rtl.request(sys, rx, some && self.rx.len() as u32 > self.dma_rx, some);
     }
 
     fn select(&mut self, sys: &System, on: bool) {

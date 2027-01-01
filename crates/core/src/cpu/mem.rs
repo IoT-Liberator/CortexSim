@@ -303,7 +303,7 @@ impl Memory for FlatMemory {
     #[inline(always)]
     fn read32(&self, addr: u32) -> u32 {
         if (0x2200_0000..0x2400_0000).contains(&addr) {
-            if self.sys.p.f4.rtl.on {
+            if self.sys.p.rtl.on {
                 self.mark_bad(addr, 4, false); // bit-banding unknown
                 return 0;
             }
@@ -434,7 +434,7 @@ impl Memory for FlatMemory {
     }
     fn write32(&mut self, addr: u32, v: u32) {
         if (0x2200_0000..0x2400_0000).contains(&addr) {
-            if self.sys.p.f4.rtl.on {
+            if self.sys.p.rtl.on {
                 return self.mark_bad(addr, 4, true);
             }
             let (byte, bit) = sram_bit(addr);
@@ -640,7 +640,7 @@ impl FlatMemory {
     fn mark_bad(&self, addr: u32, len: u32, write: bool) {
         let last = addr.wrapping_add(len - 1);
         self.bad.set(Some(last));
-        let addr = if self.sys.p.f4.rtl.on { addr } else { last };
+        let addr = if self.sys.p.rtl.on { addr } else { last };
         self.sys.strict_record(addr, write, crate::system::StrictKind::Unmapped);
     }
 

@@ -175,7 +175,7 @@ impl App {
         m.rom.set_names(table);
         let st = StartState { stack: Stack::Main(p.stack), ..StartState::default() };
         m.start_rtl_image(image, at, &st)?;
-        m.sys.p.f4.rtl.seed_word.set(p.seed.wrapping_mul(0x9E37_79B9));
+        m.sys.p.rtl.seed_word.set(p.seed.wrapping_mul(0x9E37_79B9));
         let os = os::install(&mut m, p, nv);
         for &(a, n, v) in &p.ram {
             match n {
@@ -216,12 +216,12 @@ impl App {
             let nv = self.nv();
             let base = self.mcu.chip.flash_base;
             let flash: Vec<u8> = (0..self.mcu.chip.flash_size).map(|o| self.mcu.mem.read8(base + o)).collect();
-            let drive = self.mcu.sys.p.f4.rtl.driven();
+            let drive = self.mcu.sys.p.rtl.driven();
             let (mut m, os) = Self::boot(&self.image, self.at, &self.table, &self.profile, nv).expect("it started before");
             m.mem.load(&flash, base);
             for (n, level) in drive {
                 let sys = m.sys.clone();
-                sys.p.f4.rtl.drive(&sys, n, Some(level));
+                sys.p.rtl.drive(&sys, n, Some(level));
             }
             (self.mcu, self.os) = (m, os);
             (self.epoch, self.sent, self.pins_seen) = (now, 0, 0);
@@ -232,13 +232,13 @@ impl App {
     /// free; they arrive at the rate the chip has set up.
     pub fn uart_send(&mut self, ns: u64, bytes: &[u8]) {
         let at = self.mcu.cycle_at_ns(ns.saturating_sub(self.epoch));
-        self.mcu.sys.p.f4.rtl.uart.borrow_mut().to_chip.extend(bytes.iter().map(|b| (at, *b)));
+        self.mcu.sys.p.rtl.uart.borrow_mut().to_chip.extend(bytes.iter().map(|b| (at, *b)));
     }
 
     /// Bytes UART0 sent since the last call, with the host time at which
     /// the stop bit ends. That may lie a little ahead of [`App::ns`].
     pub fn uart_take(&mut self) -> Vec<(u64, u8)> {
-        let line = self.mcu.sys.p.f4.rtl.uart.borrow();
+        let line = self.mcu.sys.p.rtl.uart.borrow();
         let clocks = self.mcu.sys.p.f4.clocks.borrow();
         let v = line.from_chip[self.sent..].iter().map(|b| (self.epoch + clocks.ns(b.end), b.byte)).collect();
         self.sent = line.from_chip.len();
@@ -247,16 +247,16 @@ impl App {
 
     /// The rate UART0 is set to (0: off). Compare it with the other end's.
     pub fn uart_baud(&self) -> u32 {
-        self.mcu.sys.p.f4.rtl.uart.borrow().baud
+        self.mcu.sys.p.rtl.uart.borrow().baud
     }
 
     /// Drive GPIO `n` from outside, a wake-up line included; None lets go.
     pub fn drive(&mut self, n: u32, level: Option<bool>) {
         let sys = self.mcu.sys.clone();
-        sys.p.f4.rtl.drive(&sys, n, level);
+        sys.p.rtl.drive(&sys, n, level);
     }
     pub fn level(&self, n: u32) -> bool {
-        self.mcu.sys.p.f4.rtl.level(n)
+        self.mcu.sys.p.rtl.level(n)
     }
     /// Output changes since the last call: host time, GPIO, level.
     pub fn pins_take(&mut self) -> Vec<(u64, u32, bool)> {

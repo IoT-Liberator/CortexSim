@@ -123,7 +123,7 @@ impl Gpio {
 
 impl Peripheral for Gpio {
     fn read(&mut self, sys: &System, offset: u32) -> u32 {
-        let g = sys.p.f4.rtl.gpio.borrow();
+        let g = sys.p.rtl.gpio.borrow();
         match offset {
             0x00 => g.dr,
             0x04 => g.ddr,
@@ -145,7 +145,7 @@ impl Peripheral for Gpio {
     }
 
     fn write(&mut self, sys: &System, offset: u32, v: u32) {
-        let s = &sys.p.f4.rtl;
+        let s = &sys.p.rtl;
         match offset {
             0x00 => s.change(sys, |g| g.dr = v),
             0x04 => s.change(sys, |g| g.ddr = v),
@@ -171,6 +171,6 @@ impl Peripheral for Gpio {
         false
     }
     fn reset_model(&mut self, sys: &System) {
-        sys.p.f4.rtl.change(sys, |g| *g = State { ext_level: g.ext_level, ext_mask: g.ext_mask, ..State::default() });
+        sys.p.rtl.change(sys, |g| *g = State { ext_level: g.ext_level, ext_mask: g.ext_mask, ..State::default() });
     }
 }
