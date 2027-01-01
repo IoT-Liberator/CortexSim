@@ -56,3 +56,10 @@ fn each_family_names_its_controllers() {
     assert_eq!((GD32F303RC.dma_names(), GD32F303RC.flash_name()), (["DMA0", "DMA1"], "FMC"));
     assert_eq!((RTL8762CMF.dma_names(), RTL8762CMF.flash_name()), (["GDMA", ""], "FLASH"));
 }
+
+/// The STM32F103's map and an SVD have no family to ask.
+#[test]
+fn a_bus_without_a_chip_has_the_plain_policies() {
+    assert_eq!(values(crate::system::System::new().p.policies), values(Policies::PLAIN));
+    assert!(crate::system::System::new().p.chip.is_none());
+}
