@@ -6,6 +6,7 @@
 pub mod device;
 pub mod dma;
 pub mod pin;
+pub mod signals;
 pub mod time;
 
 pub use device::{I2cDevice, I2cError, I2cFault, I2cRef, SpiDevice, SpiRef, UartByte};
