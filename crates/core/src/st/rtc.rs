@@ -118,9 +118,9 @@ impl StHub {
     /// occur without a single intervening RTC access or scheduled event.
     pub(crate) fn set_rtc_hz(&self, sys: &System, hz: u32) {
         if self.rtc_hz.get() != hz {
-            sys.p.f4_service(sys, "RTC");
+            sys.p.service_model(sys, "RTC");
             self.rtc_hz.set(hz);
-            sys.p.f4_service(sys, "RTC");
+            sys.p.service_model(sys, "RTC");
             sys.request_resched();
         }
     }

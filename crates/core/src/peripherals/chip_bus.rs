@@ -119,7 +119,7 @@ impl Peripherals {
     }
 
     /// Bring one model of the chip to now.
-    pub fn f4_service(&self, sys: &System, name: &str) {
+    pub fn service_model(&self, sys: &System, name: &str) {
         if let Some(raw) = self.slot_by_name(name) {
             if let Ok(mut p) = unsafe { &*raw }.try_borrow_mut() {
                 p.service(sys, crate::soc::Soc::now(sys));
@@ -222,7 +222,7 @@ impl Peripherals {
         }
     }
 
-    fn slot_by_name(&self, name: &str) -> Option<*const RefCell<Box<dyn Peripheral>>> {
+    pub(crate) fn slot_by_name(&self, name: &str) -> Option<*const RefCell<Box<dyn Peripheral>>> {
         let d = self.chip?.find(name)?;
         let bus = self.bus.borrow();
         bus.get(d.base).map(|s| &s.peripheral as *const _)
@@ -360,23 +360,6 @@ impl Peripherals {
     }
     pub fn set_fpu_fpexc_en(&self, on: bool) {
         self.fpexc.set(on);
-    }
-}
-
-impl Peripherals {
-    /// Bring every timer that is not currently borrowed to `now` (before a
-    /// master timer changes its TRGO level).
-    pub fn f4_sync_timers(&self, sys: &System, now: u64) {
-        let Some(chip) = self.chip else { return };
-        for d in chip.periphs {
-            if let Model::St(St::Tim { .. }) = d.model {
-                if let Some(raw) = self.slot_by_name(d.name) {
-                    if let Ok(mut p) = unsafe { &*raw }.try_borrow_mut() {
-                        p.service(sys, now);
-                    }
-                }
-            }
-        }
     }
 }
 

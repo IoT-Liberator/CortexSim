@@ -134,7 +134,7 @@ fn the_scanner_sees_what_a_layer_must_not_say() {
     assert_eq!(see(&ST, "use crate::f4::Clocks;"), ["crate::f4"]);
     assert_eq!(see(&ST, "if sys.p.f0.on {}"), [".f0"]);
     assert_eq!(see(&ST, "c.family == Family::Stm32F0"), ["Family"]);
-    assert!(see(&ST, "sys.p.f4_service(sys, name); use crate::chip::TimPin;").is_empty());
+    assert!(see(&ST, "sys.p.service_model(sys, name); use crate::chip::TimPin;").is_empty());
 }
 
 #[test]

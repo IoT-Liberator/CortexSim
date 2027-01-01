@@ -22,7 +22,9 @@ use crate::st::dma::TimReq;
 use crate::st::signals::{self, oc_bit, trgo_bit, Edge, HwEvent};
 use crate::soc::Wave;
 use crate::st::{Clocks, Domain};
-use crate::peripherals::Peripheral;
+use super::Block;
+use crate::chip::Model;
+use crate::peripherals::{Peripheral, Peripherals};
 use crate::system::System;
 
 const CEN: u32 = 1;
@@ -1288,7 +1290,7 @@ impl Tim {
                 }
                 if was != self.running() {
                     // Timers gated by this one catch up with the old level.
-                    sys.p.f4_sync_timers(sys, now);
+                    sys.p.sync_timers(sys, now);
                     self.publish_trgo(sys, now);
                 }
             }
@@ -1605,5 +1607,23 @@ impl Peripheral for Tim {
         hub.sig.listen(self.base, 0);
         self.update_irq(sys);
         self.publish_waves(sys, now);
+    }
+}
+
+impl Peripherals {
+    /// Bring every timer that is not currently borrowed to `now` (before a
+    /// master timer changes its TRGO level).
+    pub fn sync_timers(&self, sys: &System, now: u64) {
+        let Some(chip) = self.chip else { return };
+        for d in chip.periphs {
+            if let Model::St(Block::Tim { .. }) = d.model {
+                if let Some(raw) = self.slot_by_name(d.name) {
+                    // SAFETY: as in `each_slot`.
+                    if let Ok(mut p) = unsafe { &*raw }.try_borrow_mut() {
+                        p.service(sys, now);
+                    }
+                }
+            }
+        }
     }
 }
