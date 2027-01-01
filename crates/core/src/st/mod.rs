@@ -1,5 +1,6 @@
-//! What the ST-lineage families (STM32F4, STM32F0, GD32F30x) share. Nothing
-//! here names a family.
+//! What the ST-lineage families (STM32F4, STM32F0, GD32F30x) share. No code
+//! here names a family; each model's header says whose register layout it
+//! follows and who uses it.
 //!
 //! New code of this repository.
 

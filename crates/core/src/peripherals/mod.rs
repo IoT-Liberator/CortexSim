@@ -233,7 +233,7 @@ pub trait Peripheral {
     }
     /// A FIFO access finished; `value` is what a read returned.
     fn dma_fifo_done(&mut self, _sys: &System, _op: crate::soc::dma::FifoOp, _value: u32) {}
-    /// A signal this model listens to (`f4::signals`) changed at `cycle`.
+    /// A signal this model listens to (`st::signals`) changed at `cycle`.
     fn hw_event(&mut self, _sys: &System, _cycle: u64, _ev: crate::st::signals::HwEvent) {}
     /// The clocks stood still for `cycles` (stop mode): move every stored
     /// point in time. Models on the LSI/LSE domain keep running and ignore

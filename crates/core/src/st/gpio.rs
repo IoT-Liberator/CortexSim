@@ -1,4 +1,4 @@
-//! STM32F4/F0 GPIO port (RM0402 §7.4): MODER, OTYPER, OSPEEDR, PUPDR, IDR,
+//! GPIO port of the STM32F4 and F0 layout (RM0402 §7.4): MODER, OTYPER, OSPEEDR, PUPDR, IDR,
 //! ODR, BSRR, LCKR, AFRL/AFRH. The pin state lives in the hub, so the board
 //! can drive inputs and observe outputs while the bus is busy. Output level
 //! changes are logged as pin events and seen by EXTI.

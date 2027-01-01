@@ -300,7 +300,7 @@ impl Peripherals {
         self.nvic.borrow_mut().maybe_set_systick_intr_pending(now);
     }
 
-    /// Hand queued signals (`f4::signals`) to the models listening.
+    /// Hand queued signals (`st::signals`) to the models listening.
     fn deliver_signals(&self, sys: &System) {
         // A ring of timers triggering each other within a cycle would never
         // end; the bound only cuts such a ring.

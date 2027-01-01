@@ -2,7 +2,7 @@
 //! Manual and the GD32F303xx datasheet (sources per register in
 //! docs/chips/GD32F303RC.md). The layout follows the STM32F1 family; the
 //! blocks whose register semantics match reuse the event-driven models of
-//! [`crate::f4`] (USART, TIMER, EXTI) behind a [`Slot`], the others are
+//! [`crate::st`] (USART, TIMER, EXTI) behind a [`Slot`], the others are
 //! written here.
 //!
 //! Every block sits in a [`Slot`], which reports what the register models
@@ -71,7 +71,7 @@ impl Block {
 }
 
 /// DMA request lines raised by the models of this module, as bits of
-/// `Soc::dma_requests` (the USARTs use `f4::dma::Request`, bits 0-9; bit
+/// `Soc::dma_requests` (the USARTs use `st::dma::Request`, bits 0-9; bit
 /// 31 is "a memory-to-memory channel is running").
 pub mod req {
     pub const SPI: u8 = 16;
@@ -331,7 +331,7 @@ impl Slot {
     }
 
     fn timer_write(&mut self, sys: &System, index: u8, channels: u8, advanced: bool, offset: u32, v: u32) {
-        // The reused F4 timer does more than was checked or wired up for
+        // The shared ST timer does more than was checked or wired up for
         // this family (its trigger and DMA signals do not reach here):
         // such settings are reported.
         let unmodelled = match offset {

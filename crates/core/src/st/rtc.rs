@@ -1,4 +1,5 @@
-//! STM32F4 real-time clock (RM0402 §22) in the backup domain: calendar
+//! Real-time clock of the STM32F4 layout (RM0402 §22), which the STM32F0
+//! shares, in the backup domain: calendar
 //! (TR/DR/SSR with their shadow registers), prescalers, initialisation
 //! mode, write protection, wake-up timer, alarms A and B with sub-second
 //! comparisons, and the twenty backup registers.

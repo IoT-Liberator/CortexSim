@@ -1,7 +1,9 @@
 //! STM32F4-family peripheral models (RM0402 for the STM32F412), written for
-//! this emulator: strict (every register a model does not implement is
-//! reported), clocked from the RCC model through [`crate::st::ClockTree`], and
-//! scheduled by event time instead of per-batch ticks.
+//! this emulator. The GPIO, USART, TIM, EXTI and RTC models serve other
+//! families too and live in [`crate::st`]. The models are strict (every
+//! register a model does not implement is reported), clocked from the RCC
+//! model through [`crate::st::ClockTree`], and scheduled by event time
+//! instead of per-batch ticks.
 //!
 //! Time is the core's cycle count (one instruction = one cycle at SYSCLK,
 //! the timing model of the core). Every model converts cycles into its own
@@ -18,6 +20,7 @@ pub mod i2c;
 pub mod spi;
 pub mod misc;
 pub mod signals;
+mod pvd;
 pub mod adc;
 pub mod extra;
 #[cfg(test)]
