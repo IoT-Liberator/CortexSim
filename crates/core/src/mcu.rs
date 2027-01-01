@@ -568,6 +568,44 @@ mod core_tests {
         m
     }
 
+    #[test]
+    fn two_described_chips_in_one_process_share_nothing() {
+        let mut a = spinning(&CORTEX_M4F);
+        let mut b = spinning(&CORTEX_M4F);
+        w(&a, 0xE000_E100, 1 << 3);
+        w(&b, 0xE000_E100, 1 << 4);
+        a.mem.write32(0x2000_0000, 1);
+        b.mem.write32(0x2000_0000, 2);
+        run_for(&mut a, 1_000);
+        assert_eq!((r(&a, 0xE000_E100), r(&b, 0xE000_E100)), (1 << 3, 1 << 4));
+        assert_eq!((a.mem.read32(0x2000_0000), b.mem.read32(0x2000_0000)), (1, 2));
+        assert_eq!((a.now(), b.now()), (1_000, 0));
+    }
+
+    #[test]
+    fn described_chips_run_on_different_threads_at_the_same_time() {
+        let start = std::sync::Barrier::new(2);
+        let laps = std::thread::scope(|scope| {
+            let run = |chip: &'static ChipDesc, cycles: u64| {
+                let start = &start;
+                scope.spawn(move || {
+                    let mut m = spinning(chip);
+                    // adds r0, #1; b back
+                    m.mem.load(&[0x01, 0x30, 0xFD, 0xE7], 0x0800_0008);
+                    m.cpu.regs.r[0] = 0;
+                    start.wait();
+                    for _ in 0..cycles / 1_000 {
+                        run_for(&mut m, 1_000);
+                    }
+                    (m.cpu.regs.r[0], m.now())
+                })
+            };
+            let (a, b) = (run(&CORTEX_M4F, 2_000_000), run(&CORTEX_M0, 600_000));
+            (a.join().unwrap(), b.join().unwrap())
+        });
+        assert_eq!(laps, ((1_000_000, 2_000_000), (300_000, 600_000)));
+    }
+
     /// An interrupt handler that uses the FPU saves the interrupted code's
     /// FPSCR in the lazily stacked frame, and the return restores it
     /// (ARMv7-M PreserveFPState, PopStack).
