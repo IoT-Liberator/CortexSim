@@ -25,7 +25,7 @@ const EXCEPTIONS: &[(&str, &[&str])] = &[
         "pub f4: crate::f4::F4Hub", "pub f0: crate::f0::F0Hub", "pub gd: crate::gd32f30x::Shared",
         "pub rtl: crate::rtl8762c::Shared",
     ]),
-    ("peripherals/chip_bus.rs", &["rtl: crate::rtl8762c::Shared::new(Some(chip))"]),
+    ("peripherals/chip_bus.rs", &["ps.rtl = crate::rtl8762c::Shared::new(Some(chip))"]),
     // The runner's public surface carries the RTL8762C's ROM calls.
     ("mcu.rs", &["crate::rtl8762c::rom::RomStop", "crate::rtl8762c::rom::RomHooks"]),
 ];

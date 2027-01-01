@@ -27,8 +27,8 @@ pub struct Pins {
 
 /// The ports of the ST-lineage parts.
 pub(crate) const PORT_PINS: Pins = Pins {
-    level: |sys, port, pin| sys.p.st.level(port, pin),
-    drive: |sys, port, pin, level| sys.p.st.drive_pin(sys, port, pin, level),
+    level: |sys, port, pin| sys.p.st_pin_level(port, pin),
+    drive: |sys, port, pin, level| sys.p.st_drive_pin(sys, port, pin, level),
 };
 
 impl Pins {
@@ -175,7 +175,7 @@ impl Board for System {
         if !self.p.policies.board_uarts {
             return Err(NoUarts);
         }
-        self.p.st.uart_rx.borrow_mut()[index].extend(bytes);
+        self.p.queue_uart_rx(index, bytes);
         self.p.rx_byte(self, base, 0);
         Ok(())
     }
@@ -184,7 +184,6 @@ impl Board for System {
         if !self.p.policies.board_uarts {
             return Err(NoUarts);
         }
-        let mut sent = self.p.st.uart_tx.borrow_mut();
-        Ok(sent.iter_mut().enumerate().flat_map(|(index, bytes)| bytes.drain(..).map(move |b| (index, b))).collect())
+        Ok(self.p.take_uart_tx())
     }
 }

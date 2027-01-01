@@ -146,7 +146,23 @@ impl Mcu {
         cpu.fpu = chip.core == CoreKind::M4F;
         cpu.dsp = chip.core == CoreKind::M4F;
         cpu.v6m = chip.core == CoreKind::M0;
-        Mcu { chip, sys, mem, cpu, stats: Stats::default(), stop_on_strict: true, profile: None, strict_seen: 0, halted: false, resets: 0, torn_erase: TornErase::default(), torn_erases: 0, erasing: None, rom: Default::default(), low_power: None }
+        Mcu {
+            chip,
+            sys,
+            mem,
+            cpu,
+            stats: Stats::default(),
+            stop_on_strict: true,
+            profile: None,
+            strict_seen: 0,
+            halted: false,
+            resets: 0,
+            torn_erase: TornErase::default(),
+            torn_erases: 0,
+            erasing: None,
+            rom: Default::default(),
+            low_power: None,
+        }
     }
 
     /// Map an optional RAM region of the chip (zeroed). False: the chip has
@@ -313,8 +329,7 @@ impl Mcu {
     }
 
     fn apply_flash_erases(&mut self) {
-        let reqs: Vec<(u32, u32, u64, u64)> = self.sys.p.st.flash_erase_req.borrow_mut().drain(..).collect();
-        for (a, l, start, end) in reqs {
+        for (a, l, start, end) in self.sys.p.take_flash_erases() {
             if a.wrapping_sub(self.mem.flash_base) >= self.chip.flash_size {
                 // Option bytes, outside the main flash.
                 self.mem.fill_sysmem(a, l, 0xFF);
@@ -362,13 +377,12 @@ impl Mcu {
         if self.low_power.is_some() || self.halted || !sys.p.policies.models_stop_mode || !sys.p.in_deep_sleep() {
             return true;
         }
-        let hub = &sys.p.st;
-        let standby = hub.sig.pwr_cr.get() & 2 != 0;
+        let standby = sys.p.pwr_cr() & 2 != 0;
         // A pending EXTI line, or the wake-up flag, blocks the entry.
-        if hub.exti.borrow().pr != 0 || (standby && sys.p.f4_pwr_csr(&sys) & 1 != 0) {
+        if sys.p.ext_line_pending() || (standby && sys.p.f4_pwr_csr(&sys) & 1 != 0) {
             return false;
         }
-        if if standby { hub.sig.rst_on_standby.get() } else { hub.sig.rst_on_stop.get() } {
+        if sys.p.resets_on_low_power(standby) {
             sys.p.soc.reset_request.set(Some("LPWR"));
         }
         self.low_power = Some((if standby { LowPower::Standby } else { LowPower::Stop }, now));
@@ -379,15 +393,12 @@ impl Mcu {
     /// domain are lost; the reset request that follows shows SBF (and WUF).
     fn leave_standby(&mut self) -> bool {
         let sys = self.sys.clone();
-        let sig = &sys.p.st.sig;
-        let woken = sig.wkup_edge.get() || sig.rtc_edge.get();
+        let woken = sys.p.wakeup_pending();
         let reset = sys.p.soc.reset_request.get().is_some();
         if !woken && !reset {
             return false;
         }
-        sig.wkup_edge.set(false);
-        sig.rtc_edge.set(false);
-        sig.standby_flags.set(2 | u32::from(woken));
+        sys.p.end_standby(woken);
         for i in 0..self.chip.ram_size {
             self.mem.write8_raw(self.chip.ram_base + i, LOST_RAM);
         }
@@ -404,7 +415,7 @@ impl Mcu {
         let now = sys.instruction_count();
         self.low_power = None;
         sys.p.f4_leave_stop(&sys, now - since);
-        let cr = sys.p.st.sig.pwr_cr.get();
+        let cr = sys.p.pwr_cr();
         let tenth_us = match (cr & 1 != 0, cr & (1 << 9) != 0) {
             (false, false) => 129,
             (false, true) => 1049,
@@ -430,7 +441,7 @@ impl Mcu {
                 sys.p.service_due(&sys, now);
             }
             self.apply_flash_erases();
-            let dma_more = !low_power && sys.p.st.dma_busy(&sys.p.soc) && self.apply_dma();
+            let dma_more = !low_power && sys.p.dma_pending() && self.apply_dma();
             let host_next = match host(&sys, now) {
                 Ok(t) => t,
                 Err(()) => return Stop::Host,

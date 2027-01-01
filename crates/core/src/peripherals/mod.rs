@@ -402,28 +402,8 @@ impl Peripherals {
         device.peripherals.sort_by_key(|p| p.base_address);
 
         let rcc_enrs = RefCell::new((0x0000_0014, 0x0000_0000, 0x0000_0000));
-        let mut peripherals = Peripherals {
-            bus: RefCell::new(Bus::new()),
-            nvic: RefCell::new(nvic::Nvic::default()),
-            gpio: RefCell::new(gpio),
-            rcc_enrs,
-            backup: RefCell::default(),
-            flash: RefCell::default(),
-            flash_ready: core::cell::Cell::new(0),
-            dbp: core::cell::Cell::new(false),
-            board_hz: core::cell::Cell::new(None),
-            actrl: core::cell::Cell::new(0),
-            f4: Default::default(),
-            st: crate::st::StHub::new(None, Default::default()),
-            soc: crate::soc::Soc::new(crate::soc::Rates::all(16_000_000)),
-            f0: Default::default(),
-            gd: Default::default(),
-            rtl: Default::default(),
-            policies: crate::family::Policies::PLAIN,
-            chip: None,
-            fpexc: core::cell::Cell::new(true),
-            mapped: RefCell::default(),
-        };
+        let mut peripherals = Peripherals::blank(gpio, crate::soc::Soc::new(crate::soc::Rates::all(16_000_000)));
+        peripherals.rcc_enrs = rcc_enrs;
 
         let svd_map: HashMap<&str, &PeripheralInfo> = device.peripherals.iter()
             .filter_map(|p| match p {
@@ -491,6 +471,33 @@ impl Peripherals {
         peripherals
     }
 
+    /// A bus with nothing on it and no chip: the F1 maps add their models,
+    /// `from_chip` its chip.
+    fn blank(gpio: GpioPorts, soc: crate::soc::Soc) -> Self {
+        Peripherals {
+            bus: RefCell::new(Bus::new()),
+            nvic: RefCell::new(nvic::Nvic::default()),
+            gpio: RefCell::new(gpio),
+            rcc_enrs: RefCell::new((0, 0, 0)),
+            backup: RefCell::default(),
+            flash: RefCell::default(),
+            flash_ready: core::cell::Cell::new(0),
+            dbp: core::cell::Cell::new(false),
+            board_hz: core::cell::Cell::new(None),
+            actrl: core::cell::Cell::new(0),
+            f4: Default::default(),
+            st: crate::st::StHub::new(None, Default::default()),
+            soc,
+            f0: Default::default(),
+            gd: Default::default(),
+            rtl: Default::default(),
+            policies: crate::family::Policies::PLAIN,
+            chip: None,
+            fpexc: core::cell::Cell::new(true),
+            mapped: RefCell::default(),
+        }
+    }
+
     /// Construct a peripheral implementation from its SVD peripheral name.
     /// Returns None for peripherals this emulator doesn't model (ETH, ...)
     /// — those are silently skipped.
@@ -528,28 +535,8 @@ impl Peripherals {
 
     pub fn new_wasm(gpio: GpioPorts, ext_devices: &ExtDevices) -> Self {
         let rcc_enrs = RefCell::new((0x0000_0014, 0x0000_0000, 0x0000_0000));
-        let mut peripherals = Peripherals {
-            bus: RefCell::new(Bus::new()),
-            nvic: RefCell::new(nvic::Nvic::default()),
-            gpio: RefCell::new(gpio),
-            rcc_enrs,
-            backup: RefCell::default(),
-            flash: RefCell::default(),
-            flash_ready: core::cell::Cell::new(0),
-            dbp: core::cell::Cell::new(false),
-            board_hz: core::cell::Cell::new(None),
-            actrl: core::cell::Cell::new(0),
-            f4: Default::default(),
-            st: crate::st::StHub::new(None, Default::default()),
-            soc: crate::soc::Soc::new(crate::soc::Rates::all(16_000_000)),
-            f0: Default::default(),
-            gd: Default::default(),
-            rtl: Default::default(),
-            policies: crate::family::Policies::PLAIN,
-            chip: None,
-            fpexc: core::cell::Cell::new(true),
-            mapped: RefCell::default(),
-        };
+        let mut peripherals = Peripherals::blank(gpio, crate::soc::Soc::new(crate::soc::Rates::all(16_000_000)));
+        peripherals.rcc_enrs = rcc_enrs;
 
         let mut regs: Vec<(u32, &str)> = vec![
             (0x4000_0000, "TIM2"),  (0x4000_0400, "TIM3"),  (0x4000_0800, "TIM4"),

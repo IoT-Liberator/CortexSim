@@ -2,12 +2,14 @@
 //! event-driven models. New code of this repository.
 
 use super::{fpu_regs::FpuRegs, scb::Scb, Peripheral, Peripherals};
-use crate::chip::{ChipDesc, Model};
-use crate::st::Block as St;
+use crate::chip::ChipDesc;
 use crate::ext_devices::ExtDevices;
-use crate::bus::Bus;
 use crate::system::System;
 use std::cell::RefCell;
+
+// What this bus takes from the shared ST layer.
+#[path = "chip_bus/with_st.rs"]
+mod st_side;
 
 impl Peripherals {
     /// The bus of a described chip: the Cortex-M core peripherals (NVIC,
@@ -18,39 +20,14 @@ impl Peripherals {
         let family = crate::family::of(chip.family);
         debug_assert_eq!(family.identity(), chip.family);
         let policies = family.policies();
-        let mut ps = Peripherals {
-            bus: RefCell::new(Bus::new()),
-            nvic: RefCell::new({
-                let mut n = super::nvic::Nvic::default();
-                n.strict_order = true;
-                n
-            }),
-            gpio: RefCell::new(gpio),
-            rcc_enrs: RefCell::new((0, 0, 0)),
-            backup: RefCell::default(),
-            flash: RefCell::default(),
-            flash_ready: core::cell::Cell::new(0),
-            dbp: core::cell::Cell::new(false),
-            board_hz: core::cell::Cell::new(None),
-            actrl: core::cell::Cell::new(0),
-            f4: Default::default(),
-            st: crate::st::StHub::new(Some(chip), family.st_hooks()),
-            soc: crate::soc::Soc::new(chip.reset_clocks),
-            f0: Default::default(),
-            gd: Default::default(),
-            rtl: crate::rtl8762c::Shared::new(Some(chip)),
-            policies,
-            chip: Some(chip),
-            fpexc: core::cell::Cell::new(true),
-            mapped: RefCell::default(),
-        };
-        ps.st.timer_pins.set(chip.timer_pins);
+        let mut ps = Peripherals::blank(gpio, crate::soc::Soc::new(chip.reset_clocks));
+        ps.nvic.get_mut().strict_order = true;
         {
-            let mut ports = ps.st.ports.borrow_mut();
-            for (i, port) in ports.iter_mut().enumerate() {
-                *port = family.port_reset_state(i as u8);
-            }
+            ps.rtl = crate::rtl8762c::Shared::new(Some(chip));
         }
+        ps.policies = policies;
+        ps.chip = Some(chip);
+        ps.set_up_st(chip, family);
         family.power_on(&ps);
         ps.nvic.get_mut().set_chip_rules(chip);
         let bus = ps.bus.get_mut();
@@ -145,7 +122,7 @@ impl Peripherals {
                 }
             }
         }
-        self.st.sig.discard();
+        self.discard_signals();
     }
 
     /// PWR_CSR as software would read it.
@@ -259,29 +236,6 @@ impl Peripherals {
         self.nvic.borrow_mut().maybe_set_systick_intr_pending(now);
     }
 
-    /// Hand queued signals (`st::signals`) to the models listening.
-    fn deliver_signals(&self, sys: &System) {
-        // A ring of timers triggering each other within a cycle would never
-        // end; the bound only cuts such a ring.
-        for _ in 0..10_000 {
-            let Some((cycle, ev)) = self.st.sig.pop() else { return };
-            let mut i = 0;
-            while let Some((base, bits)) = self.st.sig.listener(i) {
-                i += 1;
-                if bits & ev.bit() == 0 {
-                    continue;
-                }
-                let raw = self.bus.borrow().get(base).filter(|s| self.is_running(s)).map(|s| &s.peripheral as *const RefCell<Box<dyn Peripheral>>);
-                if let Some(raw) = raw {
-                    // SAFETY: as in `each_slot`.
-                    if let Ok(mut p) = unsafe { &*raw }.try_borrow_mut() {
-                        p.hw_event(sys, cycle, ev);
-                    }
-                }
-            }
-        }
-    }
-
     /// RCC reset bits rising in register `idx` (AHB1/AHB2/AHB3/APB1/APB2).
     pub fn reset_gated(&self, sys: &System, idx: usize, bits: u32) {
         let Some(chip) = self.chip else { return };
@@ -302,7 +256,7 @@ impl Peripherals {
         chip.gates.iter().filter(|g| usize::from(g.reg) == idx && bits & (1 << g.bit) != 0).any(|g| {
             self.slot_by_name(g.name)
                 .and_then(|raw| unsafe { &*raw }.try_borrow().ok().map(|p| {
-                    let usart = chip.find(g.name).is_some_and(|d| matches!(d.model, Model::St(St::Usart { .. })));
+                    let usart = chip.find(g.name).is_some_and(|d| Self::is_usart(d));
                     p.is_enabled() || (usart && p.next_event(sys).is_some())
                 }))
                 .unwrap_or(false)
@@ -374,7 +328,7 @@ impl Peripherals {
     /// return to their reset values; the core registers are the caller's.
     pub fn system_reset(&self, sys: &System, flags: u32) {
         let Some(chip) = self.chip else { return };
-        sys.p.st.reset_flags.set(flags);
+        sys.p.set_reset_flags(flags);
         let mut ds: Vec<_> = chip.periphs.iter().collect();
         ds.sort_by_key(|d| d.model.reset_order());
         for d in ds {

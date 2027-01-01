@@ -278,7 +278,7 @@ impl Cpu {
             nvic.clear_active_bit(e.irq);
             // A level-sensitive line still asserted pends again (B3.4).
             if e.irq >= 0
-                && (sys.p.soc.irq_levels.borrow().iter().any(|&(i, _)| i32::from(i) == e.irq) || sys.p.st.exti_asserts(e.irq))
+                && (sys.p.soc.irq_levels.borrow().iter().any(|&(i, _)| i32::from(i) == e.irq) || sys.p.ext_line_asserts(e.irq))
             {
                 nvic.set_intr_pending(e.irq);
             }
