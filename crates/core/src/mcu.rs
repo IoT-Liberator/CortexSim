@@ -255,11 +255,7 @@ impl Mcu {
             let e = self.sys.strict.errors.borrow()[self.strict_seen];
             self.strict_seen = n;
             if self.stop_on_strict {
-                #[cfg(feature = "rtl8762c")]
-                if self.sys.p.in_host_rom(e.addr) {
-                    return Some(Stop::Rom(self.rom_stop(e.addr, false)));
-                }
-                return Some(Stop::Strict(e));
+                return Some(self.rom_data_stop(e.addr).unwrap_or(Stop::Strict(e)));
             }
         }
         None
@@ -520,13 +516,36 @@ impl Mcu {
             sys.batch_progress_store(0);
             sys.advance_instruction_count(n as u64);
             self.stats.executed += n as u64;
-            #[cfg(feature = "rtl8762c")]
-            if let Some(pc) = sys.p.soc.rom_entry.take() {
-                if let Some(s) = self.rom_call(pc) {
-                    return s;
-                }
+            if let Some(s) = self.enter_rom(&sys) {
+                return s;
             }
         }
+    }
+}
+
+/// The run loop's side of a mask ROM, which the RTL8762C has.
+#[cfg(feature = "rtl8762c")]
+impl Mcu {
+    /// The stop for a strict error at `addr`, if that is in the ROM.
+    fn rom_data_stop(&mut self, addr: u32) -> Option<Stop> {
+        self.sys.p.in_host_rom(addr).then(|| Stop::Rom(self.rom_stop(addr, false)))
+    }
+
+    /// The CPU entered the ROM: the host function runs, or the run stops.
+    fn enter_rom(&mut self, sys: &System) -> Option<Stop> {
+        sys.p.soc.rom_entry.take().and_then(|pc| self.rom_call(pc))
+    }
+}
+
+#[cfg(not(feature = "rtl8762c"))]
+impl Mcu {
+    fn rom_data_stop(&mut self, _addr: u32) -> Option<Stop> {
+        None
+    }
+
+    #[inline]
+    fn enter_rom(&mut self, _sys: &System) -> Option<Stop> {
+        None
     }
 }
 
