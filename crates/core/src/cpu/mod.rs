@@ -561,8 +561,16 @@ impl Cpu {
         if self.v6m {
             return self.run_v6m(sys, mem, budget);
         }
+        // Two copies of the loop, so that the rule costs nothing when off.
+        match self.still {
+            StillRounds::Off => self.run_v7m::<false>(sys, mem, budget),
+            StillRounds::Check | StillRounds::Skip => self.run_v7m::<true>(sys, mem, budget),
+        }
+    }
+
+    /// The ARMv7-M loop. `STILL`: look for still rounds.
+    fn run_v7m<const STILL: bool>(&mut self, sys: &WasmSystem, mem: &mut FlatMemory, budget: u32) -> u32 {
         let mut done = 0;
-        let still = self.still != StillRounds::Off;
         let mut rounds = still::Rounds::default();
         while done < budget {
             if self.fault.is_some() {
@@ -708,11 +716,13 @@ impl Cpu {
             // a target not above the dispatch's own address. The exception is
             // a fused `cmp; beq .`, whose target is above the `cmp`: missed on
             // that dispatch, which costs speed only.
-            if still && ((self.regs.r[15] & !1) <= pc || rounds.verifying()) {
+            if STILL && ((self.regs.r[15] & !1) <= pc || rounds.verifying()) {
                 rounds.visit(self, sys, mem, &mut done, budget);
             }
         }
-        rounds.finish(self);
+        if STILL {
+            rounds.finish(self);
+        }
         // Final sub-batch progress for however this slice ended (budget,
         // sleep, fault) — process_batch zeroes it as it folds `done` into
         // the instruction count.
