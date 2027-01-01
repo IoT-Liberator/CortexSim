@@ -3,8 +3,8 @@
 
 use super::{fpu_regs::FpuRegs, scb::Scb, Peripheral, Peripherals};
 use crate::chip::{ChipDesc, Model};
+use crate::st::Block as St;
 use crate::ext_devices::ExtDevices;
-use crate::f4;
 use crate::bus::Bus;
 use crate::system::System;
 use std::cell::RefCell;
@@ -79,42 +79,11 @@ impl Peripherals {
             bus.register(0xE000_EF30, 0xE000_EF50, false, Box::new(FpuRegs::default()));
         }
         for d in chip.periphs {
-            let irq = |i: usize| d.irqs.get(i).copied().unwrap_or(0xFFFF);
-            let p: Box<dyn Peripheral> = match d.model {
-                Model::F4Rcc => Box::new(f4::rcc::Rcc::new()),
-                Model::F4Flash => Box::new(f4::flash::Flash::new()),
-                Model::GpioV2 { port } => Box::new(crate::st::gpio::GpioPort::new(port, d.base)),
-                Model::F4Syscfg => Box::new(f4::exti::Syscfg::new(d.base)),
-                Model::Exti { lines } => Box::new(crate::st::exti::Exti::new(d.base, lines)),
-                Model::UsartV1 { index } => Box::new(crate::st::usart::Usart::new(index, d.base, irq(0))),
-                Model::I2cV1 { index, .. } => Box::new(f4::i2c::I2c::new(index, d.base, irq(0), irq(1))),
-                Model::SpiV1 { index } => Box::new(f4::spi::Spi::new(index, d.base, irq(0))),
-                Model::Tim { index, bits, channels, advanced } => {
-                    let up = irq(0);
-                    let cc = if d.irqs.len() > 1 { irq(1) } else { up };
-                    let mut t = crate::st::tim::Tim::new(index, d.base, bits == 32, channels, advanced, up, cc);
-                    // Advanced timers: break, then trigger and commutation.
-                    t.set_break_irqs(irq(2), irq(3));
-                    t.run_at_zero(policies.timers_run_with_zero_reload);
-                    Box::new(t)
-                }
-                Model::Iwdg => Box::new(f4::misc::Iwdg::new(d.base)),
-                Model::F4Pwr => Box::new(f4::misc::Pwr::new(d.base)),
-                Model::F4Rtc => Box::new(crate::st::rtc::Rtc::new(d.base, irq(0), irq(1))),
-                Model::F4Dma { index } => Box::new(f4::dma::Dma::new(index, d.base, d.irqs)),
-                Model::F4Adc => Box::new(f4::adc::Adc::new(d.base, irq(0))),
-                Model::F4Crc => Box::new(f4::extra::Crc::new(d.base)),
-                Model::F4Wwdg => Box::new(f4::extra::Wwdg::new(d.base, irq(0))),
-                Model::F4Rng => Box::new(f4::extra::Rng::new(d.base, irq(0))),
-                Model::F0(k) => crate::f0::build(k, d, chip),
-                Model::F4Dbgmcu => Box::new(crate::st::dbgmcu::Dbgmcu::new(d.base, chip.idcode)),
-                Model::Gd32F30x(b) => crate::gd32f30x::build(b, d, chip),
-                Model::Rtl(k) => crate::rtl8762c::build(k, d, &ps.rtl),
-            };
+            let p = d.model.build(d, chip, &ps);
             let p = family.adapt(d, chip, p);
-            bus.register(d.base, d.base + d.size, false, p);
+            ps.bus.get_mut().register(d.base, d.base + d.size, false, p);
         }
-        bus.finish_assert_no_overlap();
+        ps.bus.get_mut().finish_assert_no_overlap();
         family.bus_built(&ps);
         ps
     }
@@ -332,7 +301,7 @@ impl Peripherals {
         chip.gates.iter().filter(|g| usize::from(g.reg) == idx && bits & (1 << g.bit) != 0).any(|g| {
             self.slot_by_name(g.name)
                 .and_then(|raw| unsafe { &*raw }.try_borrow().ok().map(|p| {
-                    let usart = chip.find(g.name).is_some_and(|d| matches!(d.model, Model::UsartV1 { .. }));
+                    let usart = chip.find(g.name).is_some_and(|d| matches!(d.model, Model::St(St::Usart { .. })));
                     p.is_enabled() || (usart && p.next_event(sys).is_some())
                 }))
                 .unwrap_or(false)
@@ -400,7 +369,7 @@ impl Peripherals {
     pub fn f4_sync_timers(&self, sys: &System, now: u64) {
         let Some(chip) = self.chip else { return };
         for d in chip.periphs {
-            if let Model::Tim { .. } = d.model {
+            if let Model::St(St::Tim { .. }) = d.model {
                 if let Some(raw) = self.slot_by_name(d.name) {
                     if let Ok(mut p) = unsafe { &*raw }.try_borrow_mut() {
                         p.service(sys, now);

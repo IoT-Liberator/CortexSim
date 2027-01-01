@@ -45,58 +45,20 @@ pub enum Family {
     Rtl8762c,
 }
 
-/// Which model serves a peripheral window.
+/// Which model serves a peripheral window: a block of the list it is from.
+/// [`crate::family`] builds it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Model {
-    F4Rcc,
-    F4Flash,
-    /// GPIO with MODER/OTYPER/OSPEEDR/PUPDR/IDR/ODR/BSRR/LCKR/AFR; port index.
-    GpioV2 { port: u8 },
-    F4Syscfg,
-    Exti { lines: u8 },
-    /// USART with SR/DR/BRR/CR1-3/GTPR (STM32F1/F2/F4 layout).
-    UsartV1 { index: u8 },
-    /// I2C with CR1/CR2/OAR1/OAR2/DR/SR1/SR2/CCR/TRISE(/FLTR).
-    I2cV1 { index: u8, fltr: bool },
-    /// SPI with CR1/CR2/SR/DR/CRCPR/RXCRCR/TXCRCR(/I2SCFGR/I2SPR).
-    SpiV1 { index: u8 },
-    /// General-purpose or advanced timer; counter width in bits, channels.
-    Tim { index: u8, bits: u8, channels: u8, advanced: bool },
-    Iwdg,
-    F4Pwr,
-    /// RTC with calendar, alarms, wake-up timer and backup registers.
-    F4Rtc,
-    /// DMA controller with eight streams; controller number.
-    F4Dma { index: u8 },
-    F4Dbgmcu,
-    /// ADC1 with its common registers (F4 layout).
-    F4Adc,
-    F4Crc,
-    F4Wwdg,
-    /// Random number generator (deterministic).
-    F4Rng,
+    /// A register model the ST-lineage families share.
+    St(crate::st::Block),
+    /// A block only the STM32F4 has.
+    F4(crate::f4::Block),
     /// A peripheral of the STM32F0 family.
     F0(crate::f0::Kind),
     /// A block of the GD32F30x family with a model of its own.
     Gd32F30x(crate::gd32f30x::Block),
     /// A block of the RTL8762C.
     Rtl(crate::rtl8762c::Kind),
-}
-
-impl Model {
-    /// Order of a system reset: timers first, so their pins stop before the
-    /// GPIO ports return to inputs; the clock controller last, so the other
-    /// models see the reset clock tree only after their own reset.
-    pub fn reset_order(&self) -> u8 {
-        match self {
-            Model::Tim { .. } => 0,
-            Model::GpioV2 { .. } => 2,
-            Model::F4Rcc => 3,
-            Model::F0(k) => k.reset_order(),
-            Model::Gd32F30x(b) => b.reset_order(),
-            _ => 1,
-        }
-    }
 }
 
 #[derive(Clone, Copy, Debug)]

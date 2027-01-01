@@ -7,6 +7,7 @@
 
 use crate::st::Clocks;
 use super::*;
+use crate::st::Block as St;
 use crate::gd32f30x::{rcu, Block};
 
 const AHB: u8 = rcu::AHB as u8;
@@ -52,7 +53,7 @@ static TIMER_PINS: &[TimPin] = &[
 const fn timer(index: u8) -> Model {
     let advanced = index == 1 || index == 8;
     let channels = if index == 6 || index == 7 { 0 } else { 4 };
-    Model::Tim { index, bits: 16, channels, advanced }
+    Model::St(St::Tim { index, bits: 16, channels, advanced })
 }
 const fn gd(b: Block) -> Model {
     Model::Gd32F30x(b)
@@ -89,17 +90,17 @@ static PERIPHS: &[PeriphDesc] = &[
     p("FWDGT", gd(Block::Fwdgt), 0x4000_3000, 0x400, &[]),
     p("SPI1", gd(Block::Spi { index: 2 }), 0x4000_3800, 0x400, &[36]),
     p("SPI2", gd(Block::Spi { index: 3 }), 0x4000_3C00, 0x400, &[51]),
-    p("USART1", Model::UsartV1 { index: 2 }, 0x4000_4400, 0x400, &[38]),
-    p("USART2", Model::UsartV1 { index: 3 }, 0x4000_4800, 0x400, &[39]),
-    p("UART3", Model::UsartV1 { index: 4 }, 0x4000_4C00, 0x400, &[52]),
-    p("UART4", Model::UsartV1 { index: 5 }, 0x4000_5000, 0x400, &[53]),
+    p("USART1", Model::St(St::Usart { index: 2 }), 0x4000_4400, 0x400, &[38]),
+    p("USART2", Model::St(St::Usart { index: 3 }), 0x4000_4800, 0x400, &[39]),
+    p("UART3", Model::St(St::Usart { index: 4 }), 0x4000_4C00, 0x400, &[52]),
+    p("UART4", Model::St(St::Usart { index: 5 }), 0x4000_5000, 0x400, &[53]),
     p("I2C0", gd(Block::I2c { index: 1 }), 0x4000_5400, 0x400, &[31, 32]),
     p("I2C1", gd(Block::I2c { index: 2 }), 0x4000_5800, 0x400, &[33, 34]),
     p("BKP", gd(Block::Bkp), 0x4000_6C00, 0x400, &[]),
     p("PMU", gd(Block::Pmu), 0x4000_7000, 0x400, &[]),
     // APB2
     p("AFIO", gd(Block::Afio), 0x4001_0000, 0x400, &[]),
-    p("EXTI", Model::Exti { lines: 19 }, 0x4001_0400, 0x400, &[]),
+    p("EXTI", Model::St(St::Exti { lines: 19 }), 0x4001_0400, 0x400, &[]),
     p("GPIOA", gd(Block::Gpio { port: 0 }), 0x4001_0800, 0x400, &[]),
     p("GPIOB", gd(Block::Gpio { port: 1 }), 0x4001_0C00, 0x400, &[]),
     p("GPIOC", gd(Block::Gpio { port: 2 }), 0x4001_1000, 0x400, &[]),
@@ -112,7 +113,7 @@ static PERIPHS: &[PeriphDesc] = &[
     p("TIMER0", timer(1), 0x4001_2C00, 0x400, &[25, 27]),
     p("SPI0", gd(Block::Spi { index: 1 }), 0x4001_3000, 0x400, &[35]),
     p("TIMER7", timer(8), 0x4001_3400, 0x400, &[44, 46]),
-    p("USART0", Model::UsartV1 { index: 1 }, 0x4001_3800, 0x400, &[37]),
+    p("USART0", Model::St(St::Usart { index: 1 }), 0x4001_3800, 0x400, &[37]),
     // AHB
     p("DMA0", gd(Block::Dma { index: 0 }), 0x4002_0000, 0x400, &[11, 12, 13, 14, 15, 16, 17]),
     p("DMA1", gd(Block::Dma { index: 1 }), 0x4002_0400, 0x400, &[56, 57, 58, 59, 59]),

@@ -22,6 +22,7 @@ use cortexsim_core::chip::{ChipDesc, Model, GD32F303RC, GD32F303RE, STM32F030C8,
 use cortexsim_core::f0;
 use cortexsim_core::f4::rcc::{CSR_IWDGRSTF, CSR_PINRSTF, CSR_SFTRSTF};
 use cortexsim_core::mcu::{Mcu, Stop};
+use cortexsim_core::st;
 use cortexsim_core::system::System;
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -457,7 +458,7 @@ impl Product {
 
     /// Base address of a UART by its number.
     fn uart_base(&self, index: usize) -> u32 {
-        let found = self.chip.periphs.iter().find(|d| matches!(d.model, Model::UsartV1 { index: i } | Model::F0(f0::Kind::Usart { index: i }) if i as usize == index));
+        let found = self.chip.periphs.iter().find(|d| matches!(d.model, Model::St(st::Block::Usart { index: i }) | Model::F0(f0::Kind::Usart { index: i }) if i as usize == index));
         found.expect("a UART of the chip").base
     }
 }

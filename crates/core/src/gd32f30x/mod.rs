@@ -35,6 +35,7 @@ use std::collections::BTreeMap;
 
 use crate::chip::{ChipDesc, Model, PeriphDesc};
 use crate::soc::dma::Beat;
+use crate::st::Block as St;
 use crate::peripherals::Peripheral;
 use crate::system::System;
 
@@ -243,9 +244,9 @@ pub fn build(block: Block, d: &PeriphDesc, chip: &'static ChipDesc) -> Box<dyn P
 /// Put a model of a GD32F30x chip behind its clock gate.
 pub fn adapt(d: &PeriphDesc, chip: &'static ChipDesc, inner: Box<dyn Peripheral>) -> Box<dyn Peripheral> {
     let (extra, narrow): (Extra, fn(u32, u8) -> bool) = match d.model {
-        Model::UsartV1 { index } => (Extra::Usart { index }, data_at_4),
-        Model::Tim { index, channels, advanced, .. } => (Extra::Timer { index, channels, advanced }, half),
-        Model::Exti { .. } => (Extra::Exti, word_only),
+        Model::St(St::Usart { index }) => (Extra::Usart { index }, data_at_4),
+        Model::St(St::Tim { index, channels, advanced, .. }) => (Extra::Timer { index, channels, advanced }, half),
+        Model::St(St::Exti { .. }) => (Extra::Exti, word_only),
         Model::Gd32F30x(b) => (
             Extra::None,
             match b {

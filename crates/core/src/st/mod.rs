@@ -4,6 +4,7 @@
 //!
 //! New code of this repository.
 
+mod block;
 mod clock;
 pub mod dbgmcu;
 pub mod dma;
@@ -15,6 +16,7 @@ pub mod signals;
 pub mod tim;
 pub mod usart;
 
+pub use block::Block;
 pub use clock::{ClockTree, Clocks, Domain};
 pub use hub::{Hooks, StHub};
 

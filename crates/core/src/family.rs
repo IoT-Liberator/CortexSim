@@ -5,7 +5,7 @@
 //!
 //! New code of this repository.
 
-use crate::chip::{ChipDesc, Family, PeriphDesc, Region};
+use crate::chip::{ChipDesc, Family, Model, PeriphDesc, Region};
 use crate::peripherals::{Peripheral, Peripherals};
 use crate::st::{Hooks, PortState};
 use crate::system::System;
@@ -108,5 +108,32 @@ pub(crate) fn of(family: Family) -> &'static dyn Descriptor {
         Family::Stm32F0 => &crate::f0::Stm32F0,
         Family::Gd32F30x => &crate::gd32f30x::Gd32F30x,
         Family::Rtl8762c => &crate::rtl8762c::Rtl8762c,
+    }
+}
+
+/// The block lists of the families, for what is done with any block.
+impl Model {
+    /// Order of a system reset: timers first, so their pins stop before the
+    /// GPIO ports return to inputs; the clock controller last, so the other
+    /// models see the reset clock tree only after their own reset.
+    pub fn reset_order(&self) -> u8 {
+        match self {
+            Model::St(b) => b.reset_order(),
+            Model::F4(b) => b.reset_order(),
+            Model::F0(k) => k.reset_order(),
+            Model::Gd32F30x(b) => b.reset_order(),
+            Model::Rtl(_) => 1,
+        }
+    }
+
+    /// The model of the window `d` of `chip`, for the bus `ps`.
+    pub(crate) fn build(self, d: &PeriphDesc, chip: &'static ChipDesc, ps: &Peripherals) -> Box<dyn Peripheral> {
+        match self {
+            Model::St(b) => b.build(d, chip.idcode, ps.policies.timers_run_with_zero_reload),
+            Model::F4(b) => b.build(d),
+            Model::F0(k) => crate::f0::build(k, d, chip),
+            Model::Gd32F30x(b) => crate::gd32f30x::build(b, d, chip),
+            Model::Rtl(k) => crate::rtl8762c::build(k, d, &ps.rtl),
+        }
     }
 }

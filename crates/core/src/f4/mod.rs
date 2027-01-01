@@ -12,6 +12,7 @@
 //!
 //! New code of this repository.
 
+mod block;
 pub mod rcc;
 pub mod flash;
 pub mod dma;
@@ -27,6 +28,7 @@ pub mod extra;
 #[cfg(test)]
 mod tests;
 
+pub use block::Block;
 pub(crate) use family::Stm32F4;
 
 pub use crate::soc::device::{I2cDevice, I2cError, I2cFault, I2cRef, SpiDevice, SpiRef, UartByte};
