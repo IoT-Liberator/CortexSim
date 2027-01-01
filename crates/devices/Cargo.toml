@@ -7,4 +7,9 @@ publish = false
 description = "Component models for cortexsim-core: sensors, memories, displays and instruments"
 
 [dependencies]
-cortexsim-core = { path = "../core" }
+# Models see a chip only through `soc` and `board`, which every build of the
+# core has: no family is asked for here. The consumer chooses the chips.
+cortexsim-core = { path = "../core", default-features = false }
+
+[dev-dependencies]
+cortexsim-core = { path = "../core", default-features = false, features = ["stm32f4"] }

@@ -7,4 +7,7 @@ publish = false
 description = "Hosting a board on cortexsim-core: ELF loading, defmt logs, reset semantics, co-simulation"
 
 [dependencies]
-cortexsim-core = { path = "../core" }
+# The co-simulation reaches the ST-lineage USARTs (`p.st`) and tells the
+# STM32F4's reset flags apart, so it needs `stm32f4`, which brings both.
+# Other families serve as soon as the consumer enables them.
+cortexsim-core = { path = "../core", default-features = false, features = ["stm32f4"] }
