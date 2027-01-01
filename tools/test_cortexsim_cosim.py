@@ -73,12 +73,18 @@ class ClientAlone(unittest.TestCase):
 
 @unittest.skipUnless(SERVER and PROBE, 'CORTEXSIM_COSIM and CORTEXSIM_COSIM_PROBE are not set')
 class WithTheEmulator(unittest.TestCase):
+    # The board under test and what a suite for another one overrides: its
+    # name, the 16 bytes its EEPROM starts with at 0x20 and the input that
+    # drives the contact the probe reads (PB4).
+    BOARD = 'synthetic'
+    EEPROM_AT_0X20 = b'\xff' * 16
+    CONTACT = 'contact_open'
     SECTOR = 0x08010000
 
     def setUp(self):
         self.c = Cosim(SERVER)
         self.addCleanup(self.c.close)
-        self.c.open('synthetic', [elf(PROBE)])
+        self.c.open(self.BOARD, [elf(PROBE)])
 
     def ask(self, content, ms=2):
         self.c.send(1, content)
@@ -106,7 +112,7 @@ class WithTheEmulator(unittest.TestCase):
 
     def test_small_steps_give_the_same_bytes_at_the_same_times(self):
         def run(step_us):
-            self.c.open('synthetic', [elf(PROBE)])
+            self.c.open(self.BOARD, [elf(PROBE)])
             self.c.send(1, b'hello', at_ns=1_234_000)
             for _ in range(4000 // step_us):
                 self.c.run_us(step_us)
@@ -189,7 +195,7 @@ class WithTheEmulator(unittest.TestCase):
         self.assertTrue(1_000_000 > self.c.resets[0].ns > 0)
 
     def test_an_application_without_its_loader_stays_halted_after_a_reset(self):
-        self.c.open('synthetic', [elf(PROBE)], after_reset='halt')
+        self.c.open(self.BOARD, [elf(PROBE)], after_reset='halt')
         self.assertEqual(self.ask(b'R'), b'C')
         self.assertTrue(self.c.halted)
         self.c.power_cut()
@@ -209,7 +215,7 @@ class WithTheEmulator(unittest.TestCase):
         self.assertEqual(self.c.take(1)[-1:], b'C')
 
     def test_strict_accesses_can_be_listed_instead(self):
-        self.c.open('synthetic', [elf(PROBE)], stop_on_strict=False)
+        self.c.open(self.BOARD, [elf(PROBE)], stop_on_strict=False)
         self.assertEqual(self.ask(b'Xa'), b'Ca')
         self.assertEqual([int(s['addr'], 16) & ~3 for s in self.c.strict], [0x30000000])
 
@@ -238,7 +244,7 @@ class WithTheEmulator(unittest.TestCase):
 
     def test_the_eeprom(self):
         size = 8192
-        self.assertEqual(self.c.eeprom_read(0x20, 16), b'\xff' * 16)
+        self.assertEqual(self.c.eeprom_read(0x20, 16), self.EEPROM_AT_0X20)
         self.c.eeprom_write(size - 2, b'\1\2')
         self.c.power_cut()
         self.assertEqual(self.c.eeprom_read(size - 3, 3), b'\xff\1\2')
@@ -247,21 +253,24 @@ class WithTheEmulator(unittest.TestCase):
         self.assertEqual(self.c.eeprom_counts()['data_writes'], 0)
         self.fails('request', self.c.eeprom_read, size)
         self.fails('request', self.c.eeprom_write, size - 1, b'ab')
-        self.c.open('synthetic', [elf(PROBE)], eeprom=bytes(size))
+        self.c.open(self.BOARD, [elf(PROBE)], eeprom=bytes(size))
         self.assertEqual(self.c.eeprom_read(7), b'\0')
-        self.fails('request', self.c.open, 'synthetic', [elf(PROBE)], eeprom=b'short')
+        self.fails('request', self.c.open, self.BOARD, [elf(PROBE)], eeprom=b'short')
 
     def test_keys_contacts_and_values(self):
         self.assertEqual(self.ask(b'D'), b'C0')
-        self.c.set('contact_open', True)
+        self.c.set(self.CONTACT, True)
         self.assertEqual(self.ask(b'D'), b'1')
-        self.c.set('contact_open', False)
+        self.c.set(self.CONTACT, False)
         self.assertEqual(self.ask(b'D'), b'0')
         for name in self.c.board['inputs']:
             self.c.set(name, 1)
-        self.fails('request', self.c.set, 'contact_open', 2)
+        self.fails('request', self.c.set, self.CONTACT, 2)
         self.fails('request', self.c.set, 'temperature_deci_c', 100000)
         self.fails('request', self.c.set, 'lid', 1)
+        self.check_values_with_every_input_at_1()
+
+    def check_values_with_every_input_at_1(self):
         self.c.run_ms(1)
         values = self.c.get()
         self.assertEqual((values['contact_open'], values['temperature_deci_c']), (1, 1))
@@ -269,22 +278,22 @@ class WithTheEmulator(unittest.TestCase):
     def test_images(self):
         # A flat image, and one put together from parts, run like the ELF.
         flat = self.c.read(0x08000000, 0x4000)
-        self.c.open('synthetic', [data(flat, 0x08000000)])
+        self.c.open(self.BOARD, [data(flat, 0x08000000)])
         self.assertEqual(self.ask(b'a'), b'Ca')
-        self.c.open('synthetic', [data(flat, 0x08000000), data(b'\x55', self.SECTOR)])
+        self.c.open(self.BOARD, [data(flat, 0x08000000), data(b'\x55', self.SECTOR)])
         self.assertEqual(self.ask(b'P'), b'C\x55')
-        self.fails('load', self.c.open, 'synthetic', [binary('/nonexistent', 0x08000000)])
-        self.fails('load', self.c.open, 'synthetic', [elf(__file__)])
-        self.fails('load', self.c.open, 'synthetic', [data(b'\0' * 8, 0x0807FFFF)])
-        self.fails('load', self.c.open, 'synthetic', [data(b'\0' * 8, 0x08010000)])
-        self.fails('load', self.c.open, 'synthetic', [])
+        self.fails('load', self.c.open, self.BOARD, [binary('/nonexistent', 0x08000000)])
+        self.fails('load', self.c.open, self.BOARD, [elf(__file__)])
+        self.fails('load', self.c.open, self.BOARD, [data(b'\0' * 8, 0x0807FFFF)])
+        self.fails('load', self.c.open, self.BOARD, [data(b'\0' * 8, 0x08010000)])
+        self.fails('load', self.c.open, self.BOARD, [])
         self.fails('request', self.c.open, 'toaster', [])
         # A refused open leaves the unit that was there.
         self.assertEqual(self.ask(b'a'), b'a')
 
     def test_the_fifo_option_keeps_what_the_part_would_lose(self):
         for fifo, got in (None, b'Cq'), ([1], b'Cqwerty'):
-            self.c.open('synthetic', [elf(PROBE)], rx_fifo=fifo)
+            self.c.open(self.BOARD, [elf(PROBE)], rx_fifo=fifo)
             self.c.run_ms(1)
             self.c.trap(0x20000100)
             self.c.reset()
@@ -302,7 +311,7 @@ class WithTheEmulator(unittest.TestCase):
         host, port = server.stdout.readline().split()[-1].rsplit(':', 1)
         self.assertEqual(host, '127.0.0.1')
         with Cosim(address=(host, int(port))) as c:
-            c.open('synthetic', [elf(PROBE)])
+            c.open(self.BOARD, [elf(PROBE)])
             c.run_ms(1)
             self.assertEqual(c.take(1), b'C')
         self.assertEqual(server.wait(timeout=10), 0)
