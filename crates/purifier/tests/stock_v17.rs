@@ -82,7 +82,7 @@ fn feeds_the_watchdog_and_keeps_the_rtc_running() {
 #[test]
 fn reads_the_filter_tag_behind_its_password() {
     let Some(mut s) = prepare_flash(VAR) else { return };
-    s.b.rfid.borrow_mut().tag = Some(cortexsim_purifier::devices::Ntag::new([0x04, 0x31, 0x41, 0x59, 0x26, 0x53, 0x58], cortexsim_purifier::devices::Password::Any));
+    s.b.rfid.borrow_mut().tag = Some(cortexsim_purifier::devices::filter_tag([0x04, 0x31, 0x41, 0x59, 0x26, 0x53, 0x58], cortexsim_purifier::devices::Password::Any));
     s.run_ms(12_000);
     assert_eq!(s.host_set(2, 2, "true"), 0);
     s.run_ms(10_000);

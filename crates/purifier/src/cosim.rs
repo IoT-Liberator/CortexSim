@@ -3,7 +3,7 @@
 //! implements the trait and adds its line to [`BOARDS`].
 
 use crate::board::{AfterReset, Board, Options, SLOT_VTOR, SYNTHETIC_TAG_UID};
-use crate::devices::{Ee24, Ntag, Password};
+use crate::devices::{filter_tag, Ee24, Ntag, Password};
 use crate::elf::Elf;
 use crate::product::{Display, Product, ProductBoard, ProductOptions, MB4, MB4A, MB5, MB5A, MEB1, RMB1, VB4, ZA1};
 use cortexsim_core::chip::Family;
@@ -117,7 +117,7 @@ fn fit_filter(tag: &mut Option<Ntag>, taken_out: &mut Option<Ntag>, fitted: bool
     if !fitted {
         *taken_out = tag.take().or(taken_out.take());
     } else if tag.is_none() {
-        *tag = Some(taken_out.take().unwrap_or_else(|| Ntag::new(SYNTHETIC_TAG_UID, Password::Any)));
+        *tag = Some(taken_out.take().unwrap_or_else(|| filter_tag(SYNTHETIC_TAG_UID, Password::Any)));
     }
 }
 

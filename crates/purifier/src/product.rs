@@ -14,7 +14,7 @@ use crate::devices::fan::{Fan, FanParams};
 use crate::devices::led_digits::Wires;
 use crate::devices::switch::Switch;
 use crate::devices::{
-    clrc663, touch_keys, Chime, Clrc663, Device, Ee24, Io, LedDigits, Ntag, Password, Pms, PwmOut, Sgp30, Sht3x, Sht4x, Ssd1320, Ssd1327, TouchKeys, UartPeer,
+    clrc663, filter_tag, touch_keys, Chime, Clrc663, Device, Ee24, Io, LedDigits, Ntag, Password, Pms, PwmOut, Sgp30, Sht3x, Sht4x, Ssd1320, Ssd1327, TouchKeys, UartPeer,
 };
 use crate::elf::{Elf, Segment};
 use crate::miio::MiioHost;
@@ -669,7 +669,7 @@ impl ProductBoard {
         let ee = Rc::new(RefCell::new(memory));
         let rfid = (opts.reader && p.reader_reset != NONE).then(|| Rc::new(RefCell::new(Clrc663::new(p.reader_reset))));
         if let (Some(r), true) = (&rfid, opts.filter_tag) {
-            r.borrow_mut().tag = Some(Ntag::new(SYNTHETIC_TAG_UID, Password::Any));
+            r.borrow_mut().tag = Some(filter_tag(SYNTHETIC_TAG_UID, Password::Any));
         }
         let sht3x = (p.climate == Some(Climate::Sht3x)).then(|| Rc::new(RefCell::new(Sht3x::new())));
         let sht4x = (p.climate == Some(Climate::Sht4x)).then(|| Rc::new(RefCell::new(Sht4x::new())));

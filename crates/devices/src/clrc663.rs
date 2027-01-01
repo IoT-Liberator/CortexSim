@@ -1,19 +1,16 @@
-//! Filter RFID: a CLRC663-family reader on I2C (0x28 on the 3H) and an
-//! NTAG213 in its field, as far as the 3H firmware uses them.
+//! CLRC663-family RFID reader on I2C with an NTAG213 ([`Ntag`]) in its
+//! field, as far as a host uses them for a password-protected tag.
 //!
 //! What each part rests on:
 //!
 //! | Behaviour | Source |
 //! |---|---|
-//! | Address 0x28, Version (0x7F) = 0x18, ACK only with the reset line low | bench (firmware repository, DRIVER_RFID.md) |
-//! | Register access: register number, STOP, then a 1-byte read | bench |
-//! | NTAG213, ATQA 44 00, SAK 00, 7-byte UID, CC E1 10 12 00 | bench |
+//! | Address 0x28 ([`ADDRESS`], interface address pins low), Version (0x7F) = 0x18, ACK only with the reset line low | datasheet; observed on hardware |
+//! | Register access: register number, STOP, then a 1-byte read | observed on hardware |
 //! | Register map (Command 0x00, FIFOControl 0x02, FIFOLength 0x04, FIFOData 0x05, IRQ0 0x06, IRQ1 0x07, Error 0x0A, DrvMod 0x28, TxCrcPreset 0x2C, RxCrcCon 0x2D, TxDataNum 0x2E) | datasheet only |
 //! | IRQ0/IRQ1 bit 7 selects set or clear of the bits written | datasheet only |
 //! | Commands Idle, Transceive, LoadProtocol, SoftReset; Error cleared when a command starts | datasheet only |
-//! | A 4-bit answer raises ErrIRq with MinFrameErr (0x10), its bits left in the FIFO | firmware driver (as v17 reads it) and datasheet |
-//! | ISO/IEC 14443-3 A states, cascade levels, BCC, CRC_A | ISO/IEC 14443-3 |
-//! | NTAG READ / WRITE / PWD_AUTH, AUTH0, PROT, PWD/PACK read as 0, NAK codes | NTAG213 datasheet only |
+//! | A 4-bit answer raises ErrIRq with MinFrameErr (0x10), its bits left in the FIFO | datasheet, and as a host driver reads it |
 //! | Air times: 128/fc per bit, 9 bits per byte, FDT 1172/fc; WRITE 4.1 ms | ISO/IEC 14443-2/3, NTAG213 datasheet; not measured |
 //! | Timers T0-T3: control 0x0F + 5n (StopRx: stops after the first 4 bits received; start after Tx, AutoRestart, clock 13.56 MHz, 211.875 kHz or another timer), reload, start and stop by TControl 0x0E, underflow flag n in IRQ1 | datasheet only |
 //! | CRC units: TxCrcPreset 0x2C, RxCrcCon 0x2D (enable, invert, type, preset, RxForceCRCWrite), 0x18 after a reset; IntegErr (0x01) and ErrIRQ for a wrong CRC | datasheet only |
@@ -21,19 +18,18 @@
 //! | IRQ1 bit 6 (GlobalIRQ) reads as the OR of the enabled flags | INFERRED |
 //! | LoadProtocol and SoftReset durations | placeholders (`load_us`, 0) |
 //!
-//! The 3H firmware leaves the CRC units off and computes CRC_A itself.
-//! They know the 16-bit CRC with its fixed presets; a frame under any
-//! other setting is kept in [`Clrc663::unmodelled`] and goes without CRC.
+//! A host may leave the CRC units off and compute CRC_A itself. The units
+//! know the 16-bit CRC with its fixed presets; a frame under any other
+//! setting is kept in [`Clrc663::unmodelled`] and goes without CRC.
 //!
-//! Not modelled: the timers' counter values and other start
-//! conditions, collisions, AUTHLIM, the
-//! originality signature, a combined write-read (the bench saw wrong
-//! values; the firmware never does it).
+//! The tag is [`Clrc663::tag`]: the consumer puts one in, takes it out or
+//! replaces it at any time.
 //!
-//! The tag's password is the test's: [`Password::Any`] accepts the first
-//! PWD_AUTH and keeps it, so the firmware's own derivation is exercised
-//! without this repository holding it; [`Password::Fixed`] refuses others.
+//! Not modelled: the timers' counter values and other start conditions,
+//! collisions, a combined write-read (a real part gave wrong values to
+//! one).
 
+use super::ntag213::{Answer, Ntag};
 use cortexsim_core::f4::{F4Hub, I2cDevice};
 use cortexsim_core::system::System;
 use std::collections::VecDeque;
@@ -123,216 +119,12 @@ struct Due {
     fifo: Vec<u8>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Password {
-    /// Accept the first PWD_AUTH and keep that password.
-    Any,
-    Fixed([u8; 4]),
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum TagState {
-    Idle,
-    Ready1,
-    Ready2,
-    Active,
-    Authenticated,
-    Halt,
-}
-
-/// NTAG213: 45 pages of 4 bytes.
-pub struct Ntag {
-    pub pages: [[u8; 4]; 45],
-    pub password: Password,
-    pub pack: [u8; 2],
-    state: TagState,
-    // Observations.
-    pub reads: u64,
-    pub writes: Vec<(u8, [u8; 4])>,
-    pub auths: u64,
-    pub failed_auths: u64,
-}
-
-pub const PAGE_CFG0: usize = 0x29;
-pub const PAGE_ACCESS: usize = 0x2A;
-pub const PAGE_PWD: usize = 0x2B;
-pub const PAGE_PACK: usize = 0x2C;
-
-/// A tag answer: bytes, or a 4-bit ACK/NAK; after a delay.
-#[derive(Clone, Debug, PartialEq, Eq)]
-enum Answer {
-    Bytes(Vec<u8>),
-    Nibble(u8),
-}
-
-impl Ntag {
-    /// A tag with `uid` (7 bytes, the first the maker code), user pages
-    /// from 4 on protected for reading and writing by `password`.
-    pub fn new(uid: [u8; 7], password: Password) -> Self {
-        let mut pages = [[0u8; 4]; 45];
-        let bcc0 = 0x88 ^ uid[0] ^ uid[1] ^ uid[2];
-        let bcc1 = uid[3] ^ uid[4] ^ uid[5] ^ uid[6];
-        pages[0] = [uid[0], uid[1], uid[2], bcc0];
-        pages[1] = [uid[3], uid[4], uid[5], uid[6]];
-        pages[2] = [bcc1, 0x48, 0x00, 0x00];
-        pages[3] = [0xE1, 0x10, 0x12, 0x00];
-        pages[PAGE_CFG0] = [0x04, 0x00, 0x00, 0x04]; // AUTH0 = 4
-        pages[PAGE_ACCESS] = [0x80, 0x05, 0x00, 0x00]; // PROT: read and write
-        if let Password::Fixed(p) = password {
-            pages[PAGE_PWD] = p;
-        }
-        Ntag { pages, password, pack: [0x80, 0x80], state: TagState::Idle, reads: 0, writes: Vec::new(), auths: 0, failed_auths: 0 }
-    }
-    pub fn uid(&self) -> [u8; 7] {
-        let (a, b) = (self.pages[0], self.pages[1]);
-        [a[0], a[1], a[2], b[0], b[1], b[2], b[3]]
-    }
-    /// A little-endian word at `page` (as the 3H keeps the filter use).
-    pub fn word(&self, page: usize) -> u32 {
-        u32::from_le_bytes(self.pages[page])
-    }
-    pub fn set_word(&mut self, page: usize, v: u32) {
-        self.pages[page] = v.to_le_bytes();
-    }
-    fn auth0(&self) -> usize {
-        self.pages[PAGE_CFG0][3] as usize
-    }
-    fn read_protected(&self) -> bool {
-        self.pages[PAGE_ACCESS][0] & 0x80 != 0
-    }
-    fn authenticated(&self) -> bool {
-        self.state == TagState::Authenticated
-    }
-    /// The field went off: the tag loses power and its state.
-    fn power_off(&mut self) {
-        self.state = TagState::Idle;
-    }
-
-    /// One frame from the reader (`bits` valid bits in the last byte, 0
-    /// for 8). None: no answer.
-    fn frame(&mut self, f: &[u8], bits: u8) -> Option<Answer> {
-        use TagState::*;
-        let crc_ok = |f: &[u8]| f.len() >= 3 && crc_a(&f[..f.len() - 2]) == [f[f.len() - 2], f[f.len() - 1]];
-        if bits == 7 && f.len() == 1 {
-            let wake = match f[0] {
-                0x26 => matches!(self.state, Idle),
-                0x52 => matches!(self.state, Idle | Halt),
-                _ => false,
-            };
-            if wake {
-                self.state = Ready1;
-                return Some(Answer::Bytes(vec![0x44, 0x00]));
-            }
-            return None;
-        }
-        let uid = self.uid();
-        let cl = |sel: u8| -> [u8; 5] {
-            if sel == 0x93 {
-                [0x88, uid[0], uid[1], uid[2], 0x88 ^ uid[0] ^ uid[1] ^ uid[2]]
-            } else {
-                [uid[3], uid[4], uid[5], uid[6], uid[3] ^ uid[4] ^ uid[5] ^ uid[6]]
-            }
-        };
-        match (self.state, f) {
-            (Ready1, [0x93, 0x20]) | (Ready2, [0x95, 0x20]) => Some(Answer::Bytes(cl(f[0]).to_vec())),
-            (Ready1 | Ready2, [sel @ (0x93 | 0x95), 0x70, ..]) if f.len() == 9 => {
-                let level_ok = (self.state == Ready1) == (*sel == 0x93);
-                if !level_ok || !crc_ok(f) || f[2..7] != cl(*sel) {
-                    self.state = Idle;
-                    return None;
-                }
-                let sak = if *sel == 0x93 {
-                    self.state = Ready2;
-                    0x04
-                } else {
-                    self.state = Active;
-                    0x00
-                };
-                let c = crc_a(&[sak]);
-                Some(Answer::Bytes(vec![sak, c[0], c[1]]))
-            }
-            (Active | Authenticated, [0x50, 0x00, ..]) => {
-                self.state = Halt;
-                None
-            }
-            (Active | Authenticated, [0x30, page, _, _]) => {
-                if !crc_ok(f) {
-                    return Some(Answer::Nibble(0x1));
-                }
-                let page = *page as usize;
-                if page >= self.pages.len() {
-                    self.state = Idle;
-                    return Some(Answer::Nibble(0x0));
-                }
-                if self.read_protected() && page >= self.auth0() && !self.authenticated() {
-                    self.state = Idle;
-                    return Some(Answer::Nibble(0x0));
-                }
-                self.reads += 1;
-                let mut data = Vec::with_capacity(18);
-                for i in 0..4 {
-                    let p = (page + i) % self.pages.len();
-                    let hidden = p == PAGE_PWD || p == PAGE_PACK
-                        || (self.read_protected() && p >= self.auth0() && !self.authenticated());
-                    data.extend_from_slice(if hidden { &[0; 4] } else { &self.pages[p] });
-                }
-                let c = crc_a(&data);
-                data.extend_from_slice(&c);
-                Some(Answer::Bytes(data))
-            }
-            (Active | Authenticated, [0xA2, page, d0, d1, d2, d3, _, _]) => {
-                if !crc_ok(f) {
-                    return Some(Answer::Nibble(0x1));
-                }
-                let page = *page as usize;
-                let allowed = (2..self.pages.len()).contains(&page) && (page < self.auth0() || self.authenticated());
-                if !allowed {
-                    self.state = Idle;
-                    return Some(Answer::Nibble(0x0));
-                }
-                let data = [*d0, *d1, *d2, *d3];
-                self.pages[page] = data;
-                self.writes.push((page as u8, data));
-                Some(Answer::Nibble(0xA))
-            }
-            (Active | Authenticated, [0x1B, p0, p1, p2, p3, _, _]) => {
-                if !crc_ok(f) {
-                    return Some(Answer::Nibble(0x1));
-                }
-                let given = [*p0, *p1, *p2, *p3];
-                let ok = match self.password {
-                    Password::Any => {
-                        self.password = Password::Fixed(given);
-                        self.pages[PAGE_PWD] = given;
-                        true
-                    }
-                    Password::Fixed(p) => p == given,
-                };
-                if ok {
-                    self.auths += 1;
-                    self.state = Authenticated;
-                    let c = crc_a(&self.pack);
-                    Some(Answer::Bytes(vec![self.pack[0], self.pack[1], c[0], c[1]]))
-                } else {
-                    self.failed_auths += 1;
-                    self.state = Idle;
-                    Some(Answer::Nibble(0x0))
-                }
-            }
-            _ => {
-                // Anything else outside the protocol: back to IDLE, silent.
-                if self.state != Halt {
-                    self.state = Idle;
-                }
-                None
-            }
-        }
-    }
-}
-
 pub struct Clrc663 {
     /// The reset (power-down) line: (port, pin), active high.
     pub reset: (u8, u8),
+    /// The tag in the field. One taken out keeps what is written on it; its
+    /// protocol state (selected, authenticated) ends when the field goes
+    /// off while it is present.
     pub tag: Option<Ntag>,
     /// LoadProtocol time (placeholder).
     pub load_us: u64,
@@ -634,75 +426,14 @@ impl I2cDevice for Clrc663 {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    const UID: [u8; 7] = [0x04, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66];
-
-    fn select(t: &mut Ntag) {
-        assert_eq!(t.frame(&[0x26], 7), Some(Answer::Bytes(vec![0x44, 0x00])));
-        let Some(Answer::Bytes(cl1)) = t.frame(&[0x93, 0x20], 0) else { panic!() };
-        assert_eq!(cl1[0], 0x88);
-        let mut f = vec![0x93, 0x70];
-        f.extend_from_slice(&cl1);
-        f.extend_from_slice(&crc_a(&f));
-        let Some(Answer::Bytes(sak)) = t.frame(&f, 0) else { panic!() };
-        assert_eq!(sak[0], 0x04);
-        let Some(Answer::Bytes(cl2)) = t.frame(&[0x95, 0x20], 0) else { panic!() };
-        let mut f = vec![0x95, 0x70];
-        f.extend_from_slice(&cl2);
-        f.extend_from_slice(&crc_a(&f));
-        let Some(Answer::Bytes(sak)) = t.frame(&f, 0) else { panic!() };
-        assert_eq!(sak[..1], [0x00]);
-        assert_eq!(crc_a(&sak[..1]), [sak[1], sak[2]]);
-    }
-
-    fn cmd(c: &[u8]) -> Vec<u8> {
-        let mut f = c.to_vec();
-        f.extend_from_slice(&crc_a(c));
-        f
-    }
+    use crate::ntag213::tests::{select, tag, UID};
+    use crate::ntag213::{NtagConfig, Password};
 
     #[test]
     fn crc_a_matches_iso_14443_examples() {
         // ISO/IEC 14443-3 Annex B: 00 00 -> A0 1E; 12 34 -> 26 CF.
         assert_eq!(crc_a(&[0x00, 0x00]), [0xA0, 0x1E]);
         assert_eq!(crc_a(&[0x12, 0x34]), [0x26, 0xCF]);
-    }
-
-    #[test]
-    fn protected_pages_need_the_password() {
-        let mut t = Ntag::new(UID, Password::Fixed([1, 2, 3, 4]));
-        t.set_word(8, 1234);
-        select(&mut t);
-        let Some(Answer::Bytes(p0)) = t.frame(&cmd(&[0x30, 0]), 0) else { panic!() };
-        assert_eq!(p0[..4], [0x04, 0x11, 0x22, 0x88 ^ 0x04 ^ 0x11 ^ 0x22]);
-        assert_eq!(t.frame(&cmd(&[0x30, 8]), 0), Some(Answer::Nibble(0)));
-        select(&mut t);
-        assert_eq!(t.frame(&cmd(&[0x1B, 9, 9, 9, 9]), 0), Some(Answer::Nibble(0)));
-        assert_eq!(t.failed_auths, 1);
-        select(&mut t);
-        assert!(matches!(t.frame(&cmd(&[0x1B, 1, 2, 3, 4]), 0), Some(Answer::Bytes(_))));
-        let Some(Answer::Bytes(p8)) = t.frame(&cmd(&[0x30, 8]), 0) else { panic!() };
-        assert_eq!(u32::from_le_bytes(p8[..4].try_into().unwrap()), 1234);
-        assert_eq!(t.frame(&cmd(&[0xA2, 8, 7, 0, 0, 0]), 0), Some(Answer::Nibble(0xA)));
-        assert_eq!(t.word(8), 7);
-    }
-
-    #[test]
-    fn any_password_is_learned_once() {
-        let mut t = Ntag::new(UID, Password::Any);
-        select(&mut t);
-        assert!(matches!(t.frame(&cmd(&[0x1B, 5, 6, 7, 8]), 0), Some(Answer::Bytes(_))));
-        assert_eq!(t.password, Password::Fixed([5, 6, 7, 8]));
-        t.power_off();
-        select(&mut t);
-        assert_eq!(t.frame(&cmd(&[0x1B, 1, 1, 1, 1]), 0), Some(Answer::Nibble(0)));
-    }
-
-    #[test]
-    fn a_bad_crc_is_refused() {
-        let mut t = Ntag::new(UID, Password::Any);
-        select(&mut t);
-        assert_eq!(t.frame(&[0x30, 4, 0, 0], 0), Some(Answer::Nibble(1)));
     }
 
     #[test]
@@ -735,7 +466,7 @@ mod tests {
         assert_eq!(r.read_reg(20_010 * PS_PER_US, 0x07), 0x46);
         assert_eq!(r.read_reg(20_010 * PS_PER_US, 0x0E), 0x40, "T1 ran once");
         // Started again by the end of a frame, stopped by its answer.
-        r.tag = Some(Ntag::new(UID, Password::Any));
+        r.tag = Some(tag());
         r.write_reg(0, 0x07, 0x7F);
         let t = 30_000 * PS_PER_US;
         for (reg, v) in [(0x28, 0x08), (0x2E, 0x0F), (0x05, 0x26), (0x00, 0x07)] {
@@ -751,7 +482,7 @@ mod tests {
     fn ready(ticks: u16) -> Clrc663 {
         let mut r = Clrc663::new((1, 8));
         r.was_in_reset = false;
-        r.tag = Some(Ntag::new(UID, Password::Any));
+        r.tag = Some(tag());
         let [hi, lo] = (ticks - 1).to_be_bytes();
         for (reg, v) in [(0x14, 0x90), (0x15, hi), (0x16, lo), (0x28, 0x08)] {
             r.write_reg(0, reg, v);
@@ -875,7 +606,7 @@ mod tests {
     fn a_transceive_answers_after_the_air_time() {
         let mut r = Clrc663::new((1, 8));
         r.was_in_reset = false;
-        r.tag = Some(Ntag::new(UID, Password::Any));
+        r.tag = Some(tag());
         r.write_reg(0, 0x28, 0x08);
         r.write_reg(0, 0x2E, 0x08 | 7);
         r.write_reg(0, 0x05, 0x26);
@@ -887,5 +618,31 @@ mod tests {
         assert_ne!(r.read_reg(t, 0x06) & IRQ0_RX, 0);
         assert_eq!(r.read_reg(t, 0x04), 2);
     }
-}
 
+    #[test]
+    fn a_tag_is_removed_replaced_and_put_back() {
+        const STEP: u64 = 10_000 * PS_PER_US;
+        /// Cycle the field, ask who is there: ATQA and the first UID level.
+        fn who(r: &mut Clrc663, t: u64) -> (Vec<u8>, Vec<u8>) {
+            r.write_reg(t, 0x28, 0x00);
+            r.write_reg(t, 0x28, 0x08);
+            send(r, t, &[0x26], 7);
+            let atqa = fifo(r, t + STEP / 2);
+            send(r, t + STEP / 2, &[0x93, 0x20], 0);
+            (atqa, fifo(r, t + STEP - 1))
+        }
+        let mut r = ready(1);
+        r.tag.as_mut().unwrap().set_word(8, 1234);
+        let first = who(&mut r, 0);
+        assert_eq!(first.0, [0x44, 0x00]);
+        assert_eq!(first.1[1..4], UID[..3]);
+        let out = r.tag.take().unwrap();
+        assert_eq!(who(&mut r, STEP), (vec![], vec![]));
+        let other = [0x04, 0x99, 0x88, 0x77, 0x66, 0x55, 0x44];
+        r.tag = Some(Ntag::new(other, Password::Any, NtagConfig::default()));
+        assert_eq!(who(&mut r, 2 * STEP).1[1..4], other[..3]);
+        r.tag = Some(out);
+        assert_eq!(who(&mut r, 3 * STEP), first);
+        assert_eq!(r.tag.as_ref().unwrap().word(8), 1234);
+    }
+}

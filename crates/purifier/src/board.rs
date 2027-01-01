@@ -6,7 +6,7 @@
 
 use crate::devices::fan::{Fan, FanParams};
 use crate::devices::switch::Switch;
-use crate::devices::{Clrc663, Device, Ee24, Io, Ntag, Password, Pms, PwmOut, Ssd1327, Sht3x, Touch};
+use crate::devices::{Clrc663, filter_tag, Device, Ee24, Io, Ntag, Password, Pms, PwmOut, Ssd1327, Sht3x, Touch};
 use crate::elf::Elf;
 use crate::miio::MiioHost;
 use cortexsim_core::chip::STM32F412RE;
@@ -182,7 +182,7 @@ impl Board {
         let ee = Rc::new(RefCell::new(eeprom_at_power_on()));
         let rfid = Rc::new(RefCell::new(Clrc663::new((1, 8))));
         if opts.filter_tag {
-            rfid.borrow_mut().tag = Some(Ntag::new(SYNTHETIC_TAG_UID, Password::Any));
+            rfid.borrow_mut().tag = Some(filter_tag(SYNTHETIC_TAG_UID, Password::Any));
         }
         if let Some(img) = &opts.eeprom {
             ee.borrow_mut().load(img);

@@ -1,17 +1,17 @@
 //! The filter tag. The
 //! firmware's rfid.rs against the CLRC663/NTAG213 model: what the bench
 //! established (address, reset line, register access, the tag) and what
-//! rests on the datasheets only is listed in devices/clrc663.rs.
+//! rests on the datasheets only is listed in cortexsim-devices (clrc663.rs, ntag213.rs).
 
 mod common;
 use common::*;
-use cortexsim_purifier::devices::{Ntag, Password};
+use cortexsim_purifier::devices::{filter_tag, Ntag, Password};
 
 const SIM: &str = "PEMU_APP3H_SIM_ELF";
 const UID: [u8; 7] = [0x04, 0x31, 0x41, 0x59, 0x26, 0x53, 0x58];
 
 fn with_tag(s: &mut Sim, password: Password, used: u32) {
-    let mut t = Ntag::new(UID, password);
+    let mut t = filter_tag(UID, password);
     t.set_word(8, used);
     t.pages[4] = *b"TEST";
     s.b.rfid.borrow_mut().tag = Some(t);
@@ -77,7 +77,7 @@ fn without_a_tag_the_reader_reports_none() {
 #[test]
 fn a_tag_with_a_fixed_password_is_read_with_the_derived_password() {
     let Some(mut s) = prepare_link(SIM) else { return };
-    let mut t = Ntag::new([0x04, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66], Password::Fixed([0xEC, 0x98, 0x05, 0xC8]));
+    let mut t = filter_tag([0x04, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66], Password::Fixed([0xEC, 0x98, 0x05, 0xC8]));
     t.set_word(8, 0);
     t.pages[4] = *b"TEST";
     s.b.rfid.borrow_mut().tag = Some(t);
