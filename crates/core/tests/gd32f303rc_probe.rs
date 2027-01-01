@@ -112,7 +112,7 @@ fn the_probe_observes_what_the_manual_says() {
     hub.uart_rx.borrow_mut()[1].extend(*b"ping");
     hub.uart_rx.borrow_mut()[3].extend(*b"idle!");
     {
-        let mut a = hub.gd.analog.borrow_mut();
+        let mut a = m.sys.p.gd.analog.borrow_mut();
         (a[1], a[10], a[17]) = (0x123, 0xFED, 0x5D1);
     }
     for (a, d) in segments(&elf) {

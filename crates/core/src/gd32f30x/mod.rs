@@ -89,7 +89,7 @@ pub mod req {
     }
 }
 
-/// State the GD32F30x models share, kept in the hub.
+/// State the GD32F30x models share (`sys.p.gd`).
 #[derive(Debug)]
 pub struct Shared {
     /// RCU enable registers by index (`rcu::AHB`, `APB1`, `APB2`, `ADDAPB1`).
@@ -267,7 +267,7 @@ impl Slot {
     /// give 0 and writes are dropped, and either is a strict error.
     fn clocked(&self, sys: &System, offset: u32, write: bool) -> bool {
         match self.gate {
-            Some((r, bit)) if sys.p.f4.gd.en[r].get() & bit == 0 => {
+            Some((r, bit)) if sys.p.gd.en[r].get() & bit == 0 => {
                 sys.strict_unmodelled(self.base + offset, write);
                 false
             }
@@ -370,7 +370,7 @@ impl Slot {
                 out |= 1 << c;
             }
         }
-        let gd = &sys.p.f4.gd;
+        let gd = &sys.p.gd;
         let mut t = gd.timer_out.get();
         if t[index as usize] != out {
             t[index as usize] = out;

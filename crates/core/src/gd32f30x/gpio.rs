@@ -12,6 +12,7 @@
 //! The serial blocks are not tied to pins: a wrong pin mode or remap for a
 //! USART, SPI or I2C goes unnoticed.
 
+use super::Shared;
 use crate::f4::{F4Hub, PortState, PORTS};
 use crate::soc::{PinEvent, WaveEvent};
 use crate::peripherals::Peripheral;
@@ -51,9 +52,9 @@ fn remap(timer: u8, pcf0: u32) -> u32 {
 }
 
 /// Translate the control registers of `port` into the hub's pin state.
-fn derive(hub: &F4Hub, port: u8, s: &mut PortState) -> bool {
-    let ctl = hub.gd.ctl.borrow()[port as usize];
-    let (swj, pcf0, out) = (hub.gd.swj.get(), hub.gd.pcf0.get(), hub.gd.timer_out.get());
+fn derive(hub: &F4Hub, gd: &Shared, port: u8, s: &mut PortState) -> bool {
+    let ctl = gd.ctl.borrow()[port as usize];
+    let (swj, pcf0, out) = (gd.swj.get(), gd.pcf0.get(), gd.timer_out.get());
     let mut clash = false;
     (s.moder, s.otyper, s.ospeedr, s.pupdr, s.afr) = (0, 0, 0, 0, [0; 2]);
     for pin in 0..16u8 {
@@ -100,10 +101,10 @@ fn derive(hub: &F4Hub, port: u8, s: &mut PortState) -> bool {
 }
 
 /// Pin state of a chip out of power-on reset.
-pub fn init(hub: &F4Hub) {
+pub fn init(hub: &F4Hub, gd: &Shared) {
     for (p, s) in hub.ports.borrow_mut().iter_mut().enumerate() {
         *s = PortState::default();
-        derive(hub, p as u8, s);
+        derive(hub, gd, p as u8, s);
     }
 }
 
@@ -141,7 +142,7 @@ pub(crate) fn change(sys: &System, only: Option<u8>, f: impl FnOnce(&mut PortSta
             f(&mut st[p as usize]);
         }
         for p in ports.clone() {
-            clash |= derive(hub, p, &mut st[p as usize]);
+            clash |= derive(hub, &sys.p.gd, p, &mut st[p as usize]);
             levels[p as usize].1 = st[p as usize].idr();
         }
     }
@@ -189,7 +190,7 @@ impl GpioPort {
     }
 
     fn ctl(&self, sys: &System, i: usize) -> u32 {
-        sys.p.f4.gd.ctl.borrow()[self.port as usize][i]
+        sys.p.gd.ctl.borrow()[self.port as usize][i]
     }
 
     fn write_ctl(&self, sys: &System, i: usize, v: u32) {
@@ -204,7 +205,7 @@ impl GpioPort {
                 sys.strict_unmodelled(self.base + 4 * i as u32, true);
             }
         }
-        sys.p.f4.gd.ctl.borrow_mut()[self.port as usize][i] = old & keep | v & !keep;
+        sys.p.gd.ctl.borrow_mut()[self.port as usize][i] = old & keep | v & !keep;
         change(sys, Some(self.port), |_| {});
     }
 
@@ -273,7 +274,7 @@ impl Peripheral for GpioPort {
 
     fn reset_model(&mut self, sys: &System) {
         *self = GpioPort::new(self.port, self.base);
-        sys.p.f4.gd.ctl.borrow_mut()[self.port as usize] = CTL_RESET;
+        sys.p.gd.ctl.borrow_mut()[self.port as usize] = CTL_RESET;
         change(sys, Some(self.port), |s| s.odr = 0);
     }
 }
@@ -296,7 +297,7 @@ impl Peripheral for Afio {
         match offset {
             0x00 => self.ec,
             // SWJ_CFG is write-only: it reads 0 here.
-            0x04 => sys.p.f4.gd.pcf0.get(),
+            0x04 => sys.p.gd.pcf0.get(),
             0x08..=0x14 => sys.p.f4.exticr.borrow()[(offset as usize - 8) / 4],
             0x1C => self.pcf1,
             // The compensation cell is ready at once.
@@ -323,7 +324,7 @@ impl Peripheral for Afio {
                 if v & 0xE0FF_0000 != 0 {
                     report();
                 }
-                let gd = &sys.p.f4.gd;
+                let gd = &sys.p.gd;
                 gd.pcf0.set(v & 0x10FF_FFFF);
                 let swj = v >> 24 & 7;
                 // Other codes have no effect.
@@ -353,8 +354,8 @@ impl Peripheral for Afio {
     fn reset_model(&mut self, sys: &System) {
         *self = Afio::new(self.base);
         *sys.p.f4.exticr.borrow_mut() = [0; 4];
-        sys.p.f4.gd.pcf0.set(0);
-        sys.p.f4.gd.swj.set(0);
+        sys.p.gd.pcf0.set(0);
+        sys.p.gd.swj.set(0);
         change(sys, None, |_| {});
     }
 }

@@ -31,6 +31,7 @@ impl Peripherals {
             board_hz: core::cell::Cell::new(None),
             actrl: core::cell::Cell::new(0),
             f4: f4::F4Hub::new(Some(chip)),
+            gd: Default::default(),
             rtl: crate::rtl8762c::Shared::new(Some(chip)),
             chip: Some(chip),
             fpexc: core::cell::Cell::new(true),
@@ -46,7 +47,7 @@ impl Peripherals {
             ps.f4.exti.borrow_mut().imr = crate::f0::exti::IMR_RESET;
         }
         if chip.family == crate::chip::Family::Gd32F30x {
-            crate::gd32f30x::gpio::init(&ps.f4);
+            crate::gd32f30x::gpio::init(&ps.f4, &ps.gd);
         }
         ps.nvic.get_mut().set_chip_rules(chip);
         let bus = ps.bus.get_mut();

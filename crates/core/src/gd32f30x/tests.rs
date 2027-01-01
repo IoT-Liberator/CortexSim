@@ -222,7 +222,7 @@ fn the_pll_reaches_120_mhz_and_the_bus_clocks_follow() {
     assert_eq!((c.sysclk, c.hclk, c.pclk1, c.pclk2), (120_000_000, 120_000_000, 60_000_000, 120_000_000));
     // UM: the timer clock is twice PCLK1 when APB1 is divided.
     assert_eq!((c.tim1, c.tim2), (120_000_000, 120_000_000));
-    assert_eq!(m.sys.p.f4.gd.adc_hz.get(), 20_000_000);
+    assert_eq!(m.sys.p.gd.adc_hz.get(), 20_000_000);
     assert_eq!(errors(&m), 0);
     // The PLL cannot be stopped or reconfigured while it is the system clock.
     w(&m, RCU, 0x83 | 1 << 16);
@@ -493,7 +493,7 @@ fn dma_copies_memory_with_different_widths() {
     w(&m, DMA1 + 4, 1 << 12);
     assert_eq!(r(&m, DMA1), 0, "GIFC clears all");
     assert_eq!(r(&m, DMA1 + 4), 0, "INTC reads 0");
-    assert_eq!(m.sys.p.f4.gd.dma_transfers.borrow().get(&(1, 3, 4)), Some(&1));
+    assert_eq!(m.sys.p.gd.dma_transfers.borrow().get(&(1, 3, 4)), Some(&1));
     // 32 -> 8 bits keeps the low byte; DIR = 1 reads MADDR.
     w(&m, c, 0);
     w(&m, c + 4, 2);
@@ -912,7 +912,7 @@ const ADC_ON: u32 = 7 << 17 | 1 << 20 | 1;
 #[test]
 fn adc_conversion_time_and_result() {
     let mut m = mcu();
-    m.sys.p.f4.gd.analog.borrow_mut()[3] = 0xABC;
+    m.sys.p.gd.analog.borrow_mut()[3] = 0xABC;
     w(&m, ADC0 + 8, ADC_ON);
     go(&mut m, 100);
     w(&m, ADC0 + 0x34, 3);
@@ -935,7 +935,7 @@ fn adc_conversion_time_and_result() {
 #[test]
 fn adc_scan_with_circular_dma_and_watchdog() {
     let mut m = mcu();
-    for (i, c) in m.sys.p.f4.gd.analog.borrow_mut().iter_mut().enumerate() {
+    for (i, c) in m.sys.p.gd.analog.borrow_mut().iter_mut().enumerate() {
         *c = 100 * i as u16;
     }
     let c = channel(DMA0, 0);

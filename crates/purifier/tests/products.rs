@@ -177,7 +177,7 @@ fn boots_and_exchanges_miio(id: &str, from: Image) {
         assert!(prefix.contains("FD12AE200021104F22005F"), "{prefix}");
         // DMA1 channel 5 (DMA0 channel 4 here) carried whole frames, and
         // no channel reports an error.
-        let frames = s.b.mcu.sys.p.f4.gd.dma_transfers.borrow().get(&(0, 4, 6144)).copied();
+        let frames = s.b.mcu.sys.p.gd.dma_transfers.borrow().get(&(0, 4, 6144)).copied();
         assert!(frames.unwrap_or(0) >= 1, "frames by DMA");
         assert_eq!(s.reg(0x4002_0000) & 0x0888_8888, 0, "DMA errors");
         s.ask("down set_properties 2 1 true 2 5 1");

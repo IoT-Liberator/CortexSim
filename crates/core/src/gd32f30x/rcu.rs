@@ -195,7 +195,7 @@ impl Rcu {
             return;
         }
         let (div, ahb) = adc_prescaler((self.cfg0 >> 14 & 3) | (self.cfg0 >> 28 & 1) << 2 | (self.cfg1 >> 29 & 1) << 3);
-        sys.p.f4.gd.adc_hz.set(if ahb { c.hclk } else { c.pclk2 } / div);
+        sys.p.gd.adc_hz.set(if ahb { c.hclk } else { c.pclk2 } / div);
         sys.p.f4.clocks.borrow_mut().set(F4Hub::now(sys), c);
         sys.request_resched();
     }
@@ -219,8 +219,8 @@ impl Rcu {
             self.publish(sys, 0x04);
         }
         let hub = &sys.p.f4;
-        let lsi = self.irc40k.ready(now) || hub.gd.fwdgt_on.get();
-        hub.gd.irc40k.set(lsi);
+        let lsi = self.irc40k.ready(now) || sys.p.gd.fwdgt_on.get();
+        sys.p.gd.irc40k.set(lsi);
         let rtc = if self.bdctl & (1 << 15) == 0 {
             0
         } else {
@@ -330,7 +330,7 @@ impl Peripheral for Rcu {
         self.flags = flags;
         self.bdctl = bdctl;
         self.lxtal = lxtal;
-        for (c, v) in sys.p.f4.gd.en.iter().zip(self.en) {
+        for (c, v) in sys.p.gd.en.iter().zip(self.en) {
             c.set(v);
         }
         self.publish(sys, 0x04);
@@ -374,7 +374,7 @@ impl Peripheral for Rcu {
             0x1C => self.en[APB1],
             0x20 => self.bdctl | u32::from(self.lxtal.ready(now)) << 1,
             0x24 => {
-                u32::from(self.irc40k.on) | u32::from(self.irc40k.ready(now) || sys.p.f4.gd.fwdgt_on.get()) << 1 | self.flags
+                u32::from(self.irc40k.on) | u32::from(self.irc40k.ready(now) || sys.p.gd.fwdgt_on.get()) << 1 | self.flags
             }
             0x2C => self.cfg1,
             0x34 => self.dsv,
@@ -423,7 +423,7 @@ impl Peripheral for Rcu {
                     self.report(sys, offset);
                 }
                 self.en[i] = v;
-                sys.p.f4.gd.en[i].set(v);
+                sys.p.gd.en[i].set(v);
             }
             0x20 => self.write_bdctl(sys, v),
             0x24 => {

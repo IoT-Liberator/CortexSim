@@ -88,7 +88,7 @@ impl Adc {
     /// Cycle `halves` half periods of CK_ADC after `from`.
     fn after(&self, sys: &System, from: u64, halves: u64) -> u64 {
         let hclk = sys.p.f4.clocks.borrow().current().hclk as u64;
-        let den = 2 * sys.p.f4.gd.adc_hz.get().max(1) as u64;
+        let den = 2 * sys.p.gd.adc_hz.get().max(1) as u64;
         from + (halves * hclk).div_ceil(den)
     }
 
@@ -113,7 +113,7 @@ impl Adc {
 
     fn finish(&mut self, sys: &System, i: u32) {
         let ch = self.channel(i);
-        let code = sys.p.f4.gd.analog.borrow().get(ch as usize).copied().unwrap_or(0) as u32 & 0xFFF;
+        let code = sys.p.gd.analog.borrow().get(ch as usize).copied().unwrap_or(0) as u32 & 0xFFF;
         let res = self.resolution();
         let v = code >> (12 - res);
         // MSB alignment: 12-bit data in bits 15:4 (6-bit data in 7:2).
@@ -198,7 +198,7 @@ impl Adc {
         }
         let _ = RSTCLB;
         if v & SWRCST != 0 {
-            let hz = sys.p.f4.gd.adc_hz.get();
+            let hz = sys.p.gd.adc_hz.get();
             if v & ETSRC != ETSRC || v & ETERC == 0 {
                 return; // SWRCST is only a trigger when selected
             }

@@ -182,7 +182,7 @@ impl I2c {
         };
         // DMALST: the last item of the DMA transfer is not acknowledged.
         let full = self.stat & RBNE != 0;
-        let left = sys.p.f4.gd.dma_left.get()[req::i2c(self.index, false) as usize];
+        let left = sys.p.gd.dma_left.get()[req::i2c(self.index, false) as usize];
         let last = self.ctl1 & (DMAON | DMALST) == DMAON | DMALST && left == 1 + u32::from(full);
         if full {
             self.held = Some(b);

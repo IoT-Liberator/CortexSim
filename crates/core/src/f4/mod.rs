@@ -251,8 +251,6 @@ pub struct F4Hub {
     pub sig: signals::Signals,
     /// State of the STM32F0 models.
     pub f0: crate::f0::F0Hub,
-    /// State only the GD32F30x models use.
-    pub gd: crate::gd32f30x::Shared,
 }
 
 impl F4Hub {
@@ -296,7 +294,6 @@ impl F4Hub {
             wave_events: RefCell::new(Vec::new()),
             sig: Default::default(),
             f0: crate::f0::F0Hub::new(chip),
-            gd: Default::default(),
         }
     }
 

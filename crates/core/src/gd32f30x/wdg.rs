@@ -37,7 +37,7 @@ impl Fwdgt {
         let now = now_ps(sys);
         for b in &mut self.busy {
             match b {
-                Some(None) if sys.p.f4.gd.irc40k.get() => {
+                Some(None) if sys.p.gd.irc40k.get() => {
                     *b = Some(Some(now + UPDATE_TICKS * PS / IRC40K_HZ as u128));
                 }
                 Some(Some(t)) if now >= *t => *b = None,
@@ -70,8 +70,8 @@ impl Peripheral for Fwdgt {
                     0xAAAA if self.expires.is_some() => self.reload(sys),
                     0xCCCC => {
                         // Starting the watchdog switches IRC40K on.
-                        sys.p.f4.gd.fwdgt_on.set(true);
-                        sys.p.f4.gd.irc40k.set(true);
+                        sys.p.gd.fwdgt_on.set(true);
+                        sys.p.gd.irc40k.set(true);
                         self.reload(sys);
                     }
                     _ => {}
@@ -104,7 +104,7 @@ impl Peripheral for Fwdgt {
 
     fn reset_model(&mut self, sys: &System) {
         *self = Fwdgt::new(self.base);
-        sys.p.f4.gd.fwdgt_on.set(false);
+        sys.p.gd.fwdgt_on.set(false);
     }
 }
 
