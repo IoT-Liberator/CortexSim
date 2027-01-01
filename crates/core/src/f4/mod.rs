@@ -31,6 +31,7 @@ use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::rc::Rc;
 
+pub use crate::soc::device::{I2cDevice, I2cError, I2cFault, I2cRef, SpiDevice, SpiRef, UartByte};
 pub use crate::soc::pin::{PinEvent, Wave, WaveEvent};
 use crate::soc::time::ClockRates;
 use crate::system::System;
@@ -91,27 +92,7 @@ impl ClockRates for Clocks {
 
 pub type ClockTree = crate::soc::time::ClockTree<Clocks>;
 
-/// An I2C target attached to an I2C controller model.
-pub trait I2cDevice {
-    /// Address phase. `read` is the R/W bit. Return true to ACK.
-    fn start(&mut self, sys: &System, read: bool) -> bool;
-    /// A byte written by the controller. Return true to ACK.
-    fn write(&mut self, sys: &System, byte: u8) -> bool;
-    /// A byte read by the controller.
-    fn read(&mut self, sys: &System) -> u8;
-    /// STOP condition.
-    fn stop(&mut self, _sys: &System) {}
-}
-
-/// What goes wrong once on an I2C bus, in the middle of a transfer.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum I2cError {
-    /// Another level on SDA than the one sent: arbitration lost.
-    Arbitration,
-    /// A START or STOP where none belongs: bus error.
-    Misplaced,
-}
-
+/// Where the ST controllers, and the GD32's, note a bus error.
 impl I2cError {
     /// Set `BERR` or `ARLO` of a status register, `LOSTARB` on the GD32.
     pub(crate) fn note(self, status: &mut u32) {
@@ -121,36 +102,6 @@ impl I2cError {
         };
         *status |= 1 << bit;
     }
-}
-
-/// Faults of one I2C bus, set by a test. Without them the bus is as wired.
-#[derive(Clone, Copy, Debug, Default)]
-pub struct I2cFault {
-    /// SCL and SDA. Pulled up outside the chip.
-    pub pins: Option<((u8, u8), (u8, u8))>,
-    /// A device holds SDA low until it has seen this many clocks more.
-    pub held: u32,
-    /// The controller takes the free bus for busy, until its software reset.
-    pub stuck: bool,
-    /// For the next byte of a transfer.
-    pub error: Option<I2cError>,
-}
-
-/// A device on an SPI controller (full duplex, one byte per transfer).
-pub trait SpiDevice {
-    fn transfer(&mut self, sys: &System, mosi: u8) -> u8;
-    /// Chip select driven by the controller itself (RTL8762C model only).
-    fn select(&mut self, _sys: &System, _on: bool) {}
-}
-
-pub type I2cRef = Rc<RefCell<dyn I2cDevice>>;
-pub type SpiRef = Rc<RefCell<dyn SpiDevice>>;
-
-/// A byte on a serial line with the cycle it finished.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct UartByte {
-    pub cycle: u64,
-    pub byte: u8,
 }
 
 pub const PORTS: usize = 8;

@@ -3,7 +3,9 @@
 //!
 //! New code of this repository.
 
+pub mod device;
 pub mod pin;
 pub mod time;
 
+pub use device::{I2cDevice, I2cError, I2cFault, I2cRef, SpiDevice, SpiRef, UartByte};
 pub use pin::{PinEvent, Wave, WaveEvent};
