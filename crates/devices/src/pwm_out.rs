@@ -67,3 +67,24 @@ impl Device for PwmOut {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn it_keeps_each_change_and_the_time_the_pin_toggled() {
+        let mut o = PwmOut::new(0, 7);
+        let tone = Wave::Periodic { rise_ps: 0, period_ps: 500_000_000, high_ps: 125_000_000 };
+        assert!(!o.toggling());
+        o.set(10, tone);
+        o.set(15, tone);
+        assert!(o.toggling());
+        assert_eq!((o.freq_hz(), o.duty()), (2000.0, 0.25));
+        o.set(30, Wave::Level(true));
+        assert_eq!((o.freq_hz(), o.duty()), (0.0, 1.0));
+        assert_eq!(o.history.len(), 3);
+        assert_eq!(o.toggling_ps(0, 100), 20);
+        assert_eq!(o.toggling_ps(20, 25), 5);
+    }
+}
