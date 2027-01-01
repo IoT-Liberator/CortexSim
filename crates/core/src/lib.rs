@@ -7,13 +7,18 @@
 use std::rc::Rc;
 
 pub mod chip;
+#[cfg(feature = "stm32f0")]
 pub mod f0;
+#[cfg(feature = "stm32f4")]
 pub mod f4;
 pub mod board;
 pub mod family;
+#[cfg(feature = "gd32f30x")]
 pub mod gd32f30x;
+#[cfg(feature = "rtl8762c")]
 pub mod rtl8762c;
 pub mod soc;
+#[cfg(feature = "st")]
 pub mod st;
 pub mod mcu;
 pub mod system;
@@ -22,8 +27,10 @@ mod interrupts;
 pub mod peripherals;
 pub mod ext_devices;
 pub mod cpu;
+#[cfg(feature = "stm32f1")]
 pub mod native;
 
+#[cfg(feature = "stm32f1")]
 use system::WasmSystem;
 pub use system::VmEvent;
 
@@ -32,18 +39,21 @@ pub(crate) fn console_warn(msg: &str) {
 }
 
 /// One emulated STM32F1.
+#[cfg(feature = "stm32f1")]
 pub struct Mcu {
     sys: Rc<WasmSystem>,
     /// CPU and guest memory, once `rustcpu_init` has created them.
     native: Option<native::NativeEmu>,
 }
 
+#[cfg(feature = "stm32f1")]
 impl Default for Mcu {
     fn default() -> Self {
         Self::new()
     }
 }
 
+#[cfg(feature = "stm32f1")]
 impl Mcu {
     /// A board with the hardcoded F103 peripheral map and no external
     /// devices. Attach devices with the `add_*` calls, then `init()` again
@@ -1056,6 +1066,7 @@ impl Mcu {
 /// - boot_present/nrst_present: every board in the table has both.
 /// - crystal/fonts: 8 MHz HSE everywhere modeled; max SYSCLK 72 MHz
 ///   (instruction-budget timing — see `rcc_clocks_hz`).
+#[cfg(feature = "stm32f1")]
 pub fn board_info(chip: u32) -> Vec<u32> {
     match chip {
         1 => vec![1, 1, 1, 8, 0, 1, 1, 8_000_000, 72], // PB1 LED, PB8 BUT
@@ -1066,6 +1077,7 @@ pub fn board_info(chip: u32) -> Vec<u32> {
 
 /// Power-state mapping (pure, unit-tested): 0=RUN, 1=SLEEP (WFI, no deep),
 /// 2=STOP (WFI + SLEEPDEEP), 3=STANDBY (WFI + SLEEPDEEP + PWR PDDS).
+#[cfg(feature = "stm32f1")]
 pub fn pwr_mode_of(sleeping: bool, deep: bool, standby_sel: bool) -> u32 {
     match (sleeping, deep, standby_sel) {
         (true, true, true) => 3,
@@ -1079,6 +1091,7 @@ pub fn pwr_mode_of(sleeping: bool, deep: bool, standby_sel: bool) -> u32 {
 /// orders, NOT calibrated: RUN scales ~linearly with SYSCLK on a 4 mA base,
 /// SLEEP keeps 70% (peripherals clocked, CPU gated), STOP depends on the
 /// regulator (LPDS), STANDBY is RTC-domain leakage. Treat ±2× as honest.
+#[cfg(feature = "stm32f1")]
 pub fn pwr_estimate_ua(mode: u32, sysclk_hz: u32, lpds: bool) -> u32 {
     let run = 4_000 + (32_000u64 * sysclk_hz.min(72_000_000) as u64 / 72_000_000) as u32;
     match mode {
@@ -1099,7 +1112,7 @@ pub fn pwr_estimate_ua(mode: u32, sysclk_hz: u32, lpds: bool) -> u32 {
 /// functions such as `init()` and `sys()`. Here each test thread gets an
 /// `Mcu` of its own behind those same names, so the tests run unchanged and
 /// no longer need a lock to keep them apart.
-#[cfg(test)]
+#[cfg(all(test, feature = "stm32f1"))]
 #[allow(dead_code)]
 pub(crate) mod test_util {
     use crate::cpu::mem::FlatMemory;
@@ -1567,11 +1580,11 @@ pub(crate) mod test_util {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "stm32f1"))]
 #[allow(unused_imports)]
 pub(crate) use test_util::*;
 
-#[cfg(test)]
+#[cfg(all(test, feature = "stm32f1"))]
 mod lib_tests {
     use crate::Mcu;
 

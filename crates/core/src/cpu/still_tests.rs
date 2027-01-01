@@ -369,6 +369,7 @@ fn waiting_firmware() -> Vec<u8> {
 const SYSTICK_CTRL: u32 = 0xE000_E010;
 const SYSTICK_LOAD: u32 = 0xE000_E014;
 
+#[cfg(feature = "stm32f4")]
 #[test]
 fn run_until_ends_a_still_wait_as_executing_it_does() {
     let run = |mode| {
@@ -847,6 +848,7 @@ fn host_writes_on_the_old_road_drop_the_proof() {
     }
 }
 
+#[cfg(feature = "stm32f4")]
 #[test]
 fn dma_on_the_chip_road_into_the_read_set_drops_the_proof() {
     let run = |mode, to: u32| {
@@ -1000,6 +1002,7 @@ fn recordings(code: &[u16]) -> u32 {
     skipping(code, &none, &[128; 300], &write).mem.recordings.get()
 }
 
+#[cfg(feature = "stm32f4")]
 #[test]
 fn a_wait_woken_again_and_again_is_still_recorded() {
     let mut m = crate::mcu::Mcu::new(&crate::chip::STM32F412RE);

@@ -268,7 +268,7 @@ impl Peripheral for Rtc {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "stm32f1"))]
 mod tests {
     use super::*;
 

@@ -382,7 +382,7 @@ impl Peripheral for Spi {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "stm32f1"))]
 mod trace_tests {
     use crate::peripherals::bosch;
     use crate::system::{System, VmEvent};

@@ -258,7 +258,7 @@ impl Peripheral for Dma {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "stm32f1"))]
 mod tests {
     use super::*;
     use crate::cpu::mem::FlatMemory;

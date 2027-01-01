@@ -675,7 +675,7 @@ impl Peripheral for Adc {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "stm32f1"))]
 mod board_timing {
     use crate::{Mcu, VmEvent};
 

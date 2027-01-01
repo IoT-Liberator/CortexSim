@@ -7,8 +7,9 @@ use crate::ext_devices::ExtDevices;
 use crate::system::System;
 use std::cell::RefCell;
 
-// What this bus takes from the shared ST layer.
-#[path = "chip_bus/with_st.rs"]
+// What this bus takes from the shared ST layer, or nothing in its place.
+#[cfg_attr(feature = "st", path = "chip_bus/with_st.rs")]
+#[cfg_attr(not(feature = "st"), path = "chip_bus/without_st.rs")]
 mod st_side;
 
 impl Peripherals {
@@ -22,6 +23,7 @@ impl Peripherals {
         let policies = family.policies();
         let mut ps = Peripherals::blank(gpio, crate::soc::Soc::new(chip.reset_clocks));
         ps.nvic.get_mut().strict_order = true;
+        #[cfg(feature = "rtl8762c")]
         {
             ps.rtl = crate::rtl8762c::Shared::new(Some(chip));
         }

@@ -5,6 +5,8 @@
 //! Expected values follow from RM0402 and DS11139, not from what the models
 //! give. Nothing here was checked on silicon.
 
+#![cfg(feature = "stm32f4")]
+
 use cortexsim_core::chip::STM32F412RE;
 use cortexsim_core::cpu::mem::Memory;
 use cortexsim_core::f4::{I2cDevice, SpiDevice, Wave};

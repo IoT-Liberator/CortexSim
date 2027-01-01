@@ -3,6 +3,8 @@
 //! It checks the emulator against its own description; no silicon has
 //! confirmed either.
 
+#![cfg(feature = "rtl8762c")]
+
 #[allow(dead_code)]
 #[path = "../../../probes/rtl8762c-app/src/plan.rs"]
 mod plan;

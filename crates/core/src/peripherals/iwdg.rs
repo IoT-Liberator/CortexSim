@@ -174,7 +174,7 @@ impl Peripheral for Iwdg {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "stm32f1"))]
 mod tests {
     use crate::{periph_read, periph_write, step_batch, take_events, VmEvent};
 

@@ -872,6 +872,7 @@ fn sram_bit(alias: u32) -> (u32, u32) {
     (0x2000_0000 + ((alias - 0x2200_0000) >> 5), (alias >> 2) & 7)
 }
 
+#[cfg(all(test, feature = "stm32f1"))]
 #[test]
 fn sram_bitband_changes_one_bit_in_real_memory() {
     let _guard = crate::test_util::lock();

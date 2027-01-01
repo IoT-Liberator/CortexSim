@@ -1,5 +1,5 @@
 //! What the bus, the runner, the board and the CPU take from the shared ST
-//! layer.
+//! layer. `without_st.rs` stands in where the build has none.
 //!
 //! New code of this repository.
 

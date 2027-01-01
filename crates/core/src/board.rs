@@ -16,7 +16,7 @@ use crate::system::System;
 pub use crate::chip::part;
 pub use crate::mcu::{Mcu, Stop};
 
-#[cfg(test)]
+#[cfg(all(test, feature = "stm32f4", feature = "rtl8762c"))]
 mod tests;
 
 /// How a family's pins are reached from outside.

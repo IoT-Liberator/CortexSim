@@ -34,5 +34,5 @@ impl IntrDispatch {
 }
 
 
-#[cfg(test)]
+#[cfg(all(test, feature = "stm32f1"))]
 pub(crate) use crate::test_util::intr_next;

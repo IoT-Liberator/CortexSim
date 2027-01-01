@@ -32,6 +32,7 @@ pub enum Stop {
     Watch(u32, u32),
     /// Execution entered a mask ROM without content, or data was read
     /// from it (RTL8762C).
+    #[cfg(feature = "rtl8762c")]
     Rom(crate::rtl8762c::rom::RomStop),
 }
 
@@ -81,6 +82,7 @@ pub struct Mcu {
     pub torn_erases: u32,
     erasing: Option<Erasing>,
     /// Host functions standing in for mask ROM code (RTL8762C).
+    #[cfg(feature = "rtl8762c")]
     pub rom: crate::rtl8762c::rom::RomHooks,
     /// Stop or standby mode, entered at a cycle.
     low_power: Option<(LowPower, u64)>,
@@ -160,6 +162,7 @@ impl Mcu {
             torn_erase: TornErase::default(),
             torn_erases: 0,
             erasing: None,
+            #[cfg(feature = "rtl8762c")]
             rom: Default::default(),
             low_power: None,
         }
@@ -251,6 +254,7 @@ impl Mcu {
             let e = self.sys.strict.errors.borrow()[self.strict_seen];
             self.strict_seen = n;
             if self.stop_on_strict {
+                #[cfg(feature = "rtl8762c")]
                 if self.sys.p.in_host_rom(e.addr) {
                     return Some(Stop::Rom(self.rom_stop(e.addr, false)));
                 }
@@ -515,6 +519,7 @@ impl Mcu {
             sys.batch_progress_store(0);
             sys.advance_instruction_count(n as u64);
             self.stats.executed += n as u64;
+            #[cfg(feature = "rtl8762c")]
             if let Some(pc) = sys.p.soc.rom_entry.take() {
                 if let Some(s) = self.rom_call(pc) {
                     return s;
@@ -524,7 +529,7 @@ impl Mcu {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "stm32f4"))]
 mod tests {
     use super::*;
     use crate::chip::STM32F412RE;
@@ -582,6 +587,7 @@ mod tests {
 
     /// Reset flags add up until firmware clears them. A power-on reset leaves only
     /// its own, on every family.
+    #[cfg(all(feature = "stm32f0", feature = "gd32f30x"))]
     #[test]
     fn a_power_on_leaves_only_its_own_reset_flags() {
         use crate::chip::{GD32F303RC, STM32F030C8};
@@ -677,6 +683,7 @@ mod tests {
         assert_eq!(m.cpu.regs.r[4], n);
     }
 
+    #[cfg(feature = "stm32f0")]
     #[test]
     fn the_observer_sees_each_exception_entry_and_its_cycle() {
         use crate::chip::STM32F030C8;

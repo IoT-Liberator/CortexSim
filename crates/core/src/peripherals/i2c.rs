@@ -864,7 +864,7 @@ impl Peripheral for I2c {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "stm32f1"))]
 mod tests {
     use super::*;
     use crate::ext_devices::ExtDevice;

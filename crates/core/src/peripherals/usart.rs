@@ -336,7 +336,7 @@ impl Peripheral for Usart {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "stm32f1"))]
 mod trace_tests {
     use crate::system::VmEvent;
     use crate::test_util::with_sys;

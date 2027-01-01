@@ -2,6 +2,8 @@
 //! peer, an I2C target, an SPI target and two analog inputs. Expected
 //! values follow from RM0360 and the ARMv6-M manual, not from the models.
 
+#![cfg(feature = "stm32f0")]
+
 #[allow(dead_code)]
 #[path = "../../../probes/stm32f030/src/slots.rs"]
 mod slots;
@@ -9,7 +11,7 @@ mod slots;
 use cortexsim_core::chip::STM32F030C8;
 use cortexsim_core::cpu::Memory;
 use cortexsim_core::f0::rcc::CSR_IWDGRSTF;
-use cortexsim_core::f4::{I2cDevice, SpiDevice, Wave};
+use cortexsim_core::soc::{I2cDevice, SpiDevice, Wave};
 use cortexsim_core::mcu::{Mcu, Stop};
 use std::cell::RefCell;
 use std::path::PathBuf;

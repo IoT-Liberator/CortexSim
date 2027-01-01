@@ -235,6 +235,7 @@ pub trait Peripheral {
     /// A FIFO access finished; `value` is what a read returned.
     fn dma_fifo_done(&mut self, _sys: &System, _op: crate::soc::dma::FifoOp, _value: u32) {}
     /// A signal this model listens to (`st::signals`) changed at `cycle`.
+    #[cfg(feature = "st")]
     fn hw_event(&mut self, _sys: &System, _cycle: u64, _ev: crate::st::signals::HwEvent) {}
     /// The clocks stood still for `cycles` (stop mode): move every stored
     /// point in time. Models on the LSI/LSE domain keep running and ignore
@@ -283,17 +284,22 @@ pub struct Peripherals {
     /// any bus window.
     actrl: core::cell::Cell<u32>,
     /// State only the STM32F4 models use.
+    #[cfg(feature = "stm32f4")]
     pub f4: crate::f4::F4Hub,
     /// What the ST-lineage families share (pins, EXTI, host-facing queues).
     /// Unused by the F1 maps.
+    #[cfg(feature = "st")]
     pub st: crate::st::StHub,
     /// What any chip has, outside the bus borrow.
     pub soc: crate::soc::Soc,
     /// State of the STM32F0 models.
+    #[cfg(feature = "stm32f0")]
     pub f0: crate::f0::F0Hub,
     /// State only the GD32F30x models use.
+    #[cfg(feature = "gd32f30x")]
     pub gd: crate::gd32f30x::Shared,
     /// State only the RTL8762C models use.
+    #[cfg(feature = "rtl8762c")]
     pub rtl: crate::rtl8762c::Shared,
     /// Where the chip's family differs from others.
     pub policies: crate::family::Policies,
@@ -485,11 +491,16 @@ impl Peripherals {
             dbp: core::cell::Cell::new(false),
             board_hz: core::cell::Cell::new(None),
             actrl: core::cell::Cell::new(0),
+            #[cfg(feature = "stm32f4")]
             f4: Default::default(),
+            #[cfg(feature = "st")]
             st: crate::st::StHub::new(None, Default::default()),
             soc,
+            #[cfg(feature = "stm32f0")]
             f0: Default::default(),
+            #[cfg(feature = "gd32f30x")]
             gd: Default::default(),
+            #[cfg(feature = "rtl8762c")]
             rtl: Default::default(),
             policies: crate::family::Policies::PLAIN,
             chip: None,
@@ -1590,7 +1601,7 @@ use sdio::Sdio;
 use dwt::Dwt;
 use itm::Itm;
 
-#[cfg(test)]
+#[cfg(all(test, feature = "stm32f1"))]
 mod tests {
     use super::Peripherals;
     use crate::test_util::with_sys;

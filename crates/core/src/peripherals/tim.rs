@@ -785,7 +785,7 @@ impl Peripheral for Timer {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "stm32f1"))]
 mod capture_tests {
     use crate::test_util::with_sys;
 
@@ -840,7 +840,7 @@ mod capture_tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "stm32f1"))]
 mod one_pulse_tests {
     use crate::{system::VmEvent, test_util::with_sys};
 

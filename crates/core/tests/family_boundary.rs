@@ -133,7 +133,8 @@ fn without_test_modules(text: &str) -> String {
     let mut inside = false;
     for (n, &line) in lines.iter().enumerate() {
         let next = lines.get(n + 1).copied().unwrap_or("");
-        inside |= line == "#[cfg(test)]" && next.contains("mod ") && next.ends_with('{');
+        let test_only = line == "#[cfg(test)]" || line.starts_with("#[cfg(all(test,");
+        inside |= test_only && next.contains("mod ") && next.ends_with('{');
         if !inside {
             out.push_str(line);
         }
@@ -287,4 +288,6 @@ fn the_scanner_reads_on_past_an_inline_test_module() {
     let text = "use a;\n#[cfg(test)]\nmod tests {\n    use crate::f4;\n    fn f() {\n    }\n}\nuse crate::f0;\n";
     let found: Vec<_> = statements(&without_test_modules(text)).iter().flat_map(|(n, l)| named(l).into_iter().map(|f| (*n, f))).collect();
     assert_eq!(found, [(8, "f0")]);
+    let gated = text.replace("#[cfg(test)]", "#[cfg(all(test, feature = \"stm32f4\"))]");
+    assert_eq!(without_test_modules(&gated).matches("use crate::f4").count(), 0);
 }

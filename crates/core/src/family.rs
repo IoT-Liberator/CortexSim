@@ -8,10 +8,12 @@
 use crate::board::{Pins, PORT_PINS};
 use crate::chip::{ChipDesc, Family, Model, PeriphDesc, Region};
 use crate::peripherals::{Peripheral, Peripherals};
+#[cfg(feature = "st")]
 use crate::st::{Hooks, PortState};
 use crate::system::System;
 
-#[cfg(test)]
+// They compare the families with one another.
+#[cfg(all(test, feature = "stm32f4", feature = "stm32f0", feature = "gd32f30x", feature = "rtl8762c"))]
 mod tests;
 
 /// How a chip behaves where families differ, read once when the bus is built
@@ -101,11 +103,13 @@ pub(crate) trait Descriptor: Sync {
     }
 
     /// What the family hears of the shared pins and EXTI lines.
+    #[cfg(feature = "st")]
     fn st_hooks(&self) -> Hooks {
         Hooks::default()
     }
 
     /// Pin state of port `port` out of reset.
+    #[cfg(feature = "st")]
     fn port_reset_state(&self, port: u8) -> PortState {
         crate::st::gpio::reset_state(port)
     }
@@ -126,9 +130,13 @@ pub(crate) trait Descriptor: Sync {
 /// The registry of the families.
 pub(crate) fn of(family: Family) -> &'static dyn Descriptor {
     match family {
+        #[cfg(feature = "stm32f4")]
         Family::Stm32F4 => &crate::f4::Stm32F4,
+        #[cfg(feature = "stm32f0")]
         Family::Stm32F0 => &crate::f0::Stm32F0,
+        #[cfg(feature = "gd32f30x")]
         Family::Gd32F30x => &crate::gd32f30x::Gd32F30x,
+        #[cfg(feature = "rtl8762c")]
         Family::Rtl8762c => &crate::rtl8762c::Rtl8762c,
     }
 }
@@ -142,11 +150,16 @@ impl Model {
     /// GPIO ports return to inputs; the clock controller last, so the other
     /// models see the reset clock tree only after their own reset.
     pub fn reset_order(&self) -> u8 {
-        match self {
+        match *self {
+            #[cfg(feature = "st")]
             Model::St(b) => b.reset_order(),
+            #[cfg(feature = "stm32f4")]
             Model::F4(b) => b.reset_order(),
+            #[cfg(feature = "stm32f0")]
             Model::F0(k) => k.reset_order(),
+            #[cfg(feature = "gd32f30x")]
             Model::Gd32F30x(b) => b.reset_order(),
+            #[cfg(feature = "rtl8762c")]
             Model::Rtl(_) => 1,
         }
     }
@@ -154,10 +167,15 @@ impl Model {
     /// The model of the window `d` of `chip`, for the bus `ps`.
     pub(crate) fn build(self, d: &PeriphDesc, chip: &'static ChipDesc, ps: &Peripherals) -> Box<dyn Peripheral> {
         match self {
+            #[cfg(feature = "st")]
             Model::St(b) => b.build(d, chip.idcode, ps.policies.timers_run_with_zero_reload),
+            #[cfg(feature = "stm32f4")]
             Model::F4(b) => b.build(d),
+            #[cfg(feature = "stm32f0")]
             Model::F0(k) => crate::f0::build(k, d, chip),
+            #[cfg(feature = "gd32f30x")]
             Model::Gd32F30x(b) => crate::gd32f30x::build(b, d, chip),
+            #[cfg(feature = "rtl8762c")]
             Model::Rtl(k) => crate::rtl8762c::build(k, d, &ps.rtl),
         }
     }

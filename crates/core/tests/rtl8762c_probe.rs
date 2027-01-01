@@ -3,13 +3,15 @@
 //! Arm manuals and Realtek's public SDK User Guide, not from the models. No
 //! silicon has confirmed any of them.
 
+#![cfg(feature = "rtl8762c")]
+
 #[allow(dead_code)]
 #[path = "../../../probes/rtl8762c/src/slots.rs"]
 mod slots;
 
 use cortexsim_core::chip::RTL8762CMF;
 use cortexsim_core::cpu::Memory;
-use cortexsim_core::f4::{I2cDevice, SpiDevice};
+use cortexsim_core::soc::{I2cDevice, SpiDevice};
 use cortexsim_core::mcu::{Mcu, Stop};
 use cortexsim_core::rtl8762c::image::StartState;
 use cortexsim_core::rtl8762c::rom::{RomReturn, RomTable};

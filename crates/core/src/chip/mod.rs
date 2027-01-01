@@ -10,14 +10,23 @@
 //!
 //! New code of this repository.
 
+#[cfg(feature = "gd32f30x")]
 mod gd32f303rc;
+#[cfg(feature = "stm32f4")]
 mod stm32f412;
+#[cfg(feature = "gd32f30x")]
 pub use gd32f303rc::{GD32F303RC, GD32F303RE};
+#[cfg(feature = "stm32f4")]
 pub use stm32f412::STM32F412RE;
+#[cfg(feature = "stm32f0")]
 mod stm32f030;
+#[cfg(feature = "stm32f0")]
 pub use stm32f030::STM32F030C8;
+#[cfg(feature = "rtl8762c")]
 mod rtl8762c;
+#[cfg(feature = "rtl8762c")]
 pub use rtl8762c::RTL8762CMF;
+#[cfg(feature = "rtl8762c")]
 pub(crate) use rtl8762c::REGIONS as RTL8762C_REGIONS;
 
 use crate::soc::Rates;
@@ -37,12 +46,16 @@ pub enum CoreKind {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Family {
     /// STM32F4 (RM0090/RM0402): GPIO v2, RCC/FLASH of the F4, USART/I2C v1.
+    #[cfg(feature = "stm32f4")]
     Stm32F4,
     /// GigaDevice GD32F30x: the STM32F1 layout with GD32 RCU/FMC deltas.
+    #[cfg(feature = "gd32f30x")]
     Gd32F30x,
     /// STM32F0 (RM0360): GPIO v2, USART/I2C v2, F0 RCC.
+    #[cfg(feature = "stm32f0")]
     Stm32F0,
     /// Realtek RTL8762C: Synopsys DesignWare blocks on a Cortex-M4F.
+    #[cfg(feature = "rtl8762c")]
     Rtl8762c,
 }
 
@@ -51,14 +64,19 @@ pub enum Family {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Model {
     /// A register model the ST-lineage families share.
+    #[cfg(feature = "st")]
     St(crate::st::Block),
     /// A block only the STM32F4 has.
+    #[cfg(feature = "stm32f4")]
     F4(crate::f4::Block),
     /// A peripheral of the STM32F0 family.
+    #[cfg(feature = "stm32f0")]
     F0(crate::f0::Kind),
     /// A block of the GD32F30x family with a model of its own.
+    #[cfg(feature = "gd32f30x")]
     Gd32F30x(crate::gd32f30x::Block),
     /// A block of the RTL8762C.
+    #[cfg(feature = "rtl8762c")]
     Rtl(crate::rtl8762c::Kind),
 }
 
@@ -169,7 +187,19 @@ pub(crate) const fn p(name: &'static str, model: Model, base: u32, size: u32, ir
 
 /// The described part called `name`.
 pub fn part(name: &str) -> Option<&'static ChipDesc> {
-    [&STM32F412RE, &STM32F030C8, &GD32F303RC, &GD32F303RE, &RTL8762CMF].into_iter().find(|c| c.name == name)
+    let parts: &[&'static ChipDesc] = &[
+        #[cfg(feature = "stm32f4")]
+        &STM32F412RE,
+        #[cfg(feature = "stm32f0")]
+        &STM32F030C8,
+        #[cfg(feature = "gd32f30x")]
+        &GD32F303RC,
+        #[cfg(feature = "gd32f30x")]
+        &GD32F303RE,
+        #[cfg(feature = "rtl8762c")]
+        &RTL8762CMF,
+    ];
+    parts.iter().copied().find(|c| c.name == name)
 }
 
 pub(crate) const fn g(name: &'static str, reg: u8, bit: u8) -> Gate {

@@ -3,6 +3,8 @@
 //!
 //! New code of this repository.
 
+#![cfg(feature = "stm32f4")]
+
 use cortexsim_core::board::{part, Board, Mcu, Stop};
 use cortexsim_core::soc::{Context, Mmio};
 use std::cell::RefCell;

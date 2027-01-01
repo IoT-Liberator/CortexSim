@@ -6,9 +6,11 @@
 //! GD32F303xx datasheet (DS) and the ARMv7-M architecture manual, not from
 //! what the models give. Nothing here was checked on silicon.
 
+#![cfg(feature = "gd32f30x")]
+
 use cortexsim_core::chip::GD32F303RC;
 use cortexsim_core::cpu::mem::Memory;
-use cortexsim_core::f4::{I2cDevice, SpiDevice, Wave};
+use cortexsim_core::soc::{I2cDevice, SpiDevice, Wave};
 use cortexsim_core::gd32f30x::rcu;
 use cortexsim_core::mcu::{Mcu, Stop};
 use std::cell::RefCell;

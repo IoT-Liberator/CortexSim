@@ -3,6 +3,7 @@
 //! holds what the ST-lineage families share and names none of them; the
 //! RTL8762C, not an ST part, names neither `st` nor an ST family.
 
+#[cfg(feature = "stm32f4")]
 use cortexsim_core::{f4, soc};
 use std::path::Path;
 
@@ -185,6 +186,7 @@ fn a_mapped_model_needs_only_soc_and_board() {
 }
 
 /// Compiles only while the old path and the `soc` path are the same type.
+#[cfg(feature = "stm32f4")]
 #[test]
 fn old_paths_name_the_soc_types() {
     let _: Option<f4::UartByte> = None::<soc::UartByte>;
@@ -206,6 +208,7 @@ fn old_paths_name_the_soc_types() {
 }
 
 /// The same for what moved to `st`.
+#[cfg(feature = "stm32f4")]
 #[test]
 fn old_paths_name_the_st_types() {
     let _: Option<f4::signals::HwEvent> = None::<cortexsim_core::st::signals::HwEvent>;

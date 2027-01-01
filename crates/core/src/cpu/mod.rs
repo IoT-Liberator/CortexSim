@@ -15,19 +15,19 @@ mod still;
 // firmware images and harness shims that don't exist in this tree). Its
 // portable core — the SVC roundtrip + ISA snippet probes — lives in
 // `isa_tests.rs` on a firmware-free harness instead.
-#[cfg(test)]
+#[cfg(all(test, feature = "stm32f1"))]
 mod smoke;
-#[cfg(test)]
+#[cfg(all(test, feature = "stm32f1"))]
 mod board_tests;
-#[cfg(test)]
+#[cfg(all(test, feature = "stm32f1"))]
 mod core_tests;
-#[cfg(test)]
+#[cfg(all(test, feature = "stm32f1"))]
 mod isa_tests;
-#[cfg(test)]
+#[cfg(all(test, feature = "stm32f1"))]
 mod census;
-#[cfg(test)]
+#[cfg(all(test, feature = "stm32f1"))]
 mod diffuzz;
-#[cfg(test)]
+#[cfg(all(test, feature = "stm32f1"))]
 mod still_tests;
 
 pub use regs::Regs;

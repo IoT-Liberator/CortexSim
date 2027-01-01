@@ -662,7 +662,7 @@ impl Peripheral for Gpio {
     fn tick(&mut self, _sys: &System) {}
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "stm32f1"))]
 mod tests {
     use super::parse_pin_name;
 

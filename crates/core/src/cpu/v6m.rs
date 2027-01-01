@@ -815,6 +815,6 @@ impl Cpu {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "stm32f0"))]
 #[path = "v6m_tests.rs"]
 mod tests;
