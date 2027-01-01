@@ -10,7 +10,7 @@
 //!
 //! New code of this repository.
 
-use crate::soc::{Context, I2cRef, PinEvent, Soc, SpiRef, UartByte, WaveEvent};
+use crate::soc::{Context, I2cRef, Machine, PinEvent, Soc, SpiRef, UartByte, WaveEvent};
 use crate::system::System;
 
 #[cfg(test)]
@@ -38,8 +38,8 @@ impl Context for System {
     fn cycle(&self) -> u64 {
         self.effective_instruction_count()
     }
-    fn soc(&self) -> &Soc {
-        &self.p.soc
+    fn now_ps(&self) -> u64 {
+        self.p.soc.ps(Context::cycle(self))
     }
     fn request_resched(&self) {
         System::request_resched(self)
@@ -50,10 +50,19 @@ impl Context for System {
     fn drive_pin(&self, port: u8, pin: u8, level: Option<bool>) {
         (self.p.policies.pins.drive)(self, port, pin, level)
     }
+    fn irq_line(&self, irq: u16, source: u32, level: bool) {
+        self.p.soc.irq_level(self, irq, source, level)
+    }
+}
+
+impl Machine for System {
+    fn soc(&self) -> &Soc {
+        &self.p.soc
+    }
 }
 
 /// What the host of a machine does with its board.
-pub trait Board: Context {
+pub trait Board: Machine {
     /// Picoseconds of virtual time at `cycle`.
     fn ps(&self, cycle: u64) -> u64 {
         self.soc().ps(cycle)

@@ -15,7 +15,7 @@ pub mod signals;
 mod state;
 pub mod time;
 
-pub use context::Context;
+pub use context::{Context, Machine};
 pub use core_bus::CoreBus;
 pub use device::{I2cDevice, I2cError, I2cFault, I2cRef, SpiDevice, SpiRef, UartByte};
 pub use dma::{Beat, FifoOp, Step};
