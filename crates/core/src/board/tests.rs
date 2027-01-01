@@ -21,6 +21,16 @@ fn a_driven_pin_reads_back_on_each_family_s_pins() {
 }
 
 #[test]
+fn a_pin_the_rtl8762c_does_not_have_changes_nothing() {
+    let sys = System::new_chip(&RTL8762CMF);
+    for pin in [32, 40, 255] {
+        sys.drive_pin(0, pin, Some(true));
+        assert!(!sys.pin_level(0, pin), "{pin}");
+        assert!((0..32).all(|p| !sys.pin_level(0, p)), "{pin} drove another pin");
+    }
+}
+
+#[test]
 fn time_is_the_cycles_under_the_clocks() {
     let sys = System::new_chip(&STM32F412RE);
     sys.advance_instruction_count(16_000);

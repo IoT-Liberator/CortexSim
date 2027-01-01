@@ -64,9 +64,13 @@ pub fn irq_of(n: u32) -> u16 {
 }
 
 impl super::Shared {
-    /// Drive GPIO `n` from outside, or let go of it.
+    /// Drive GPIO `n` from outside, or let go of it. There are 32: another
+    /// number is warned of and ignored.
     pub fn drive(&self, sys: &System, n: u32, level: Option<bool>) {
-        let bit = 1 << n;
+        let Some(bit) = 1u32.checked_shl(n) else {
+            crate::console_warn(&format!("RTL8762C has no GPIO {n}: not driven"));
+            return;
+        };
         self.change(sys, |s| {
             s.ext_mask = if level.is_some() { s.ext_mask | bit } else { s.ext_mask & !bit };
             s.ext_level = if level == Some(true) { s.ext_level | bit } else { s.ext_level & !bit };
@@ -79,8 +83,9 @@ impl super::Shared {
         (0..32).filter(|n| g.ext_mask >> n & 1 != 0).map(|n| (n, g.ext_level >> n & 1 != 0)).collect()
     }
 
+    /// False for a number that is no GPIO.
     pub fn level(&self, n: u32) -> bool {
-        self.gpio.borrow().levels() >> n & 1 != 0
+        self.gpio.borrow().levels().checked_shr(n).is_some_and(|l| l & 1 != 0)
     }
 
     /// Change pins or registers, then latch edges, report output changes
