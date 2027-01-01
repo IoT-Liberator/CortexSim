@@ -6,7 +6,7 @@
 
 use crate::devices::fan::{Fan, FanParams};
 use crate::devices::switch::Switch;
-use crate::devices::{Clrc663, filter_tag, particle_sensor, Device, Ee24, Io, Ntag, Password, Pms, PwmOut, Ssd1327, Sht3x, Touch};
+use crate::devices::{Clrc663, climate_sht3x, filter_tag, particle_sensor, Device, Ee24, Io, Ntag, Password, Pms, PwmOut, Ssd1327, Sht3x, Touch};
 use crate::elf::Elf;
 use crate::miio::MiioHost;
 pub use cortexsim_host::reset::AfterReset;
@@ -170,7 +170,7 @@ impl Board {
             hub.uart_instant_tx.set(1 << 2);
         }
         hub.hse_hz.set(HSE_HZ);
-        let sht = Rc::new(RefCell::new(Sht3x::new()));
+        let sht = Rc::new(RefCell::new(climate_sht3x()));
         let ee = Rc::new(RefCell::new(eeprom_at_power_on()));
         let rfid = Rc::new(RefCell::new(Clrc663::new((1, 8))));
         if opts.filter_tag {

@@ -14,7 +14,7 @@
 //! `corrupt_crc` (both CRCs inverted), `silent` (the device NACKs
 //! everything, as if absent), `lose_mode` (periodic mode lost, as after a
 //! supply glitch). The consumer gives the bus address when it attaches
-//! the sensor.
+//! the sensor, and what it measures; until then 25.0 degC and 50.0 %RH.
 
 use cortexsim_core::f4::{F4Hub, I2cDevice};
 use cortexsim_core::system::System;
@@ -72,8 +72,8 @@ fn encode(value: i64, scale: i64) -> u16 {
 impl Sht3x {
     pub fn new() -> Self {
         Sht3x {
-            temp_deci_c: 215,
-            rh_permille: 400,
+            temp_deci_c: 250,
+            rh_permille: 500,
             corrupt_crc: false,
             silent: false,
             t_meas_us: 6000,
@@ -275,6 +275,7 @@ mod tests {
     fn periodic_results_once_per_period_with_nack_in_between() {
         let m = Mcu::new(&STM32F412RE);
         let mut s = Sht3x::new();
+        (s.temp_deci_c, s.rh_permille) = (215, 400);
         cmd(&mut s, &m.sys, [0x21, 0x26]);
         assert!(fetch(&mut s, &m.sys).is_none(), "no result before tMEAS");
         ms(&m, 7);

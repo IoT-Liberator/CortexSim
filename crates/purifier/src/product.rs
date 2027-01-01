@@ -14,6 +14,7 @@ use crate::devices::fan::{Fan, FanParams};
 use crate::devices::led_digits::Wires;
 use crate::devices::switch::Switch;
 use crate::devices::{
+    climate_sht3x, climate_sht4x,
     clrc663, filter_tag, particle_sensor, gas_sensor, touch_keys, Chime, Clrc663, Device, Ee24, Io, LedDigits, Ntag, Password, Pms, PwmOut, Sgp30, Sht3x, Sht4x, Ssd1320, Ssd1327, TouchKeys, UartPeer,
 };
 use crate::elf::{Elf, Segment};
@@ -671,8 +672,8 @@ impl ProductBoard {
         if let (Some(r), true) = (&rfid, opts.filter_tag) {
             r.borrow_mut().tag = Some(filter_tag(SYNTHETIC_TAG_UID, Password::Any));
         }
-        let sht3x = (p.climate == Some(Climate::Sht3x)).then(|| Rc::new(RefCell::new(Sht3x::new())));
-        let sht4x = (p.climate == Some(Climate::Sht4x)).then(|| Rc::new(RefCell::new(Sht4x::new())));
+        let sht3x = (p.climate == Some(Climate::Sht3x)).then(|| Rc::new(RefCell::new(climate_sht3x())));
+        let sht4x = (p.climate == Some(Climate::Sht4x)).then(|| Rc::new(RefCell::new(climate_sht4x())));
         let gas = p.gas.then(|| Rc::new(RefCell::new(gas_sensor())));
         let touch = p.touch.map(|irq| Rc::new(RefCell::new(TouchKeys::new(irq))));
         {

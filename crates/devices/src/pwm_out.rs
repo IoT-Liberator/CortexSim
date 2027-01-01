@@ -44,9 +44,8 @@ impl PwmOut {
         }
         total
     }
-    /// The pin carries `w` from time `t` (ps) on; the [`Device`] methods call
-    /// this, and a composite observer's tests may.
-    pub fn set(&mut self, t: u64, w: Wave) {
+    /// The pin carries `w` from time `t` (ps) on.
+    fn set(&mut self, t: u64, w: Wave) {
         if w != self.wave {
             self.wave = w;
             self.history.push((t, w));

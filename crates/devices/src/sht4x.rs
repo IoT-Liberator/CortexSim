@@ -9,7 +9,8 @@
 //! heater commands are not modelled; the serial number is synthetic. The
 //! consumer gives the bus address when it attaches the sensor.
 //!
-//! Scriptable: temperature, humidity, `corrupt_crc`, `silent` (absent).
+//! Scriptable: temperature, humidity (25.0 degC and 50.0 %RH until the
+//! consumer says otherwise), `corrupt_crc`, `silent` (absent).
 
 use super::sht3x::crc8;
 use cortexsim_core::f4::{F4Hub, I2cDevice};
@@ -57,8 +58,8 @@ impl Sht4x {
     }
     pub fn new() -> Self {
         Sht4x {
-            temp_deci_c: 220,
-            rh_permille: 478,
+            temp_deci_c: 250,
+            rh_permille: 500,
             corrupt_crc: false,
             silent: false,
             cmd: vec![],
@@ -145,6 +146,7 @@ mod tests {
     #[test]
     fn a_measurement_takes_its_time_and_is_read_once() {
         let mut s = Sht4x::new();
+        (s.temp_deci_c, s.rh_permille) = (220, 478);
         s.cmd = vec![0xFD];
         s.command(1000);
         assert_eq!(s.ready_ps, 1000 + 8_300_000_000);

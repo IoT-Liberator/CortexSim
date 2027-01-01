@@ -50,6 +50,20 @@ pub fn particle_sensor(header: u8) -> PmsConfig {
     }
 }
 
+/// The SHT3x as the purifiers start with it: 21.5 degC and 40 %RH.
+pub fn climate_sht3x() -> Sht3x {
+    let mut s = Sht3x::new();
+    (s.temp_deci_c, s.rh_permille) = (215, 400);
+    s
+}
+
+/// The SHT4x as the purifiers start with it: 22 degC and 47.8 %RH.
+pub fn climate_sht4x() -> Sht4x {
+    let mut s = Sht4x::new();
+    (s.temp_deci_c, s.rh_permille) = (220, 478);
+    s
+}
+
 /// The gas sensor as the purifiers start with it: 400 ppm and 0 ppb, a
 /// constant hydrogen signal and an ethanol signal that falls by 100 per
 /// measurement and starts over after 12 (the firmware repository's Renode

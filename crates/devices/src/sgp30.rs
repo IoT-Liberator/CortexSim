@@ -6,7 +6,8 @@
 //! the run times are the maxima as recalled from the Sensirion datasheet
 //! (not re-read for this model).
 //!
-//! The readings are the consumer's: the air quality pair
+//! The readings and the serial number ([`Sgp30::serial`]) are the
+//! consumer's: the air quality pair
 //! ([`Sgp30::eco2_ppm`], [`Sgp30::tvoc_ppb`]) and the raw signals
 //! ([`Sgp30::raw`], one entry a measurement, in turn). Until
 //! [`Sgp30::warmup_ms`] has passed since the start command (and before
@@ -33,6 +34,9 @@ pub struct Sgp30 {
     pub silent: bool,
     /// Every answered word carries a wrong CRC.
     pub corrupt_crc: bool,
+    /// The three words of the serial number; 1, 2, 3 until the consumer
+    /// sets them.
+    pub serial: [u16; 3],
     /// Feature set word (product version 0x20: takes humidity commands).
     pub features: u16,
     /// The air quality answer after the warm-up.
@@ -78,6 +82,7 @@ impl Sgp30 {
         Sgp30 {
             silent: false,
             corrupt_crc: false,
+            serial: [1, 2, 3],
             features: 0x0020,
             eco2_ppm: WARMUP_ECO2_PPM,
             tvoc_ppb: WARMUP_TVOC_PPB,
@@ -109,7 +114,7 @@ impl Sgp30 {
         let cmd = std::mem::take(&mut self.cmd);
         let (us, mut out) = match cmd[..] {
             [] => return,
-            [0x36, 0x82] => (500, words(&[1, 2, 3])),
+            [0x36, 0x82] => (500, words(&self.serial)),
             // INFERRED: not checked against a part.
             [0x20, 0x2F] => (1_000, words(&[self.features])),
             [0x20, 0x03] => {
@@ -230,6 +235,14 @@ mod tests {
         assert!(!s.started() && s.warming_up(30 * S));
         s.warmup_ms = 0;
         assert_eq!(ask(&mut s, 30 * S, [0x20, 0x08]), [900, 125]);
+    }
+
+    #[test]
+    fn the_serial_number_is_the_consumers() {
+        let mut s = Sgp30::new();
+        assert_eq!(ask(&mut s, 0, [0x36, 0x82]), [1, 2, 3]);
+        s.serial = [0x0123, 0x4567, 0x89AB];
+        assert_eq!(ask(&mut s, 0, [0x36, 0x82]), [0x0123, 0x4567, 0x89AB]);
     }
 
     #[test]

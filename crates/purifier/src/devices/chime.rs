@@ -47,19 +47,24 @@ impl Device for Chime {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use cortexsim_core::chip::STM32F412RE;
     use cortexsim_core::f4::Wave;
+    use cortexsim_core::mcu::Mcu;
 
     #[test]
     fn a_note_needs_the_pulse_on_the_second_line() {
+        let m = Mcu::new(&STM32F412RE);
+        let io = Io::new(&m.sys);
         let mut c = Chime::new((0, 7), (0, 1));
         let tone = |period_ps| Wave::Periodic { rise_ps: 0, period_ps, high_ps: period_ps / 2 };
-        c.tone.set(5, tone(500_000_000));
+        let strike = |cycle, level| PinEvent { cycle, port: 0, pin: 1, level };
+        c.wave(&io, &WaveEvent { cycle: 5, port: 0, pin: 7, wave: tone(500_000_000) });
         assert!(c.notes.is_empty(), "the tone alone is silent");
-        c.pulse(10, true);
+        c.pin(&io, &strike(10, true));
         assert!(c.notes.is_empty());
-        c.pulse(20, false);
-        assert_eq!(c.notes, [(20, 2000.0)]);
-        c.pulse(30, false);
+        c.pin(&io, &strike(20, false));
+        assert_eq!(c.notes, [(io.ps(20), 2000.0)]);
+        c.pin(&io, &strike(30, false));
         assert_eq!(c.notes.len(), 1);
     }
 }

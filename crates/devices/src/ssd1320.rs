@@ -92,8 +92,13 @@ impl Ssd1320 {
 
     /// A panel's window into the RAM as 8-bit gray (level * 17): rows
     /// `0..rows` of the `columns` byte columns from `col0` on, so
-    /// `2 * columns` pixels wide. The window must lie inside the RAM.
+    /// `2 * columns` pixels wide.
+    ///
+    /// # Panics
+    /// If the window does not lie inside the RAM.
     pub fn ram_frame(&self, col0: usize, columns: usize, rows: usize) -> Vec<u8> {
+        let fits = col0.checked_add(columns).is_some_and(|end| end <= COLUMNS) && rows <= ROWS;
+        assert!(fits, "window of {columns} columns from {col0} and {rows} rows is outside the {COLUMNS}x{ROWS} RAM");
         (0..rows)
             .flat_map(|y| (0..columns).map(move |c| (y, c)))
             .flat_map(|(y, c)| {
@@ -221,5 +226,15 @@ mod tests {
         s.data(2);
         s.data(3);
         assert_eq!((s.ram[16], s.ram[COLUMNS + 16], s.ram[17]), (1, 2, 3));
+    }
+
+    #[test]
+    fn a_frame_window_outside_the_ram_is_refused() {
+        let s = Ssd1320::new((1, 12), (1, 14), (2, 6));
+        assert_eq!(s.ram_frame(16, 64, ROWS).len(), 128 * ROWS, "up to the edge");
+        for (col0, columns, rows) in [(17, 64, 1), (COLUMNS, 1, 1), (0, 1, ROWS + 1), (usize::MAX, 2, 1)] {
+            let r = std::panic::catch_unwind(|| s.ram_frame(col0, columns, rows));
+            assert!(r.is_err(), "{col0} {columns} {rows}");
+        }
     }
 }

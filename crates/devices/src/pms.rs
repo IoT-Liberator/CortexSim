@@ -63,8 +63,7 @@ pub struct Pms {
     pub pm1: u16,
     pub pm25: u16,
     pub pm10: u16,
-    /// Data words 4-13: what they mean depends on the sensor (H44 frames
-    /// carry a coarse index in word 4 and a flag in word 13).
+    /// Data words 4-13: what they mean depends on the sensor.
     pub words: [u16; 10],
     pub cubic: CubicAnswers,
     pub period_ms: u64,
