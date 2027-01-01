@@ -5,8 +5,11 @@
 //!
 //! Images, nothing is vendored: `PEMU_MEB1_ELF` and `PEMU_MEB1_TRANSFER`
 //! (`cargo xtask build` and `cargo xtask pack` with `--board meb1`), the
-//! same for MB5, VB4 and ZA1. A test whose image is not set is skipped.
+//! same for MB5, VB4 and ZA1. A test whose image is not set is skipped, or
+//! fails when `PEMU_REQUIRE_INPUTS` is `1`.
 //! `PEMU_PRODUCTS_VERSION` names the firmware version to expect.
+
+mod common;
 
 use cortexsim_core::cpu::Memory;
 use cortexsim_core::mcu::Stop;
@@ -34,7 +37,7 @@ fn image(id: &str, kind: &str) -> Option<Vec<u8>> {
     match std::env::var(&var) {
         Ok(p) => Some(std::fs::read(&p).unwrap_or_else(|e| panic!("{var}={p}: {e}"))),
         Err(_) => {
-            eprintln!("skipped: {var} is not set");
+            common::missing_input(&format!("{var} is not set"));
             None
         }
     }
@@ -300,8 +303,9 @@ fn boots_with_saved_power_and_holds_on_update(id: &str, from: Image) {
     // PEMU_PRODUCTS_VERSION, the one expected.
     let full = s.get(91, 5);
     let version = full.strip_prefix('"').and_then(|v| v.strip_suffix("+00000000\"")).unwrap_or_else(|| panic!("91:5 {full}")).to_string();
-    if let Ok(v) = std::env::var("PEMU_PRODUCTS_VERSION") {
-        assert_eq!(version, v);
+    match std::env::var("PEMU_PRODUCTS_VERSION") {
+        Ok(v) => assert_eq!(version, v),
+        Err(_) => common::missing_input("PEMU_PRODUCTS_VERSION is not set, the version is not compared"),
     }
     let wire: String = version.split('.').skip(1).map(|p| format!("{:02}", p.parse::<u32>().unwrap().min(99))).collect();
     let text = s.b.host.lines_since("", 0).join("\r");

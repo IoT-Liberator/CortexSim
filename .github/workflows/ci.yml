@@ -21,8 +21,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # The probe tests build firmware for these two targets and skip
-      # without them; installing them must not fail silently.
+      # The probe tests build firmware for these two targets; without them
+      # the core's skip and the others' fail, so installing them must not
+      # fail silently.
       - run: |
           rustup toolchain install "$RUST_VERSION" --profile minimal --component clippy --target thumbv7em-none-eabihf --target thumbv6m-none-eabi
           rustup default "$RUST_VERSION"
@@ -57,7 +58,7 @@ jobs:
           path: .firmware
           persist-credentials: false
       - run: |
-          rustup toolchain install "$RUST_VERSION" --profile minimal
+          rustup toolchain install "$RUST_VERSION" --profile minimal --target thumbv7em-none-eabihf
           rustup default "$RUST_VERSION"
           (cd .firmware/mcu && (rustup show active-toolchain || rustup toolchain install))
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -68,7 +69,11 @@ jobs:
           tool: flip-link@0.1.12
       - name: Build the firmware variants
         run: tools/build-firmware.sh .firmware "$RUNNER_TEMP/firmware.env"
+      # Every input of the tests that are not ignored is provided above, so
+      # a missing one is a failure rather than a test that passes empty.
       - name: Run the scenarios
+        env:
+          PEMU_REQUIRE_INPUTS: '1'
         run: |
           set -a; . "$RUNNER_TEMP/firmware.env"; set +a
           cargo test --locked --release --no-fail-fast -p cortexsim-purifier

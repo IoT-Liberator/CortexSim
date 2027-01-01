@@ -6,7 +6,7 @@ use std::process::Command;
 
 #[test]
 fn the_runner_boots_a_firmware_from_its_elf() {
-    let Some(p) = common::probe() else { return };
+    let p = common::probe();
     let run = |args: &[&str]| Command::new(env!("CARGO_BIN_EXE_cortexsim-run")).args(args).arg(p).output().expect("the runner");
     let out = run(&["--chip", "stm32f412re", "--ms", "5"]);
     let text = String::from_utf8_lossy(&out.stdout);

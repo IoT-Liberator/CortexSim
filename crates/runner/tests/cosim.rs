@@ -1,6 +1,6 @@
 //! The co-simulation server on the wire with its synthetic board, then the
 //! Python client's own tests against it (docs/COSIM.md). The probe firmware is built here from
-//! `probes/cosim`; without its target the tests that need it are skipped.
+//! `probes/cosim`; without its target the tests that need it fail.
 
 use std::io::Write;
 use std::path::Path;
@@ -59,7 +59,7 @@ fn quit_ends_the_conversation() {
 
 #[test]
 fn the_same_requests_get_the_same_replies() {
-    let Some(p) = probe() else { return };
+    let p = probe();
     let open = format!(r#"{{"op":"open","board":"synthetic","image":[{{"elf":"{}"}}]}}"#, p.display());
     let script = [
         open.as_str(),
@@ -93,6 +93,6 @@ fn python(test: &str, envs: &[(&str, &Path)]) {
 
 #[test]
 fn the_python_client() {
-    let Some(p) = probe() else { return };
+    let p = probe();
     python("test_cortexsim_cosim", &[("CORTEXSIM_COSIM_PROBE", p)]);
 }

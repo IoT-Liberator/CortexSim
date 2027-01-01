@@ -82,7 +82,9 @@ PEMU_APP3H_SIM_ELF=.../sim/thumbv7em-none-eabihf/release/app-3h \
 cargo test --release --workspace
 ```
 
-Scenarios whose images are not named skip and say so. The tests that need
+Scenarios whose images are not named skip and say so, and still count as
+passed; with `PEMU_REQUIRE_INPUTS=1`, as CI sets it, a missing input of any
+test that is not ignored is a failure. The tests that need
 an input no build of ours provides (private stock images, `PEMU_*_STOCK` and
 `PEMU_V17_FLASH`; the ESP32 side, `PEMU_E2E_*`) are reported as ignored; run
 them with `cargo test --release -p cortexsim-purifier -- --include-ignored`,

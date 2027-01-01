@@ -5,8 +5,9 @@
 //!   PEMU_APP3H_SIM_ELF   sim build (the suites' default image)
 //!   PEMU_APP3H_ELF       hardware build
 //!   PEMU_APP3H_BRAKE_ELF sim build with the fan-brake feature
-//! A test whose image is not set is skipped with a note, except where the
-//! test is marked as ignored for want of it.
+//! A test whose image is not set is skipped with a note, or fails when
+//! `PEMU_REQUIRE_INPUTS` is `1`; one marked as ignored for want of it fails
+//! whenever it is run without it.
 #![allow(dead_code)]
 
 use cortexsim_core::mcu::Stop;
@@ -18,11 +19,19 @@ pub struct Sim {
     pub elf: Vec<u8>,
 }
 
+/// A test cannot do what it is for because an input is not there. With
+/// `PEMU_REQUIRE_INPUTS=1` (CI) that is a failure; otherwise it says so and
+/// the caller returns.
+pub fn missing_input(why: &str) {
+    assert!(std::env::var("PEMU_REQUIRE_INPUTS").as_deref() != Ok("1"), "PEMU_REQUIRE_INPUTS=1: {why}");
+    eprintln!("skipped: {why}");
+}
+
 pub fn image(var: &str) -> Option<Vec<u8>> {
     match std::env::var(var) {
         Ok(p) => Some(std::fs::read(&p).unwrap_or_else(|e| panic!("{var}={p}: {e}"))),
         Err(_) => {
-            eprintln!("skipped: {var} is not set");
+            missing_input(&format!("{var} is not set"));
             None
         }
     }
@@ -397,9 +406,12 @@ pub fn key_events_between(before: [u32; 4], after: [u32; 4]) -> Vec<(u32, bool)>
 }
 
 /// A golden screen of the firmware repository (sim/golden/ui), from
-/// PEMU_GOLDEN_UI; None when unset.
+/// PEMU_GOLDEN_UI; None when unset (see [`missing_input`]).
 pub fn golden(name: &str) -> Option<Vec<u8>> {
-    let dir = std::env::var("PEMU_GOLDEN_UI").ok()?;
+    let Ok(dir) = std::env::var("PEMU_GOLDEN_UI") else {
+        missing_input("PEMU_GOLDEN_UI is not set");
+        return None;
+    };
     let data = std::fs::read(format!("{dir}/{name}.png")).unwrap_or_else(|e| panic!("golden {name}: {e}"));
     let (w, h, px) = cortexsim_host::png::read_png_gray8(&data).expect("golden: unexpected PNG encoding");
     assert_eq!((w, h), (128, 96), "golden {name}: size");

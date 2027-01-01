@@ -10,14 +10,15 @@ pub fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
-/// Build the probe; None (with a message) when the target is not installed.
-fn build() -> Option<PathBuf> {
+/// Build the probe. A missing target fails the test: one that returned
+/// early would be reported as passed.
+fn build() -> PathBuf {
     let rustc = std::env::var("RUSTC").unwrap_or_else(|_| "rustc".into());
-    let lib = Command::new(rustc).args(["--print", "target-libdir", "--target", TARGET]).output().ok()?;
-    if !lib.status.success() || !Path::new(String::from_utf8_lossy(&lib.stdout).trim()).is_dir() {
-        eprintln!("SKIPPED: target {TARGET} is not installed (rustup target add {TARGET})");
-        return None;
-    }
+    let lib = Command::new(rustc).args(["--print", "target-libdir", "--target", TARGET]).output().expect("rustc runs");
+    assert!(
+        lib.status.success() && Path::new(String::from_utf8_lossy(&lib.stdout).trim()).is_dir(),
+        "target {TARGET} is not installed, the probe cannot be built: rustup target add {TARGET}"
+    );
     let out = root().join("target/probes/cosim");
     let s = Command::new(env!("CARGO"))
         .current_dir(root().join("probes/cosim"))
@@ -28,10 +29,10 @@ fn build() -> Option<PathBuf> {
         .output()
         .expect("cargo runs");
     assert!(s.status.success(), "probe build failed:\n{}", String::from_utf8_lossy(&s.stderr));
-    Some(out.join(TARGET).join("release/probe-cosim").canonicalize().unwrap())
+    out.join(TARGET).join("release/probe-cosim").canonicalize().unwrap()
 }
-pub fn probe() -> Option<&'static Path> {
-    static P: OnceLock<Option<PathBuf>> = OnceLock::new();
-    P.get_or_init(build).as_deref()
+pub fn probe() -> &'static Path {
+    static P: OnceLock<PathBuf> = OnceLock::new();
+    P.get_or_init(build)
 }
 

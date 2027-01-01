@@ -6,7 +6,10 @@
 //! of the firmware repository with
 //!   PEMU_APP3H_ELF=.../thumbv7em-none-eabihf/release/app-3h
 //!   PEMU_APP3H_SIM_ELF=.../sim/thumbv7em-none-eabihf/release/app-3h
-//! A test whose variable is unset is skipped with a note.
+//! A test whose variable is unset is skipped with a note, or fails when
+//! `PEMU_REQUIRE_INPUTS` is `1`.
+
+mod common;
 
 use cortexsim_core::mcu::Stop;
 use cortexsim_purifier::board::{Board, Options, Trace};
@@ -15,7 +18,7 @@ fn elf(var: &str) -> Option<Vec<u8>> {
     match std::env::var(var) {
         Ok(p) => Some(std::fs::read(&p).unwrap_or_else(|e| panic!("{var}={p}: {e}"))),
         Err(_) => {
-            eprintln!("skipped: {var} is not set");
+            common::missing_input(&format!("{var} is not set"));
             None
         }
     }

@@ -1,7 +1,10 @@
 //! The purifier boards behind `purifier-cosim`: on the wire, then through
 //! the Python client (docs/COSIM.md). The protocol itself is tested in
 //! `crates/runner/tests/cosim.rs`. The probe firmware is built here from
-//! `probes/cosim`; without its target the tests that need it are skipped.
+//! `probes/cosim`; without its target the tests that need it are skipped, or
+//! fail when `PEMU_REQUIRE_INPUTS` is `1`.
+
+mod common;
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -15,12 +18,12 @@ fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
-/// Build the probe; None (with a message) when the target is not installed.
+/// Build the probe; None when the target is not installed (see `missing_input`).
 fn build() -> Option<PathBuf> {
     let rustc = std::env::var("RUSTC").unwrap_or_else(|_| "rustc".into());
     let lib = Command::new(rustc).args(["--print", "target-libdir", "--target", TARGET]).output().ok()?;
     if !lib.status.success() || !Path::new(String::from_utf8_lossy(&lib.stdout).trim()).is_dir() {
-        eprintln!("SKIPPED: target {TARGET} is not installed (rustup target add {TARGET})");
+        common::missing_input(&format!("target {TARGET} is not installed (rustup target add {TARGET})"));
         return None;
     }
     let out = root().join("target/probes/cosim");
