@@ -282,7 +282,7 @@ impl Peripherals {
     }
 
     /// RCC reset bits rising in register `idx` (AHB1/AHB2/AHB3/APB1/APB2).
-    pub fn f4_reset_gated(&self, sys: &System, idx: usize, bits: u32) {
+    pub fn reset_gated(&self, sys: &System, idx: usize, bits: u32) {
         let Some(chip) = self.chip else { return };
         for g in chip.gates.iter().filter(|g| usize::from(g.reg) == idx && bits & (1 << g.bit) != 0) {
             if let Some(raw) = self.slot_by_name(g.name) {
@@ -371,7 +371,7 @@ impl Peripherals {
     /// GPIO ports return to inputs; RCC goes last so models see the reset
     /// clock tree from then on. The NVIC, SysTick, SCB and FPU registers
     /// return to their reset values; the core registers are the caller's.
-    pub fn f4_system_reset(&self, sys: &System, flags: u32) {
+    pub fn system_reset(&self, sys: &System, flags: u32) {
         let Some(chip) = self.chip else { return };
         sys.p.st.reset_flags.set(flags);
         let mut ds: Vec<_> = chip.periphs.iter().collect();
@@ -421,7 +421,7 @@ impl Peripherals {
 impl Peripherals {
     /// The next DMA access any controller can make now: (controller slot
     /// name, access).
-    pub fn f4_dma_next(&self, sys: &System) -> Option<(&'static str, crate::soc::dma::Step)> {
+    pub fn dma_next(&self, sys: &System) -> Option<(&'static str, crate::soc::dma::Step)> {
         let req = sys.p.soc.dma_requests.get();
         for name in self.chip?.dma_names() {
             if let Some(raw) = self.slot_by_name(name) {
@@ -436,7 +436,7 @@ impl Peripherals {
     }
 
     /// A FIFO access of controller `name` finished.
-    pub fn f4_dma_fifo_done(&self, sys: &System, name: &str, op: crate::soc::dma::FifoOp, value: u32) {
+    pub fn dma_fifo_done(&self, sys: &System, name: &str, op: crate::soc::dma::FifoOp, value: u32) {
         if let Some(raw) = self.slot_by_name(name) {
             if let Ok(mut p) = unsafe { &*raw }.try_borrow_mut() {
                 p.dma_fifo_done(sys, op, value);
@@ -445,7 +445,7 @@ impl Peripherals {
     }
 
     /// An item of `stream` on controller `name` moved.
-    pub fn f4_dma_done(&self, sys: &System, name: &str, stream: u8) {
+    pub fn dma_done(&self, sys: &System, name: &str, stream: u8) {
         if let Some(raw) = self.slot_by_name(name) {
             if let Ok(mut p) = unsafe { &*raw }.try_borrow_mut() {
                 p.dma_done(sys, stream as usize);

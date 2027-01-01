@@ -198,7 +198,7 @@ fn the_scanner_sees_a_family_however_it_is_named() {
     assert_eq!(joined("use crate::{\n    f4,\n    soc,\n};\n"), ["f4"]);
     assert_eq!(joined("let Peripherals {\n    rtl,\n    ..\n} = ps;\n"), ["rtl8762c"]);
     assert_eq!(statements("use a::{\n b,\n};\nfn f() {}\n")[1].0, 4);
-    assert!(named("pub mod f4; let f0 = 1; sys.p.f4_dma_next(); x.gdb; self.family").is_empty());
+    assert!(named("pub mod f4; let f0 = 1; sys.p.dma_next(); x.gdb; self.family").is_empty());
     assert!(named("/// See `crate::f4` and `p.rtl`.").is_empty());
     assert!(named("use crate::family::Policies; crate::chip::Model::F4(b)").is_empty());
 }

@@ -540,7 +540,7 @@ impl Peripheral for Rcc {
                 let rising = v & !self.rstr[idx];
                 self.rstr[idx] = v;
                 if rising != 0 {
-                    sys.p.f4_reset_gated(sys, idx, rising);
+                    sys.p.reset_gated(sys, idx, rising);
                 }
             }
             0x30 | 0x34 | 0x38 | 0x40 | 0x44 => {

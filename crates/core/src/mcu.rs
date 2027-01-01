@@ -233,7 +233,7 @@ impl Mcu {
 
     /// A system reset (after [`Stop::ResetRequest`], or a board's NRST):
     /// peripherals back to their reset state (see
-    /// `Peripherals::f4_system_reset`), memory kept. With `boot` the core
+    /// `Peripherals::system_reset`), memory kept. With `boot` the core
     /// starts from the vector table at that address, as a boot loader
     /// that hands straight over would; without, it stays halted, as
     /// Renode 1.16.1 leaves it and as the stock loader waiting for an
@@ -243,7 +243,7 @@ impl Mcu {
         let sys = self.sys.clone();
         self.apply_flash_erases();
         self.interrupt_erase(sys.instruction_count());
-        sys.p.f4_system_reset(&sys, flags);
+        sys.p.system_reset(&sys, flags);
         self.apply_flash_erases();
         self.cpu.reset(&sys, 0, 0);
         self.low_power = None;
@@ -265,7 +265,7 @@ impl Mcu {
     fn apply_dma(&mut self) -> bool {
         let sys = self.sys.clone();
         for _ in 0..1024 {
-            let Some((name, step)) = sys.p.f4_dma_next(&sys) else { return false };
+            let Some((name, step)) = sys.p.dma_next(&sys) else { return false };
             let is_bus = |a: u32| (0x4000_0000..0x6000_0000).contains(&a);
             let b = match step {
                 Step::Beat(b) => b,
@@ -278,7 +278,7 @@ impl Mcu {
                         None if op.periph || is_bus(a) => value = sys.p.read(&sys, a, op.size as u8),
                         None => value = (0..op.size).fold(0, |v, i| v | (self.mem.read8_raw(a + i) as u32) << (8 * i)),
                     }
-                    sys.p.f4_dma_fifo_done(&sys, name, op, value);
+                    sys.p.dma_fifo_done(&sys, name, op, value);
                     continue;
                 }
             };
@@ -294,7 +294,7 @@ impl Mcu {
                     self.mem.write8_raw(b.dst.wrapping_add(i), (v >> (8 * i)) as u8);
                 }
             }
-            sys.p.f4_dma_done(&sys, name, b.stream);
+            sys.p.dma_done(&sys, name, b.stream);
         }
         true
     }

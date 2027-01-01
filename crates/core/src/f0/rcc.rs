@@ -219,7 +219,7 @@ impl Rcc {
         let rising = v & !self.rstr[i];
         self.rstr[i] = v;
         if rising != 0 {
-            sys.p.f4_reset_gated(sys, i, rising);
+            sys.p.reset_gated(sys, i, rising);
             sys.request_resched();
         }
     }

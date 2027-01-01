@@ -408,7 +408,7 @@ impl Peripheral for Rcu {
                 let rising = v & !self.rst[i];
                 self.rst[i] = v;
                 if rising != 0 {
-                    sys.p.f4_reset_gated(sys, i, rising);
+                    sys.p.reset_gated(sys, i, rising);
                 }
             }
             0x14 | 0x18 | 0x1C | 0xE4 => {
