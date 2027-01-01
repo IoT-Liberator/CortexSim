@@ -42,11 +42,6 @@ impl Peripherals {
         false
     }
     pub(crate) fn end_standby(&self, _woken: bool) {}
-    #[inline]
-    pub(crate) fn st_pin_level(&self, _port: u8, _pin: u8) -> bool {
-        false
-    }
-    pub(crate) fn st_drive_pin(&self, _sys: &System, _port: u8, _pin: u8, _level: Option<bool>) {}
     pub(crate) fn queue_uart_rx(&self, _index: usize, _bytes: &[u8]) {}
     pub(crate) fn take_uart_tx(&self) -> Vec<(usize, UartByte)> {
         Vec::new()

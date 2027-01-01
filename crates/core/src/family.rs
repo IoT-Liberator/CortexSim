@@ -5,7 +5,7 @@
 //!
 //! New code of this repository.
 
-use crate::board::{Pins, PORT_PINS};
+use crate::board::Pins;
 use crate::chip::{ChipDesc, Family, Model, PeriphDesc, Region};
 use crate::peripherals::{Peripheral, Peripherals};
 #[cfg(feature = "st")]
@@ -54,8 +54,8 @@ pub struct Policies {
     /// (base, size) of a mask ROM without content: a fetch from it enters the
     /// host. None (default). Set: RTL8762CMF.
     pub host_rom: Option<(u32, u32)>,
-    /// How a board reaches the pins. The ST ports (default); RTL8762CMF has
-    /// its own GPIO block.
+    /// How a board reaches the pins. None, inert (default). The ST ports:
+    /// STM32F412, STM32F030, GD32F30x. RTL8762CMF: its own GPIO block.
     pub pins: &'static Pins,
     /// The chip has the ST-lineage USARTs, which a board reaches. Off
     /// (default): the F103 without a description and RTL8762CMF. On:
@@ -76,7 +76,7 @@ impl Policies {
         timers_run_with_zero_reload: false,
         core_refusal: None,
         host_rom: None,
-        pins: &PORT_PINS,
+        pins: &Pins::INERT,
         board_uarts: false,
     };
 }

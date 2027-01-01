@@ -26,12 +26,16 @@ pub struct Pins {
 }
 
 /// The ports of the ST-lineage parts.
+#[cfg(feature = "st")]
 pub(crate) const PORT_PINS: Pins = Pins {
     level: |sys, port, pin| sys.p.st_pin_level(port, pin),
     drive: |sys, port, pin, level| sys.p.st_drive_pin(sys, port, pin, level),
 };
 
 impl Pins {
+    /// No pins: they read low and ignore driving.
+    pub(crate) const INERT: Pins = Pins::new(|_, _, _| false, |_, _, _, _| {});
+
     pub(crate) const fn new(level: fn(&System, u8, u8) -> bool, drive: fn(&System, u8, u8, Option<bool>)) -> Pins {
         Pins { level, drive }
     }
@@ -185,5 +189,21 @@ impl Board for System {
             return Err(NoUarts);
         }
         Ok(self.p.take_uart_tx())
+    }
+}
+
+#[cfg(test)]
+mod plain_tests {
+    use crate::soc::Context;
+    use crate::system::System;
+
+    /// The same whichever families the build has.
+    #[test]
+    fn pins_of_a_bus_without_a_chip_description_are_inert() {
+        let sys = System::new();
+        for pin in [0, 5, 15] {
+            sys.drive_pin(0, pin, Some(true));
+            assert!(!sys.pin_level(0, pin), "{pin}");
+        }
     }
 }
