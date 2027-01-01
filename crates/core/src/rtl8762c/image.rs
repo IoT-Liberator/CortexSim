@@ -202,7 +202,7 @@ impl Mcu {
 
     fn set_clocks(&mut self, st: &StartState) {
         let mut c = Rates::all(st.cpu_hz);
-        for (line, hz) in [(clock::I2C, st.i2c_hz), (clock::SPI, st.spi_hz), (clock::TIMER, st.timer_hz)] {
+        for (line, hz) in [(clock::I2C, st.i2c_hz), (clock::SPI, st.spi_hz), (clock::TIMER, st.timer_hz), (clock::TIMER2, st.timer_hz)] {
             c.line_hz[usize::from(line.0)] = hz;
         }
         self.sys.p.soc.clocks.borrow_mut().set(self.now(), c);

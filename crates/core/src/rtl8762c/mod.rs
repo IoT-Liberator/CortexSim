@@ -47,6 +47,8 @@ pub(crate) mod clock {
     pub const I2C: Line = Line(2);
     pub const SPI: Line = Line(3);
     pub const TIMER: Line = Line(4);
+    /// No block counts in it; a board that reads it finds the timer clock.
+    pub const TIMER2: Line = Line(5);
 }
 
 /// "The interrupt line of this source is UNKNOWN."

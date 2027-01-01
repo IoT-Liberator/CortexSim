@@ -218,6 +218,17 @@ fn the_start_state_is_what_the_caller_says() {
     assert_eq!((m.ns(), r(&m, TIM + 4)), (2000, 920));
 }
 
+/// Which rate each clock line carries after an image start: consumers read
+/// them. Lines 0 and 1 are the core's.
+#[test]
+fn the_clock_lines_keep_their_rates() {
+    let st = StartState { cpu_hz: 10, i2c_hz: 20, spi_hz: 30, timer_hz: 40, ..StartState::default() };
+    let mut m = Mcu::new(&RTL8762CMF);
+    m.start_rtl_image(&image_with(&[0xE7FE], &[]), AT, &st).unwrap();
+    let c = m.sys.p.soc.clocks.borrow().current();
+    assert_eq!((c.core_hz, c.line_hz), (10, [10, 10, 20, 30, 40, 40]));
+}
+
 /// Loads r0-r3 and calls [`FAKE_ROM_FN`], then keeps r0 in r4.
 const CALLER: &[u16] = &[
     0x2011, 0x2122, 0x2233, 0x2344, // movs r0..r3
