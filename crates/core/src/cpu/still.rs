@@ -2,6 +2,14 @@
 //! waits. Two arrivals at one backward jump's target with the same state,
 //! and nothing marked in between (`FlatMemory::touched`), repeat until
 //! something outside `Cpu::run` changes memory or raises an interrupt.
+//!
+//! They repeat because an unmarked round depends on r0-r15, xPSR, state it
+//! does not change and plain memory it does not write. Its instructions see
+//! time and the outside world only through accesses that set the mark, and
+//! the runner changes memory or pends interrupts only between slices, each of
+//! which proves its rounds anew.
+//!
+//! ARMv6-M is left out: it runs in `Cpu::run_v6m`, which has no such rule.
 
 use super::{Cpu, FlatMemory};
 use crate::system::WasmSystem;

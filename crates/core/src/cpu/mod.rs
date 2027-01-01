@@ -688,7 +688,10 @@ impl Cpu {
                     sys.nvic_drop_hint();
                 }
             }
-            // A jump always ends a dispatch, so this sees every backward one.
+            // A jump always ends a dispatch, so a backward one is seen as
+            // a target not above the dispatch's own address. The exception is
+            // a fused `cmp; beq .`, whose target is above the `cmp`: missed on
+            // that dispatch, which costs speed only.
             if still && ((self.regs.r[15] & !1) <= pc || rounds.verifying()) {
                 rounds.visit(self, sys, mem, &mut done, budget);
             }

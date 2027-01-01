@@ -64,9 +64,12 @@ pub struct FlatMemory {
     pub boot_alias: bool,
     /// Base of a second read window onto the flash (RTL8762C).
     pub flash_mirror: Option<u32>,
-    /// Set by everything that keeps a round of a loop from being still:
-    /// any store, a load outside flash and RAM, and any change to CPU state
-    /// beyond r0-r15 and xPSR. A new such path must set it.
+    /// Set by everything that keeps a round of a loop from being still: any
+    /// store, any peripheral access (loads too, the F103 signature and option
+    /// bytes among them), an unmapped access, and any change to CPU state
+    /// beyond r0-r15 and xPSR. A new such path must set it. Loads from flash,
+    /// RAM, extra regions, the boot alias, the flash mirror and the SRAM
+    /// bit-band alias leave it clear: they read memory and do nothing else.
     pub(crate) touched: Cell<bool>,
     /// A test's wrong proof: the still-round rule reads no mark.
     #[cfg(test)]
