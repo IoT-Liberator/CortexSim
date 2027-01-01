@@ -91,9 +91,12 @@ fn same_with(code: &[u16], at: u32, budgets: &[u32], setup: &dyn Fn(&mut Machine
     };
     let (off, none) = run(StillRounds::Off);
     let (check, checked) = run(StillRounds::Check);
+    let (skip, skipped) = run(StillRounds::Skip);
     assert_eq!(none, 0);
     assert_eq!(off, check, "Check {budgets:?}");
-    checked
+    assert_eq!(off, skip, "Skip {budgets:?}");
+    assert_eq!(checked, skipped);
+    skipped
 }
 
 fn same(code: &[u16], budgets: &[u32], setup: &dyn Fn(&mut Machine)) -> u64 {

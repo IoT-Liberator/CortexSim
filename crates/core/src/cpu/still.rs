@@ -6,13 +6,15 @@
 use super::{Cpu, FlatMemory};
 use crate::system::WasmSystem;
 
-/// What `Cpu::run` does with rounds of a loop that change nothing: `Check`
-/// executes them and panics if one is not as proven. Set `Cpu::still`.
+/// What `Cpu::run` does with rounds of a loop that change nothing. `Skip`
+/// counts them without executing them and must give byte-identical traces;
+/// `Check` executes them and panics if one is not as proven. Set `Cpu::still`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum StillRounds {
     #[default]
     Off,
     Check,
+    Skip,
 }
 
 /// The longest round looked for, in counted instructions. A call in a loop
@@ -58,7 +60,7 @@ impl Rounds {
     /// Called between instructions after a backward jump, and after every one
     /// while `verifying`.
     #[inline(never)]
-    pub(super) fn visit(&mut self, cpu: &mut Cpu, sys: &WasmSystem, mem: &FlatMemory, done: &u32, budget: u32) {
+    pub(super) fn visit(&mut self, cpu: &mut Cpu, sys: &WasmSystem, mem: &FlatMemory, done: &mut u32, budget: u32) {
         if self.proof.is_some() {
             return self.verify(cpu, mem, *done);
         }
@@ -71,7 +73,7 @@ impl Rounds {
                     return;
                 }
                 if !mem.touched.get() && a.holds(cpu) {
-                    return self.proven(cpu, len, *done, budget);
+                    return self.proven(cpu, sys, len, done, budget);
                 }
             }
         }
@@ -86,14 +88,20 @@ impl Rounds {
         mem.touched.set(false);
     }
 
-    fn proven(&mut self, cpu: &mut Cpu, len: u32, done: u32, budget: u32) {
-        let rounds = (budget - done) / len;
+    fn proven(&mut self, cpu: &mut Cpu, sys: &WasmSystem, len: u32, done: &mut u32, budget: u32) {
+        let rounds = (budget - *done) / len;
         if rounds == 0 {
             return;
         }
         cpu.still_rounds += u64::from(rounds);
         cpu.still_instructions += u64::from(rounds * len);
-        self.proof = Some(Proof { len, next: done + len, end: done + rounds * len });
+        if cpu.still == StillRounds::Check {
+            self.proof = Some(Proof { len, next: *done + len, end: *done + rounds * len });
+        } else {
+            self.anchor = None;
+            *done += rounds * len;
+            sys.batch_progress_store(*done);
+        }
     }
 
     fn verify(&mut self, cpu: &Cpu, mem: &FlatMemory, done: u32) {
