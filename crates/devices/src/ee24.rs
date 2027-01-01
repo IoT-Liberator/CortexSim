@@ -9,8 +9,8 @@
 //!   discarded (no write cycle);
 //! - reads continue from the address counter and roll over at the end of
 //!   the array.
-//! Contents persist across chip resets (the part keeps its own supply
-//! state); [`Ee24::image`]/[`Ee24::load`] carry them across power cycles.
+//! Contents persist across chip resets; [`Ee24::image`]/[`Ee24::load`]
+//! carry them across power cycles.
 //! A new part is erased; a consumer that wants other contents at power-on
 //! calls [`Ee24::load`] (from address 0) or [`Ee24::poke`].
 //!

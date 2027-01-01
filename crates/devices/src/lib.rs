@@ -1,5 +1,7 @@
-//! Models of components that sit around the chip. They live outside
-//! `cortexsim-core` and see it only through its pins, buses and serial lines:
+//! Models of components that sit around the chip, and generic instruments
+//! ([`PwmOut`], [`UartPeer`]). What they are connected to and what they
+//! report is the consumer's. They live outside `cortexsim-core` and see it
+//! only through its pins, buses and serial lines:
 //!
 //! - [`Device`] for anything that reacts to pin levels or waveforms or acts
 //!   on its own at scheduled times (switches, sensors on a UART);
@@ -70,7 +72,7 @@ impl<'a> Io<'a> {
     }
 }
 
-/// A device on the board that reacts to pins or acts at its own times.
+/// Anything that reacts to pins or serial lines, or acts at its own times.
 pub trait Device {
     /// A pin changed level (cycle in the event).
     fn pin(&mut self, _io: &Io, _e: &PinEvent) {}
