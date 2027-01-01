@@ -10,8 +10,8 @@
 //! The component models come from `cortexsim-devices` and keep their names
 //! here; this crate adds the devices of its own boards.
 
-pub use cortexsim_devices::{clrc663, ee24, led_digits, pms, sgp30, sht3x, sht4x, ssd1320, ssd1327, switch, uart_feed};
-pub use cortexsim_devices::{Clrc663, Device, Ee24, Io, LedDigits, Ntag, Password, Pms, PwmOut, Sgp30, Sht3x, Sht4x, Ssd1320, Ssd1327, UartFeed};
+pub use cortexsim_devices::{clrc663, ee24, led_digits, pms, sgp30, sht3x, sht4x, ssd1320, ssd1327, switch, uart_peer};
+pub use cortexsim_devices::{Clrc663, Device, Ee24, Io, LedDigits, Ntag, Password, Pms, PwmOut, Sgp30, Sht3x, Sht4x, Ssd1320, Ssd1327, UartPeer};
 
 mod chime;
 pub mod fan;

@@ -14,7 +14,7 @@ use crate::devices::fan::{Fan, FanParams};
 use crate::devices::led_digits::Wires;
 use crate::devices::switch::Switch;
 use crate::devices::{
-    clrc663, touch_keys, Chime, Clrc663, Device, Ee24, Io, LedDigits, Ntag, Password, Pms, PwmOut, Sgp30, Sht3x, Sht4x, Ssd1320, Ssd1327, TouchKeys, UartFeed,
+    clrc663, touch_keys, Chime, Clrc663, Device, Ee24, Io, LedDigits, Ntag, Password, Pms, PwmOut, Sgp30, Sht3x, Sht4x, Ssd1320, Ssd1327, TouchKeys, UartPeer,
 };
 use crate::elf::{Elf, Segment};
 use crate::miio::MiioHost;
@@ -547,7 +547,7 @@ pub struct ProductBoard {
     /// The filter's tag while the filter is out (`cosim`).
     pub filter_taken_out: Option<Ntag>,
     pub touch: Option<Rc<RefCell<TouchKeys>>>,
-    pub gestures: Option<Rc<RefCell<UartFeed>>>,
+    pub gestures: Option<Rc<RefCell<UartPeer>>>,
     pub display: Display,
     pub fan: Rc<RefCell<Fan>>,
     pub pms: Rc<RefCell<Pms>>,
@@ -743,7 +743,7 @@ impl ProductBoard {
                 s.start_asleep();
             }
         }
-        let gestures = p.gestures.map(|u| Rc::new(RefCell::new(UartFeed::new(u, p.uart_base(u), 9600))));
+        let gestures = p.gestures.map(|u| Rc::new(RefCell::new(UartPeer::new(u, p.uart_base(u), 9600))));
         let output = |pin: Pin| Rc::new(RefCell::new(PwmOut::new(pin.0, pin.1)));
         let buzzer = output(p.buzzer);
         let chime = (p.strike != NONE).then(|| Rc::new(RefCell::new(Chime::new(p.buzzer, p.strike))));

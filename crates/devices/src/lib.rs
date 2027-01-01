@@ -21,7 +21,7 @@ pub mod sht4x;
 pub mod ssd1320;
 pub mod ssd1327;
 pub mod switch;
-pub mod uart_feed;
+pub mod uart_peer;
 
 pub use clrc663::{Clrc663, Ntag, Password};
 pub use ee24::Ee24;
@@ -33,7 +33,7 @@ pub use sht3x::Sht3x;
 pub use sht4x::Sht4x;
 pub use ssd1320::Ssd1320;
 pub use ssd1327::Ssd1327;
-pub use uart_feed::UartFeed;
+pub use uart_peer::UartPeer;
 
 /// What a device can do to the chip.
 pub struct Io<'a> {

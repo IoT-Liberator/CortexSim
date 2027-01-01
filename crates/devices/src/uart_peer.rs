@@ -1,11 +1,11 @@
-//! A module that only talks: bytes on a UART line at its baud rate, queued
-//! by a test (the gesture sensor of the Smartmi). What the MCU sends to it
-//! is kept.
+//! A programmable UART peer (an instrument): the consumer queues bytes, which
+//! arrive on the chip's UART at the given baud rate; what the chip sends to
+//! it is kept in [`UartPeer::received`].
 
 use super::{Device, Io};
 use std::collections::VecDeque;
 
-pub struct UartFeed {
+pub struct UartPeer {
     pub uart: usize,
     pub uart_base: u32,
     pub baud: u32,
@@ -14,9 +14,9 @@ pub struct UartFeed {
     pub received: Vec<u8>,
 }
 
-impl UartFeed {
+impl UartPeer {
     pub fn new(uart: usize, uart_base: u32, baud: u32) -> Self {
-        UartFeed { uart, uart_base, baud, tx: VecDeque::new(), line_free_ps: 0, received: vec![] }
+        UartPeer { uart, uart_base, baud, tx: VecDeque::new(), line_free_ps: 0, received: vec![] }
     }
     /// Queue bytes from `now_ps` on, one character time (8N1) apart. The
     /// receiver paces them; each is offered at the start of its character.
@@ -30,7 +30,7 @@ impl UartFeed {
     }
 }
 
-impl Device for UartFeed {
+impl Device for UartPeer {
     fn uart(&mut self, _io: &Io, index: usize, byte: u8, _cycle: u64) {
         if index == self.uart {
             self.received.push(byte);
