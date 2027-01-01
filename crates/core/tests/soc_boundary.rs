@@ -1,11 +1,35 @@
-//! `soc` holds what is neutral to any chip vendor: its sources name no family,
-//! no peripheral model and not the chip's family list, and the types consumers
-//! use resolve from it.
+//! `soc` holds what is neutral to any chip vendor: its sources name nothing of
+//! the layers above, and the types consumers use resolve from it.
 
 use cortexsim_core::{f4, soc};
 use std::path::Path;
 
-const FORBIDDEN: [&str; 6] = ["f4", "f0", "gd32f30x", "rtl8762c", "peripherals", "Family"];
+/// The `crate::` paths a `soc` source may name. `system` is the one known
+/// exception: the device traits take `system::System` until the board and
+/// host interface replaces it.
+const ALLOWED: [&str; 2] = ["soc", "system"];
+
+/// What a `soc` source line must not say. Besides other `crate::` paths:
+/// `super::super` climbs out of `soc`, and `sys.p` reaches the peripherals.
+fn violations(line: &str) -> Vec<String> {
+    let ident = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    let mut found = Vec::new();
+    for (at, _) in line.match_indices("crate::") {
+        let rest = &line[at + "crate::".len()..];
+        let name: String = rest.chars().take_while(|&c| ident(c)).collect();
+        // A group (`crate::{..}`) or a glob has no name: refused too.
+        if !ALLOWED.contains(&name.as_str()) {
+            found.push(format!("crate::{name}"));
+        }
+    }
+    if line.contains("super::super") {
+        found.push("super::super".into());
+    }
+    if line.match_indices("sys.p").any(|(at, m)| !line[at + m.len()..].starts_with(ident)) {
+        found.push("sys.p".into());
+    }
+    found
+}
 
 fn scan(dir: &Path, found: &mut Vec<String>, files: &mut usize) {
     for entry in std::fs::read_dir(dir).expect("soc sources") {
@@ -17,21 +41,29 @@ fn scan(dir: &Path, found: &mut Vec<String>, files: &mut usize) {
         *files += 1;
         let text = std::fs::read_to_string(&path).expect("source");
         for (n, line) in text.lines().enumerate() {
-            let words = line.split(|c: char| !c.is_ascii_alphanumeric() && c != '_');
-            for word in words.filter(|w| FORBIDDEN.contains(w) || FORBIDDEN.contains(&w.to_ascii_lowercase().as_str())) {
-                found.push(format!("{}:{}: {word}", path.display(), n + 1));
-            }
+            found.extend(violations(line).iter().map(|v| format!("{}:{}: {v}", path.display(), n + 1)));
         }
     }
 }
 
 #[test]
-fn soc_names_no_family() {
+fn soc_names_nothing_above_it() {
     let mut found = Vec::new();
     let mut files = 0;
     scan(&Path::new(env!("CARGO_MANIFEST_DIR")).join("src/soc"), &mut found, &mut files);
     assert!(files > 0);
     assert!(found.is_empty(), "soc depends upwards:\n{}", found.join("\n"));
+}
+
+#[test]
+fn the_scanner_sees_what_soc_must_not_say() {
+    assert_eq!(violations("use crate::chip::ChipDesc;"), ["crate::chip"]);
+    assert_eq!(violations("fn f(m: crate::chip::Model) {}"), ["crate::chip"]);
+    assert_eq!(violations("use crate::{soc, f4};"), ["crate::"]);
+    assert_eq!(violations("use super::super::f4;"), ["super::super"]);
+    assert_eq!(violations("sys.p.nvic.borrow_mut();"), ["sys.p"]);
+    assert!(violations("use crate::soc::pin::Wave; use crate::system::System;").is_empty());
+    assert!(violations("sys.ps(cycle); sys.request_resched();").is_empty());
 }
 
 /// Compiles only while the old path and the `soc` path are the same type.
