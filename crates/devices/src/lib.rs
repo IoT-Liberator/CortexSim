@@ -4,7 +4,8 @@
 //! only through its pins, buses and serial lines:
 //!
 //! - [`Device`] for anything that reacts to pin levels or waveforms or acts
-//!   on its own at scheduled times (switches, sensors on a UART);
+//!   on its own at scheduled times (switches, sensors on a UART), served
+//!   together by [`Devices`];
 //! - `cortexsim_core::f4::I2cDevice` / `SpiDevice` for bus targets.
 //!
 //! Times are picoseconds of virtual time (`Io::now_ps`).
@@ -13,6 +14,7 @@ use cortexsim_core::f4::{PinEvent, WaveEvent};
 use cortexsim_core::system::System;
 
 pub mod clrc663;
+pub mod driver;
 pub mod ee24;
 pub mod led_digits;
 pub mod ntag213;
@@ -27,6 +29,7 @@ pub mod switch;
 pub mod uart_peer;
 
 pub use clrc663::Clrc663;
+pub use driver::{Devices, Output};
 pub use ee24::Ee24;
 pub use led_digits::LedDigits;
 pub use ntag213::{Ntag, NtagConfig, Password};

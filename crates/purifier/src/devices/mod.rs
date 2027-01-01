@@ -11,7 +11,7 @@
 //! here; this crate adds the devices of its own boards.
 
 pub use cortexsim_devices::{clrc663, ee24, led_digits, ntag213, pms, sgp30, sht3x, sht4x, ssd1320, ssd1327, switch, uart_peer};
-pub use cortexsim_devices::{CubicAnswers, Clrc663, Device, Ee24, Io, LedDigits, Ntag, NtagConfig, Password, Pms, PmsConfig, PwmOut, RawSignals, Sgp30, Sht3x, Sht4x, Ssd1320, Ssd1327, UartPeer};
+pub use cortexsim_devices::{Devices, Output, CubicAnswers, Clrc663, Device, Ee24, Io, LedDigits, Ntag, NtagConfig, Password, Pms, PmsConfig, PwmOut, RawSignals, Sgp30, Sht3x, Sht4x, Ssd1320, Ssd1327, UartPeer};
 
 mod chime;
 pub mod fan;

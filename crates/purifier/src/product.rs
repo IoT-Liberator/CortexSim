@@ -9,13 +9,13 @@
 //! Peripheral names are the STM32 ones the firmware uses: USART1, I2C1 and
 //! TIM2 are USART0, I2C0 and TIMER1 of the GD32.
 
-use crate::board::{wave_words, AfterReset, Trace, SYNTHETIC_TAG_UID};
+use crate::board::{record, AfterReset, Trace, SYNTHETIC_TAG_UID};
 use crate::devices::fan::{Fan, FanParams};
 use crate::devices::led_digits::Wires;
 use crate::devices::switch::Switch;
 use crate::devices::{
     climate_sht3x, climate_sht4x,
-    clrc663, filter_tag, particle_sensor, gas_sensor, touch_keys, Chime, Clrc663, Device, Ee24, Io, LedDigits, Ntag, Password, Pms, PwmOut, Sgp30, Sht3x, Sht4x, Ssd1320, Ssd1327, TouchKeys, UartPeer,
+    clrc663, filter_tag, particle_sensor, gas_sensor, touch_keys, Chime, Clrc663, Device, Devices, Output, Ee24, Io, LedDigits, Ntag, Password, Pms, PwmOut, Sgp30, Sht3x, Sht4x, Ssd1320, Ssd1327, TouchKeys, UartPeer,
 };
 use crate::elf::{Elf, Segment};
 use crate::miio::MiioHost;
@@ -560,7 +560,7 @@ pub struct ProductBoard {
     pub chime: Option<Rc<RefCell<Chime>>>,
     pub indicators: Vec<Rc<RefCell<PwmOut>>>,
     /// Every pin/time-driven device, in the order they are served.
-    pub devices: Vec<Rc<RefCell<dyn Device>>>,
+    pub devices: Devices,
     pub opts: ProductOptions,
     /// Where the core starts at power-on and after a reset with
     /// [`AfterReset::Boot`].
@@ -575,34 +575,14 @@ pub struct ProductBoard {
 }
 
 /// Hand what the chip sent and drove since the last time to the devices.
-fn deliver(sys: &System, link: usize, devices: &[Rc<RefCell<dyn Device>>], serial: &mut [Vec<(u64, u8)>; 7], trace: &mut Trace, host_rx: &mut Vec<u8>) {
-    let hub = &sys.p.f4;
-    let io = Io::new(sys);
-    let sent: Vec<_> = hub.uart_tx.borrow_mut().iter_mut().enumerate().flat_map(|(p, v)| v.drain(..).map(move |b| (p, b))).collect();
-    for (port, b) in sent {
-        trace.add(&[port as u64, b.cycle, b.byte as u64]);
-        serial[port].push((b.cycle, b.byte));
-        if port == link {
-            host_rx.push(b.byte);
+fn deliver(sys: &System, link: usize, devices: &Devices, serial: &mut [Vec<(u64, u8)>; 7], trace: &mut Trace, host_rx: &mut Vec<u8>) {
+    devices.deliver(sys, |o| {
+        record(trace, serial, &o);
+        match o {
+            Output::Uart { port, byte } if port == link => host_rx.push(byte.byte),
+            _ => {}
         }
-        for d in devices {
-            d.borrow_mut().uart(&io, port, b.byte, b.cycle);
-        }
-    }
-    let pins: Vec<_> = hub.pin_events.borrow_mut().drain(..).collect();
-    let waves: Vec<_> = hub.wave_events.borrow_mut().drain(..).collect();
-    for e in &pins {
-        trace.add(&[0x100 | e.port as u64, e.cycle, e.pin as u64, e.level as u64]);
-        for d in devices {
-            d.borrow_mut().pin(&io, e);
-        }
-    }
-    for e in &waves {
-        trace.add(&wave_words(e));
-        for d in devices {
-            d.borrow_mut().wave(&io, e);
-        }
-    }
+    });
 }
 
 /// The flag of a reset request: the independent watchdog has another name on
@@ -788,7 +768,7 @@ impl ProductBoard {
             buzzer,
             chime,
             indicators,
-            devices,
+            devices: devices.into(),
             start,
             reset_log: Vec::new(),
             serial: Default::default(),
@@ -864,17 +844,7 @@ impl ProductBoard {
                 let hub = &sys.p.f4;
                 let now_ps = hub.ps(now);
                 let ms_now = now_ps / 1_000_000_000;
-                let io = Io::new(sys);
-                let mut wish: Option<u64> = None;
-                for d in &self.devices {
-                    let mut d = d.borrow_mut();
-                    if d.next_ps().is_some_and(|t| t <= now_ps) {
-                        d.act(&io, now_ps);
-                    }
-                    if let Some(t) = d.next_ps() {
-                        wish = Some(wish.map_or(t, |w| w.min(t)));
-                    }
-                }
+                let mut wish = self.devices.act(sys, now_ps);
                 if step != 0 {
                     if ms_now >= self.next_pump_ms {
                         let reply = self.host.pump(ms_now, &std::mem::take(&mut self.host_rx));

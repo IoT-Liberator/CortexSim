@@ -6,12 +6,11 @@
 
 use crate::devices::fan::{Fan, FanParams};
 use crate::devices::switch::Switch;
-use crate::devices::{Clrc663, climate_sht3x, filter_tag, particle_sensor, Device, Ee24, Io, Ntag, Password, Pms, PwmOut, Ssd1327, Sht3x, Touch};
+use crate::devices::{Clrc663, climate_sht3x, filter_tag, particle_sensor, Device, Devices, Ee24, Io, Output, Ntag, Password, Pms, PwmOut, Ssd1327, Sht3x, Touch};
 use crate::elf::Elf;
 use crate::miio::MiioHost;
 pub use cortexsim_host::reset::AfterReset;
 use cortexsim_core::chip::STM32F412RE;
-use cortexsim_core::f4::UartByte;
 use cortexsim_core::mcu::{Mcu, Stop};
 use cortexsim_core::system::System;
 use std::cell::RefCell;
@@ -115,7 +114,7 @@ pub struct Board {
     pub door: Rc<RefCell<Switch>>,
     pub button: Rc<RefCell<Switch>>,
     /// Every pin/time-driven device, in the order they are served.
-    pub devices: Vec<Rc<RefCell<dyn Device>>>,
+    pub devices: Devices,
     pub opts: Options,
     /// Bytes each USART sent (index 1..=6), with their cycle.
     pub serial: [Vec<(u64, u8)>; 7],
@@ -125,7 +124,19 @@ pub struct Board {
     host_rx: Vec<u8>,
 }
 
-pub(crate) fn wave_words(e: &cortexsim_core::f4::WaveEvent) -> [u64; 5] {
+/// Put what the chip did into the trace, and its serial bytes by port.
+pub(crate) fn record(trace: &mut Trace, serial: &mut [Vec<(u64, u8)>; 7], o: &Output) {
+    match *o {
+        Output::Uart { port, byte } => {
+            trace.add(&[port as u64, byte.cycle, byte.byte as u64]);
+            serial[port].push((byte.cycle, byte.byte));
+        }
+        Output::Pin(e) => trace.add(&[0x100 | e.port as u64, e.cycle, e.pin as u64, e.level as u64]),
+        Output::Wave(e) => trace.add(&wave_words(e)),
+    }
+}
+
+fn wave_words(e: &cortexsim_core::f4::WaveEvent) -> [u64; 5] {
     use cortexsim_core::f4::Wave;
     let (a, b, c) = match e.wave {
         Wave::Level(l) => (u64::from(l), 0, 0),
@@ -239,7 +250,7 @@ impl Board {
             leds,
             door,
             button,
-            devices,
+            devices: devices.into(),
             next_pump_ms: opts.host_step_ms,
             opts,
             serial: Default::default(),
@@ -253,35 +264,13 @@ impl Board {
     }
 
     fn collect(&mut self, sys: &System) {
-        let sent: Vec<(usize, UartByte)> = {
-            let mut tx = sys.p.f4.uart_tx.borrow_mut();
-            tx.iter_mut().enumerate().flat_map(|(p, v)| v.drain(..).map(move |b| (p, b))).collect()
-        };
-        let io = Io::new(sys);
-        for (port, b) in sent {
-            self.trace.add(&[port as u64, b.cycle, b.byte as u64]);
-            self.serial[port].push((b.cycle, b.byte));
-            if port == 1 {
-                self.host_rx.push(b.byte);
+        let (trace, serial, host_rx) = (&mut self.trace, &mut self.serial, &mut self.host_rx);
+        self.devices.deliver(sys, |o| {
+            record(trace, serial, &o);
+            if let Output::Uart { port: 1, byte } = o {
+                host_rx.push(byte.byte);
             }
-            for d in &self.devices {
-                d.borrow_mut().uart(&io, port, b.byte, b.cycle);
-            }
-        }
-        let pins: Vec<_> = sys.p.f4.pin_events.borrow_mut().drain(..).collect();
-        let waves: Vec<_> = sys.p.f4.wave_events.borrow_mut().drain(..).collect();
-        for e in &pins {
-            self.trace.add(&[0x100 | e.port as u64, e.cycle, e.pin as u64, e.level as u64]);
-            for d in &self.devices {
-                d.borrow_mut().pin(&io, e);
-            }
-        }
-        for e in &waves {
-            self.trace.add(&wave_words(e));
-            for d in &self.devices {
-                d.borrow_mut().wave(&io, e);
-            }
-        }
+        });
     }
 
     /// Virtual time now (ps).
@@ -354,53 +343,15 @@ impl Board {
                 let ms_now = clocks.ns(now) / 1_000_000;
                 drop(clocks);
                 // Serial output and pin changes into the trace.
-                {
-                    let sent: Vec<(usize, UartByte)> = {
-                        let mut tx = sys.p.f4.uart_tx.borrow_mut();
-                        tx.iter_mut().enumerate().flat_map(|(p, v)| v.drain(..).map(move |b| (p, b))).collect()
-                    };
-                    let io = Io::new(sys);
-                    for (port, b) in sent {
-                        trace.add(&[port as u64, b.cycle, b.byte as u64]);
-                        serial[port].push((b.cycle, b.byte));
-                        if port == 1 {
-                            pending_rx.push(b.byte);
-                        }
-                        for d in &devices {
-                            d.borrow_mut().uart(&io, port, b.byte, b.cycle);
-                        }
+                devices.deliver(sys, |o| {
+                    record(&mut trace, &mut serial, &o);
+                    if let Output::Uart { port: 1, byte } = o {
+                        pending_rx.push(byte.byte);
                     }
-                    let pins: Vec<_> = sys.p.f4.pin_events.borrow_mut().drain(..).collect();
-                    let waves: Vec<_> = sys.p.f4.wave_events.borrow_mut().drain(..).collect();
-                    let io = Io::new(sys);
-                    for e in &pins {
-                        trace.add(&[0x100 | e.port as u64, e.cycle, e.pin as u64, e.level as u64]);
-                        for d in &devices {
-                            d.borrow_mut().pin(&io, e);
-                        }
-                    }
-                    for e in &waves {
-                        trace.add(&wave_words(e));
-                        for d in &devices {
-                            d.borrow_mut().wave(&io, e);
-                        }
-                    }
-                }
+                });
                 // Devices due now act; the earliest next action bounds the slice.
                 let now_ps = sys.p.f4.ps(now);
-                let mut next_dev: Option<u64> = None;
-                {
-                    let io = Io::new(sys);
-                    for d in &devices {
-                        let due = d.borrow().next_ps().is_some_and(|t| t <= now_ps);
-                        if due {
-                            d.borrow_mut().act(&io, now_ps);
-                        }
-                        if let Some(t) = d.borrow().next_ps() {
-                            next_dev = Some(next_dev.map_or(t, |b: u64| b.min(t)));
-                        }
-                    }
-                }
+                let next_dev = devices.act(sys, now_ps);
                 if step != 0 && ms_now >= next_pump {
                     let reply = host.pump(ms_now, &pending_rx);
                     pending_rx.clear();
